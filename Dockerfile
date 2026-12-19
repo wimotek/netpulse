@@ -54,7 +54,6 @@ RUN apk add --no-cache ca-certificates tzdata tini curl su-exec shadow \
   && chown -R 1000:1000 /app /data
 
 COPY --from=go-builder --chown=1000:1000 /out/netpulse /usr/local/bin/netpulse
-COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/data", "/certs"]
 EXPOSE 3000 3443
