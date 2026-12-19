@@ -1,16 +1,14 @@
 # syntax=docker/dockerfile:1.7
 
-# ==============================================================================
-# Stage 1: Build Frontend SPA (Vite) on native $BUILDPLATFORM
-# ==============================================================================
-FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
-WORKDIR /frontend
-COPY package.json package-lock.json* ./
-RUN if [ -f package-lock.json ]; then npm ci --include=dev; else npm install --include=dev; fi
-COPY index.html tsconfig.json vite.config.ts ./
-COPY public ./public
-COPY src ./src
-RUN npm run build && test -f dist/index.html
+# ==========================================
+# Stage 1: Build pure production Web UI
+# ==========================================
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+COPY web/ ./
+RUN npm run build
 
 # ==============================================================================
 # Stage 2: Cross-Compile Static Go Single Binary (Zero QEMU emulation!)
@@ -22,9 +20,9 @@ ARG TARGETARCH
 ARG TARGETVARIANT
 WORKDIR /src
 
-COPY go/go.mod go/go.sum* ./
-COPY go/ ./
-COPY --from=frontend-builder /frontend/dist ./web/dist
+COPY go.mod go/go.sum* ./
+COPY . ./
+COPY --from=web-builder /src/web/dist ./web/dist
 
 RUN go mod tidy && go mod download
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
