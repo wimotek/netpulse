@@ -1,0 +1,1235 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/wimotek/netpulse/internal/backup"
+	"github.com/wimotek/netpulse/internal/crypto"
+	"github.com/wimotek/netpulse/internal/mcp"
+	"github.com/wimotek/netpulse/internal/notifier"
+	"github.com/wimotek/netpulse/internal/redisclient"
+	"github.com/wimotek/netpulse/internal/scheduler"
+	"github.com/wimotek/netpulse/internal/store"
+)
+
+func (s *Server) registerPublicMcpRoutes(r chi.Router) {
+	r.Post("/api/mcp", s.handleMcpRPC)
+	r.Get("/api/mcp", s.handleMcpDiscovery)
+}
+
+func (s *Server) registerOpsRoutes(pr chi.Router) {
+	// ---- Notification Channels ----
+	pr.Get("/api/notifications/channels", s.handleListNotificationChannels)
+	pr.Post("/api/notifications/channels", s.handleCreateNotificationChannel)
+	pr.Put("/api/notifications/channels/{id}", s.handleUpdateNotificationChannel)
+	pr.Delete("/api/notifications/channels/{id}", s.handleDeleteNotificationChannel)
+	pr.Post("/api/notifications/channels/{id}/test", s.handleTestNotificationChannel)
+
+	// ---- Event Notification Center ----
+	pr.Get("/api/events/meta", s.handleEventMeta)
+	pr.Get("/api/events/stats", s.handleEventStats)
+	pr.Get("/api/events/rules", s.handleListEventRules)
+	pr.Post("/api/events/rules", s.handleCreateEventRule)
+	pr.Put("/api/events/rules/{id}", s.handleUpdateEventRule)
+	pr.Delete("/api/events/rules/{id}", s.handleDeleteEventRule)
+	pr.Put("/api/events/routing", s.handleUpdateEventRouting)
+	pr.Get("/api/events/history", s.handleListEventHistory)
+	pr.Post("/api/events/history/{id}/ack", s.handleAckEvent)
+	pr.Post("/api/events/history/ack-all", s.handleAckAllEvents)
+	pr.Delete("/api/events/history", s.handleClearEventHistory)
+	pr.Post("/api/events/emit", s.handleManualEmitEvent)
+
+	// ---- Service Availability Monitors ----
+	pr.Get("/api/monitors", s.handleListMonitors)
+	pr.Post("/api/monitors", s.handleCreateMonitor)
+	pr.Put("/api/monitors/{id}", s.handleUpdateMonitor)
+	pr.Delete("/api/monitors/{id}", s.handleDeleteMonitor)
+	pr.Post("/api/monitors/{id}/check", s.handleCheckMonitor)
+	pr.Post("/api/monitors/check-all", s.handleCheckAllMonitors)
+
+	// ---- Cron Scheduler ----
+	pr.Get("/api/cron/jobs", s.handleListCronJobs)
+	pr.Post("/api/cron/jobs", s.handleCreateCronJob)
+	pr.Put("/api/cron/jobs/{id}", s.handleUpdateCronJob)
+	pr.Delete("/api/cron/jobs/{id}", s.handleDeleteCronJob)
+	pr.Post("/api/cron/jobs/{id}/run", s.handleRunCronJob)
+
+	// ---- Optional Redis Backend ----
+	pr.Get("/api/system/redis/config", s.handleGetRedisConfig)
+	pr.Put("/api/system/redis/config", s.handleUpdateRedisConfig)
+	pr.Post("/api/system/redis/test", s.handleTestRedis)
+	pr.Post("/api/system/redis/flush-cache", s.handleFlushRedisCache)
+
+	// ---- Data Migration & Backup Manager ----
+	pr.Get("/api/backups/scopes", s.handleBackupScopes)
+	pr.Get("/api/backups/archives", s.handleListBackupArchives)
+	pr.Post("/api/backups/create", s.handleCreateBackup)
+	pr.Get("/api/backups/archives/{id}/download", s.handleDownloadBackup)
+	pr.Delete("/api/backups/archives/{id}", s.handleDeleteBackup)
+	pr.Post("/api/backups/inspect", s.handleInspectBackup)
+	pr.Post("/api/backups/restore", s.handleRestoreBackup)
+	pr.Get("/api/backups/settings", s.handleGetBackupSettings)
+	pr.Put("/api/backups/settings", s.handleUpdateBackupSettings)
+	pr.Post("/api/backups/settings/test-dir", s.handleTestBackupDir)
+	pr.Get("/api/backups/schedules", s.handleListBackupSchedules)
+	pr.Post("/api/backups/schedules", s.handleCreateBackupSchedule)
+	pr.Put("/api/backups/schedules/{id}", s.handleUpdateBackupSchedule)
+	pr.Delete("/api/backups/schedules/{id}", s.handleDeleteBackupSchedule)
+	pr.Post("/api/backups/schedules/{id}/run", s.handleRunBackupSchedule)
+
+	// ---- MCP Admin & Playground ----
+	pr.Get("/api/mcp/info", s.handleMcpInfo)
+	pr.Post("/api/mcp/playground", s.handleMcpPlayground)
+	pr.Get("/api/mcp/tokens", s.handleListMcpTokens)
+	pr.Post("/api/mcp/tokens", s.handleCreateMcpToken)
+	pr.Put("/api/mcp/tokens/{id}", s.handleUpdateMcpToken)
+	pr.Delete("/api/mcp/tokens/{id}", s.handleDeleteMcpToken)
+	pr.Get("/api/mcp/logs", s.handleListMcpLogs)
+	pr.Delete("/api/mcp/logs", s.handleClearMcpLogs)
+}
+
+// ==================== Notification Channels ====================
+
+func (s *Server) handleListNotificationChannels(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"channels": s.store.ListNotificationChannels()})
+}
+
+func (s *Server) handleCreateNotificationChannel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name              string   `json:"name"`
+		Type              string   `json:"type"`
+		Enabled           *bool    `json:"enabled"`
+		Events            []string `json:"events"`
+		SMTPHost          string   `json:"smtpHost"`
+		SMTPPort          int      `json:"smtpPort"`
+		SMTPSecure        bool     `json:"smtpSecure"`
+		SMTPUser          string   `json:"smtpUser"`
+		EmailFrom         string   `json:"emailFrom"`
+		EmailTo           string   `json:"emailTo"`
+		ServerChanVersion string   `json:"serverChanVersion"`
+		Target            string   `json:"target"`
+		Secret            string   `json:"secret"`
+	}
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.Type) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name and type are required"})
+		return
+	}
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	ch := store.StoredNotificationChannel{
+		ID:                "ntf-" + crypto.RandomHex(5),
+		Name:              strings.TrimSpace(body.Name),
+		Type:              strings.ToLower(strings.TrimSpace(body.Type)),
+		Enabled:           enabled,
+		Events:            body.Events,
+		SMTPHost:          strings.TrimSpace(body.SMTPHost),
+		SMTPPort:          body.SMTPPort,
+		SMTPSecure:        body.SMTPSecure,
+		SMTPUser:          strings.TrimSpace(body.SMTPUser),
+		EmailFrom:         strings.TrimSpace(body.EmailFrom),
+		EmailTo:           strings.TrimSpace(body.EmailTo),
+		ServerChanVersion: body.ServerChanVersion,
+		Target:            strings.TrimSpace(body.Target),
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	var secPtr *string
+	if body.Secret != "" {
+		secPtr = &body.Secret
+	}
+	if err := s.store.SaveNotificationChannel(ch, secPtr); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	saved, _ := s.store.GetNotificationChannel(ch.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{"channel": saved.ToPublic()})
+}
+
+func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	ch, ok := s.store.GetNotificationChannel(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Notification channel not found"})
+		return
+	}
+	var body struct {
+		Name              *string  `json:"name"`
+		Type              *string  `json:"type"`
+		Enabled           *bool    `json:"enabled"`
+		Events            []string `json:"events"`
+		SMTPHost          *string  `json:"smtpHost"`
+		SMTPPort          *int     `json:"smtpPort"`
+		SMTPSecure        *bool    `json:"smtpSecure"`
+		SMTPUser          *string  `json:"smtpUser"`
+		EmailFrom         *string  `json:"emailFrom"`
+		EmailTo           *string  `json:"emailTo"`
+		ServerChanVersion *string  `json:"serverChanVersion"`
+		Target            *string  `json:"target"`
+		Secret            *string  `json:"secret"`
+	}
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if body.Name != nil {
+		ch.Name = strings.TrimSpace(*body.Name)
+	}
+	if body.Type != nil {
+		ch.Type = strings.ToLower(strings.TrimSpace(*body.Type))
+	}
+	if body.Enabled != nil {
+		ch.Enabled = *body.Enabled
+	}
+	if body.Events != nil {
+		ch.Events = body.Events
+	}
+	if body.SMTPHost != nil {
+		ch.SMTPHost = strings.TrimSpace(*body.SMTPHost)
+	}
+	if body.SMTPPort != nil {
+		ch.SMTPPort = *body.SMTPPort
+	}
+	if body.SMTPSecure != nil {
+		ch.SMTPSecure = *body.SMTPSecure
+	}
+	if body.SMTPUser != nil {
+		ch.SMTPUser = strings.TrimSpace(*body.SMTPUser)
+	}
+	if body.EmailFrom != nil {
+		ch.EmailFrom = strings.TrimSpace(*body.EmailFrom)
+	}
+	if body.EmailTo != nil {
+		ch.EmailTo = strings.TrimSpace(*body.EmailTo)
+	}
+	if body.ServerChanVersion != nil {
+		ch.ServerChanVersion = *body.ServerChanVersion
+	}
+	if body.Target != nil {
+		ch.Target = strings.TrimSpace(*body.Target)
+	}
+	ch.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	if err := s.store.SaveNotificationChannel(ch, body.Secret); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	saved, _ := s.store.GetNotificationChannel(ch.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"channel": saved.ToPublic()})
+}
+
+func (s *Server) handleDeleteNotificationChannel(w http.ResponseWriter, r *http.Request) {
+	if !s.store.DeleteNotificationChannel(chi.URLParam(r, "id")) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Notification channel not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTestNotificationChannel(w http.ResponseWriter, r *http.Request) {
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	res := s.notifier.TestChannel(r.Context(), chi.URLParam(r, "id"), nonEmpty(user, "admin"), clientIP(r))
+	status := http.StatusOK
+	if !res.OK {
+		status = http.StatusBadRequest
+	}
+	writeJSON(w, status, res)
+}
+
+// ==================== Event Notification Center ====================
+
+func (s *Server) handleEventMeta(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events":   notifier.EventCatalog,
+		"channels": s.store.ListNotificationChannels(),
+	})
+}
+
+func (s *Server) handleEventStats(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.notifier.EventCenterStats())
+}
+
+func (s *Server) handleListEventRules(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"rules": s.store.ListEventRules()})
+}
+
+func (s *Server) handleCreateEventRule(w http.ResponseWriter, r *http.Request) {
+	var body store.SystemEventRule
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.Event) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name and event are required"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	body.ID = "evr-" + crypto.RandomHex(5)
+	body.CreatedAt = now
+	body.UpdatedAt = now
+	if err := s.store.SaveEventRule(body); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"rule": body})
+}
+
+func (s *Server) handleUpdateEventRule(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body store.SystemEventRule
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	body.ID = id
+	body.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.store.SaveEventRule(body); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rule": body})
+}
+
+func (s *Server) handleDeleteEventRule(w http.ResponseWriter, r *http.Request) {
+	if !s.store.DeleteEventRule(chi.URLParam(r, "id")) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Event rule not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUpdateEventRouting(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Event      string   `json:"event"`
+		ChannelIDs []string `json:"channelIds"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil || strings.TrimSpace(body.Event) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "event and channelIds are required"})
+		return
+	}
+	if err := s.store.UpdateEventRouting(body.Event, body.ChannelIDs); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channels": s.store.ListNotificationChannels()})
+}
+
+func (s *Server) handleListEventHistory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	all := s.store.ListEventHistory()
+	evFilter := strings.TrimSpace(q.Get("event"))
+	sevFilter := strings.TrimSpace(q.Get("severity"))
+	unackedOnly := q.Get("unacknowledged") == "true"
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 300 {
+		limit = 100
+	}
+
+	out := make([]store.SystemEventRecord, 0, min(limit, len(all)))
+	for _, rec := range all {
+		if evFilter != "" && evFilter != "all" && rec.Event != evFilter {
+			continue
+		}
+		if sevFilter != "" && sevFilter != "all" && rec.Severity != sevFilter {
+			continue
+		}
+		if unackedOnly && rec.Acknowledged {
+			continue
+		}
+		out = append(out, rec)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"history": out,
+		"stats":   s.notifier.EventCenterStats(),
+	})
+}
+
+func (s *Server) handleAckEvent(w http.ResponseWriter, r *http.Request) {
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	if !s.store.AckEventRecord(chi.URLParam(r, "id"), nonEmpty(user, "admin")) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Event record not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAckAllEvents(w http.ResponseWriter, r *http.Request) {
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	n := s.store.AckAllEvents(nonEmpty(user, "admin"))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": n})
+}
+
+func (s *Server) handleClearEventHistory(w http.ResponseWriter, _ *http.Request) {
+	n := s.store.ClearEventHistory()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
+}
+
+func (s *Server) handleManualEmitEvent(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Event      string   `json:"event"`
+		Severity   string   `json:"severity"`
+		Title      string   `json:"title"`
+		Message    string   `json:"message"`
+		ChannelIDs []string `json:"channelIds"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil || strings.TrimSpace(body.Title) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "event and title are required"})
+		return
+	}
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	rec := s.notifier.EmitEvent(r.Context(), notifier.EmitInput{
+		Event:      nonEmpty(body.Event, "monitor_down"),
+		Severity:   body.Severity,
+		Title:      body.Title,
+		Message:    nonEmpty(body.Message, body.Title),
+		Source:     "manual-test",
+		Actor:      nonEmpty(user, "admin"),
+		IP:         clientIP(r),
+		ChannelIDs: body.ChannelIDs,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "record": rec})
+}
+
+// ==================== Monitors ====================
+
+func (s *Server) handleListMonitors(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"monitors": s.store.ListMonitors()})
+}
+
+func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
+	var body store.MonitorTarget
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.Target) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name and target are required"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	body.ID = "mon-" + crypto.RandomHex(5)
+	if body.Type == "" {
+		body.Type = "https"
+	}
+	if body.IntervalSeconds < 15 {
+		body.IntervalSeconds = 60
+	}
+	if body.TimeoutMs < 1000 {
+		body.TimeoutMs = 5000
+	}
+	if body.FailureThreshold < 1 {
+		body.FailureThreshold = 2
+	}
+	body.Status = "pending"
+	body.UptimePercent = 100
+	body.History = []store.MonitorCheckSample{}
+	body.CreatedAt = now
+	body.UpdatedAt = now
+	if err := s.store.SaveMonitor(body); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"monitor": body})
+}
+
+func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	existing, ok := s.store.GetMonitor(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Monitor not found"})
+		return
+	}
+	var patch map[string]json.RawMessage
+	if err := decodeJSON(w, r, &patch, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	origBytes, _ := json.Marshal(existing)
+	var merged map[string]json.RawMessage
+	_ = json.Unmarshal(origBytes, &merged)
+	for k, v := range patch {
+		if k == "id" || k == "createdAt" || k == "history" {
+			continue
+		}
+		merged[k] = v
+	}
+	mergedBytes, _ := json.Marshal(merged)
+	var updated store.MonitorTarget
+	_ = json.Unmarshal(mergedBytes, &updated)
+	updated.ID = id
+	updated.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.store.SaveMonitor(updated); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"monitor": updated})
+}
+
+func (s *Server) handleDeleteMonitor(w http.ResponseWriter, r *http.Request) {
+	if !s.store.DeleteMonitor(chi.URLParam(r, "id")) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Monitor not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleCheckMonitor(w http.ResponseWriter, r *http.Request) {
+	mon, err := s.monitor.RunMonitorCheck(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"monitor": mon})
+}
+
+func (s *Server) handleCheckAllMonitors(w http.ResponseWriter, r *http.Request) {
+	results := s.monitor.RunAllChecks(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"monitors": results, "checked": len(results)})
+}
+
+// ==================== Cron Jobs ====================
+
+func (s *Server) handleListCronJobs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": s.store.ListCronJobs()})
+}
+
+func (s *Server) handleCreateCronJob(w http.ResponseWriter, r *http.Request) {
+	var body store.CronJob
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.Type) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name and type are required"})
+		return
+	}
+	if err := scheduler.ValidateCronExpression(body.Expression); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid cron expression: " + err.Error()})
+		return
+	}
+	now := time.Now().UTC()
+	body.ID = "cron-" + crypto.RandomHex(5)
+	body.CreatedAt = now.Format(time.RFC3339)
+	body.UpdatedAt = body.CreatedAt
+	if next, err := scheduler.NextCronRun(body.Expression, now); err == nil {
+		body.NextRunAt = next
+	}
+	if err := s.store.SaveCronJob(body); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"job": body})
+}
+
+func (s *Server) handleUpdateCronJob(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	existing, ok := s.store.GetCronJob(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Cron job not found"})
+		return
+	}
+	var body store.CronJob
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if body.Expression != "" {
+		if err := scheduler.ValidateCronExpression(body.Expression); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid cron expression: " + err.Error()})
+			return
+		}
+		existing.Expression = body.Expression
+		if next, err := scheduler.NextCronRun(body.Expression, time.Now().UTC()); err == nil {
+			existing.NextRunAt = next
+		}
+	}
+	if body.Name != "" {
+		existing.Name = body.Name
+	}
+	if body.Type != "" {
+		existing.Type = body.Type
+	}
+	if body.TargetIDs != nil {
+		existing.TargetIDs = body.TargetIDs
+	}
+	if body.IPPolicy != nil {
+		existing.IPPolicy = body.IPPolicy
+	}
+	existing.Enabled = body.Enabled
+	existing.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.store.SaveCronJob(existing); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": existing})
+}
+
+func (s *Server) handleDeleteCronJob(w http.ResponseWriter, r *http.Request) {
+	deleted, err := s.store.DeleteCronJob(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
+	}
+	if !deleted {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Cron job not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRunCronJob(w http.ResponseWriter, r *http.Request) {
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	job, err := s.scheduler.RunCronJobNow(r.Context(), chi.URLParam(r, "id"), nonEmpty(user, "admin"), clientIP(r))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
+
+// ==================== Redis Backend ====================
+
+func (s *Server) handleGetRedisConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.GetRedisConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config": cfg.ToPublic(),
+		"status": s.redis.InspectStatus(r.Context()),
+	})
+}
+
+func (s *Server) handleUpdateRedisConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled         bool    `json:"enabled"`
+		Host            string  `json:"host"`
+		Port            int     `json:"port"`
+		DB              int     `json:"db"`
+		Username        string  `json:"username"`
+		Password        *string `json:"password"`
+		ClearPassword   bool    `json:"clearPassword"`
+		TLS             bool    `json:"tls"`
+		KeyPrefix       string  `json:"keyPrefix"`
+		UseForSessions  bool    `json:"useForSessions"`
+		UseForCache     bool    `json:"useForCache"`
+		UseForRateLimit bool    `json:"useForRateLimit"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	cfg := store.StoredRedisConfig{
+		Enabled:         body.Enabled,
+		Host:            strings.TrimSpace(body.Host),
+		Port:            body.Port,
+		DB:              body.DB,
+		Username:        strings.TrimSpace(body.Username),
+		TLS:             body.TLS,
+		KeyPrefix:       strings.TrimSpace(body.KeyPrefix),
+		UseForSessions:  body.UseForSessions,
+		UseForCache:     body.UseForCache,
+		UseForRateLimit: body.UseForRateLimit,
+	}
+	if err := s.store.SaveRedisConfig(cfg, body.Password, body.ClearPassword); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	connErr := s.redis.Reconnect(r.Context())
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "security",
+		Severity: "info",
+		Action:   "REDIS_CONFIG_UPDATED",
+		Actor:    nonEmpty(user, "admin"),
+		IP:       clientIP(r),
+		Details:  redisclient.FormatSummary(cfg),
+	})
+	resp := map[string]any{
+		"ok":     connErr == nil,
+		"config": s.store.GetRedisConfig().ToPublic(),
+		"status": s.redis.InspectStatus(r.Context()),
+	}
+	if connErr != nil {
+		resp["warning"] = connErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleTestRedis(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Host     string `json:"host"`
+		Port     int    `json:"port"`
+		DB       int    `json:"db"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		TLS      bool   `json:"tls"`
+	}
+	_ = decodeJSON(w, r, &body, 32*1024)
+	cfg := s.store.GetRedisConfig()
+	pass := s.store.GetRedisPassword()
+	if strings.TrimSpace(body.Host) != "" {
+		cfg.Host = strings.TrimSpace(body.Host)
+		cfg.Port = body.Port
+		cfg.DB = body.DB
+		cfg.Username = strings.TrimSpace(body.Username)
+		cfg.TLS = body.TLS
+		if body.Password != "" {
+			pass = body.Password
+		}
+	}
+	st, err := s.redis.TestConnection(r.Context(), cfg, pass)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "status": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
+}
+
+func (s *Server) handleFlushRedisCache(w http.ResponseWriter, r *http.Request) {
+	deleted, err := s.redis.FlushCache(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+// ==================== Backups & Migration ====================
+
+func (s *Server) handleBackupScopes(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": backup.AllScopes})
+}
+
+func (s *Server) handleListBackupArchives(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"archives":     s.store.ListBackupArchives(),
+		"effectiveDir": s.backup.EffectiveBackupDir(),
+		"defaultDir":   s.backup.DefaultBackupDir(),
+	})
+}
+
+func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
+	var opts backup.CreateOptions
+	if err := decodeJSON(w, r, &opts, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	opts.Actor = nonEmpty(user, "admin")
+	opts.IP = clientIP(r)
+	opts.Trigger = "manual"
+	rec, _, err := s.backup.CreateArchive(r.Context(), opts)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "archive": rec})
+}
+
+func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
+	rec, raw, err := s.backup.ReadArchiveBytes(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, rec.Filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
+	if err := s.backup.DeleteArchive(chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleInspectBackup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ArchiveID  string          `json:"archiveId"`
+		Content    json.RawMessage `json:"content"`
+		RawText    string          `json:"rawText"`
+		Passphrase string          `json:"passphrase"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	var raw []byte
+	var err error
+	switch {
+	case body.ArchiveID != "":
+		_, raw, err = s.backup.ReadArchiveBytes(body.ArchiveID)
+	case strings.TrimSpace(body.RawText) != "":
+		raw = []byte(body.RawText)
+	case len(body.Content) > 0:
+		raw = body.Content
+	default:
+		err = fmt.Errorf("archiveId or backup content is required")
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	info, _, err := s.backup.InspectBytes(raw, body.Passphrase)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ArchiveID  string          `json:"archiveId"`
+		Content    json.RawMessage `json:"content"`
+		RawText    string          `json:"rawText"`
+		Passphrase string          `json:"passphrase"`
+		Mode       string          `json:"mode"`
+		Scopes     []string        `json:"scopes"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	var raw []byte
+	var err error
+	switch {
+	case body.ArchiveID != "":
+		_, raw, err = s.backup.ReadArchiveBytes(body.ArchiveID)
+	case strings.TrimSpace(body.RawText) != "":
+		raw = []byte(body.RawText)
+	case len(body.Content) > 0:
+		raw = body.Content
+	default:
+		err = fmt.Errorf("archiveId or backup content is required")
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	res, err := s.backup.RestoreBytes(r.Context(), raw, body.Passphrase, body.Mode, body.Scopes, nonEmpty(user, "admin"), clientIP(r))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetBackupSettings(w http.ResponseWriter, _ *http.Request) {
+	bs := s.store.GetBackupSettings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings":     bs,
+		"defaultDir":   s.backup.DefaultBackupDir(),
+		"effectiveDir": s.backup.EffectiveBackupDir(),
+	})
+}
+
+func (s *Server) handleUpdateBackupSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CustomDir string `json:"customDir"`
+	}
+	if err := decodeJSON(w, r, &body, 16*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	clean, err := backup.ValidateCustomBackupDir(body.CustomDir)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if clean != "" {
+		if _, tErr := s.backup.TestDirectory(clean); tErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": tErr.Error()})
+			return
+		}
+	}
+	bs := store.BackupSettings{CustomDir: clean}
+	if err := s.store.SaveBackupSettings(bs); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"settings":     s.store.GetBackupSettings(),
+		"effectiveDir": s.backup.EffectiveBackupDir(),
+	})
+}
+
+func (s *Server) handleTestBackupDir(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Dir string `json:"dir"`
+	}
+	_ = decodeJSON(w, r, &body, 16*1024)
+	resolved, err := s.backup.TestDirectory(body.Dir)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "dir": resolved, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": resolved, "message": "Directory is writable"})
+}
+
+func (s *Server) handleListBackupSchedules(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": s.store.ListBackupSchedules()})
+}
+
+func (s *Server) handleCreateBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name           string   `json:"name"`
+		Enabled        *bool    `json:"enabled"`
+		CronExpression string   `json:"cronExpression"`
+		Scopes         []string `json:"scopes"`
+		IncludeSecrets bool     `json:"includeSecrets"`
+		Encrypt        bool     `json:"encrypt"`
+		Passphrase     string   `json:"passphrase"`
+		RetentionCount int      `json:"retentionCount"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
+		return
+	}
+	if err := scheduler.ValidateCronExpression(body.CronExpression); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid cronExpression: " + err.Error()})
+		return
+	}
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	encPass := ""
+	if body.Encrypt && body.Passphrase != "" {
+		var err error
+		encPass, err = s.crypto.Encrypt(body.Passphrase)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	sc := store.BackupSchedule{
+		ID:             "bsc-" + crypto.RandomHex(5),
+		Name:           strings.TrimSpace(body.Name),
+		Enabled:        enabled,
+		CronExpression: strings.TrimSpace(body.CronExpression),
+		Scopes:         body.Scopes,
+		IncludeSecrets: body.IncludeSecrets,
+		Encrypt:        body.Encrypt,
+		EncryptedPass:  encPass,
+		RetentionCount: max(1, body.RetentionCount),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := s.store.SaveBackupSchedule(sc); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"schedule": sc})
+}
+
+func (s *Server) handleUpdateBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	sc, ok := s.store.GetBackupSchedule(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Backup schedule not found"})
+		return
+	}
+	var body struct {
+		Name           *string  `json:"name"`
+		Enabled        *bool    `json:"enabled"`
+		CronExpression *string  `json:"cronExpression"`
+		Scopes         []string `json:"scopes"`
+		IncludeSecrets *bool    `json:"includeSecrets"`
+		Encrypt        *bool    `json:"encrypt"`
+		Passphrase     *string  `json:"passphrase"`
+		RetentionCount *int     `json:"retentionCount"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if body.Name != nil {
+		sc.Name = strings.TrimSpace(*body.Name)
+	}
+	if body.Enabled != nil {
+		sc.Enabled = *body.Enabled
+	}
+	if body.CronExpression != nil {
+		if err := scheduler.ValidateCronExpression(*body.CronExpression); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid cronExpression: " + err.Error()})
+			return
+		}
+		sc.CronExpression = strings.TrimSpace(*body.CronExpression)
+	}
+	if body.Scopes != nil {
+		sc.Scopes = body.Scopes
+	}
+	if body.IncludeSecrets != nil {
+		sc.IncludeSecrets = *body.IncludeSecrets
+	}
+	if body.Encrypt != nil {
+		sc.Encrypt = *body.Encrypt
+	}
+	if body.Passphrase != nil && *body.Passphrase != "" {
+		if enc, err := s.crypto.Encrypt(*body.Passphrase); err == nil {
+			sc.EncryptedPass = enc
+		}
+	}
+	if body.RetentionCount != nil && *body.RetentionCount > 0 {
+		sc.RetentionCount = *body.RetentionCount
+	}
+	sc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.store.SaveBackupSchedule(sc); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schedule": sc})
+}
+
+func (s *Server) handleDeleteBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	if !s.store.DeleteBackupSchedule(chi.URLParam(r, "id")) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Backup schedule not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRunBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, ok := s.store.GetBackupSchedule(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Backup schedule not found"})
+		return
+	}
+	s.backup.RunSchedule(r.Context(), id)
+	updated, _ := s.store.GetBackupSchedule(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": updated})
+}
+
+// ==================== MCP JSON-RPC 2.0 Gateway ====================
+
+func (s *Server) handleMcpDiscovery(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":            "netpulse-mcp",
+		"protocolVersion": mcp.ProtocolVersion,
+		"transport":       "streamable-http",
+		"endpoint":        "/api/mcp",
+		"auth":            "Bearer <npmcp_token> or X-MCP-Token header",
+	})
+}
+
+func (s *Server) handleMcpRPC(w http.ResponseWriter, r *http.Request) {
+	rawToken := strings.TrimSpace(r.Header.Get("X-MCP-Token"))
+	if rawToken == "" {
+		if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+			rawToken = strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+		}
+	}
+	tok, err := s.mcp.AuthenticateToken(rawToken)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, mcp.RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &mcp.RPCError{Code: -32001, Message: err.Error()},
+		})
+		return
+	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, mcp.RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &mcp.RPCError{Code: -32700, Message: "failed to read request body"},
+		})
+		return
+	}
+	trimmed := strings.TrimSpace(string(rawBody))
+	ip := clientIP(r)
+
+	// Support JSON-RPC 2.0 batch requests as well as single requests
+	if strings.HasPrefix(trimmed, "[") {
+		var batch []mcp.RPCRequest
+		if err := json.Unmarshal(rawBody, &batch); err != nil {
+			writeJSON(w, http.StatusBadRequest, mcp.RPCResponse{
+				JSONRPC: "2.0",
+				Error:   &mcp.RPCError{Code: -32700, Message: "parse error"},
+			})
+			return
+		}
+		responses := make([]mcp.RPCResponse, 0, len(batch))
+		for _, req := range batch {
+			responses = append(responses, s.mcp.HandleRPC(r.Context(), req, tok, ip, false))
+		}
+		writeJSON(w, http.StatusOK, responses)
+		return
+	}
+
+	var req mcp.RPCRequest
+	if err := json.Unmarshal(rawBody, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, mcp.RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &mcp.RPCError{Code: -32700, Message: "parse error"},
+		})
+		return
+	}
+	resp := s.mcp.HandleRPC(r.Context(), req, tok, ip, false)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleMcpInfo(w http.ResponseWriter, r *http.Request) {
+	proto := "http"
+	if isHTTPS(r) {
+		proto = "https"
+	}
+	endpoint := fmt.Sprintf("%s://%s/api/mcp", proto, nonEmpty(r.Header.Get("X-Forwarded-Host"), r.Host))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":            "netpulse-mcp",
+		"version":         s.version,
+		"protocolVersion": mcp.ProtocolVersion,
+		"endpoint":        endpoint,
+		"tools":           s.mcp.Tools(),
+		"resources":       s.mcp.Resources(),
+		"scopes":          []string{"read", "ops", "dns", "database", "backup", "events"},
+	})
+}
+
+func (s *Server) handleMcpPlayground(w http.ResponseWriter, r *http.Request) {
+	var req mcp.RPCRequest
+	if err := decodeJSON(w, r, &req, 256*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	adminTok := store.StoredMcpToken{
+		ID:     "playground",
+		Name:   "Admin Playground (" + nonEmpty(user, "admin") + ")",
+		Scopes: []string{"*"},
+	}
+	resp := s.mcp.HandleRPC(r.Context(), req, adminTok, clientIP(r), true)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListMcpTokens(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": s.store.ListMcpTokens()})
+}
+
+func (s *Server) handleCreateMcpToken(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name      string   `json:"name"`
+		Scopes    []string `json:"scopes"`
+		ExpiresAt string   `json:"expiresAt"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil || strings.TrimSpace(body.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
+		return
+	}
+	scopes := body.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{"read"}
+	}
+	rawTok, hash, prefix := mcp.GenerateToken()
+	now := time.Now().UTC().Format(time.RFC3339)
+	rec := store.StoredMcpToken{
+		ID:          "mcp-" + crypto.RandomHex(5),
+		Name:        strings.TrimSpace(body.Name),
+		TokenHash:   hash,
+		TokenPrefix: prefix,
+		Scopes:      scopes,
+		Enabled:     true,
+		ExpiresAt:   strings.TrimSpace(body.ExpiresAt),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.store.SaveMcpToken(rec); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "mcp",
+		Severity: "warning",
+		Action:   "MCP_TOKEN_CREATED",
+		Actor:    nonEmpty(user, "admin"),
+		IP:       clientIP(r),
+		Target:   rec.Name,
+		Details:  fmt.Sprintf("scopes=%s prefix=%s", strings.Join(scopes, ","), prefix),
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token":     rec.ToPublic(),
+		"plainText": rawTok,
+		"rawToken":  rawTok,
+	})
+}
+
+func (s *Server) handleUpdateMcpToken(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	tok, ok := s.store.GetMcpToken(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "MCP token not found"})
+		return
+	}
+	var body struct {
+		Name      *string  `json:"name"`
+		Scopes    []string `json:"scopes"`
+		Enabled   *bool    `json:"enabled"`
+		ExpiresAt *string  `json:"expiresAt"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if body.Name != nil {
+		tok.Name = strings.TrimSpace(*body.Name)
+	}
+	if body.Scopes != nil {
+		tok.Scopes = body.Scopes
+	}
+	if body.Enabled != nil {
+		tok.Enabled = *body.Enabled
+	}
+	if body.ExpiresAt != nil {
+		tok.ExpiresAt = strings.TrimSpace(*body.ExpiresAt)
+	}
+	tok.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.store.SaveMcpToken(tok); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": tok.ToPublic()})
+}
+
+func (s *Server) handleDeleteMcpToken(w http.ResponseWriter, r *http.Request) {
+	if !s.store.DeleteMcpToken(chi.URLParam(r, "id")) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "MCP token not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListMcpLogs(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	writeJSON(w, http.StatusOK, map[string]any{"logs": s.store.ListMcpAccessLogs(limit)})
+}
+
+func (s *Server) handleClearMcpLogs(w http.ResponseWriter, _ *http.Request) {
+	n := s.store.ClearMcpAccessLogs()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
+}
