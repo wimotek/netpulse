@@ -62,5 +62,4 @@ EXPOSE 3000 3443
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD sh -c 'hp="${HTTP_PORT:-${PORT:-3000}}"; case "$(printf "%s" "$hp" | tr "[:upper:]" "[:lower:]")" in 0|false|off|disabled) curl -kfsS "https://127.0.0.1:${HTTPS_PORT:-3443}/api/health" >/dev/null ;; *) curl -fsS "http://127.0.0.1:${hp}/api/health" >/dev/null ;; esac' || exit 1
 
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
-CMD ["/usr/local/bin/netpulse"]
+ENTRYPOINT ["/usr/local/bin/netpulse"]
