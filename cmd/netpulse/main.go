@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,7 +25,127 @@ import (
 
 var version = "dev"
 
+func handleCLI(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(strings.TrimSpace(args[0]))
+	switch cmd {
+	case "version", "-v", "--version":
+		fmt.Printf("netpulse %s\n", version)
+		return true
+	case "help", "-h", "--help":
+		fmt.Println("NetPulse Go Single-Binary Control Console")
+		fmt.Println("")
+		fmt.Println("Usage:")
+		fmt.Println("  netpulse                         Start HTTP/HTTPS panel server")
+		fmt.Println("  netpulse version                 Print binary version")
+		fmt.Println("  netpulse user-info               Display admin username, ports, and security entrance")
+		fmt.Println("  netpulse reset-entrance          Disable panel security entrance")
+		fmt.Println("  netpulse set-entrance <path>     Set custom security entrance (4-64 chars)")
+		fmt.Println("  netpulse reset-password [pass]   Reset admin password (random if omitted) & revoke sessions")
+		fmt.Println("  netpulse set-user <username>     Update admin username")
+		return true
+	case "user-info", "reset-entrance", "set-entrance", "reset-password", "set-user":
+		cfg, err := config.Load()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+			os.Exit(1)
+		}
+		cm := crypto.NewManager(cfg.DataDir, cfg.AppEncryptionKey)
+		st, err := store.Open(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cm)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error opening store (%s): %v\n", cfg.DataDir, err)
+			os.Exit(1)
+		}
+		switch cmd {
+		case "user-info":
+			sec := st.Security()
+			entrance := strings.TrimSpace(sec.SecurityEntrance)
+			fmt.Println("========================================")
+			fmt.Printf("NetPulse Version : %s\n", version)
+			fmt.Printf("Data Directory   : %s\n", cfg.DataDir)
+			fmt.Printf("Admin Username   : %s\n", st.AdminUsername())
+			if cfg.HTTPPort > 0 {
+				fmt.Printf("HTTP Port        : %d\n", cfg.HTTPPort)
+			} else {
+				fmt.Println("HTTP Port        : disabled")
+			}
+			if cfg.HTTPSPort > 0 {
+				fmt.Printf("HTTPS Port       : %d\n", cfg.HTTPSPort)
+			} else {
+				fmt.Println("HTTPS Port       : disabled")
+			}
+			if entrance != "" {
+				fmt.Printf("Security Entrance: /%s\n", entrance)
+			} else {
+				fmt.Println("Security Entrance: disabled (root /)")
+			}
+			fmt.Println("========================================")
+		case "reset-entrance":
+			if _, err := st.SetSecurityEntrance(""); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to reset security entrance: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Println("[NetPulse] Security entrance disabled. Restart netpulse service to apply immediately if running.")
+		case "set-entrance":
+			val := ""
+			if len(args) >= 2 {
+				val = args[1]
+			}
+			clean, err := st.SetSecurityEntrance(val)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Invalid security entrance: %v\n", err)
+				os.Exit(1)
+			}
+			if clean == "" {
+				fmt.Println("[NetPulse] Security entrance cleared.")
+			} else {
+				fmt.Printf("[NetPulse] Security entrance set to: /%s\n", clean)
+			}
+		case "reset-password":
+			newPass := ""
+			if len(args) >= 2 && strings.TrimSpace(args[1]) != "" {
+				newPass = args[1]
+				if len(newPass) < 8 || len(newPass) > 128 {
+					fmt.Fprintln(os.Stderr, "Password length must be between 8 and 128 characters.")
+					os.Exit(1)
+				}
+			} else {
+				newPass = crypto.GenerateToken(12)
+			}
+			if err := st.UpdateAdminPassword("", newPass); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to update password: %v\n", err)
+				os.Exit(1)
+			}
+			_ = st.ClearAllSessions()
+			fmt.Println("========================================")
+			fmt.Printf("Admin Username : %s\n", st.AdminUsername())
+			fmt.Printf("New Password   : %s\n", newPass)
+			fmt.Println("All existing sessions have been revoked.")
+			fmt.Println("========================================")
+		case "set-user":
+			if len(args) < 2 || len(strings.TrimSpace(args[1])) < 3 {
+				fmt.Fprintln(os.Stderr, "Usage: netpulse set-user <username> (3-32 chars)")
+				os.Exit(1)
+			}
+			nextUser := strings.TrimSpace(args[1])
+			if err := st.UpdateAdminPassword(nextUser, ""); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to update username: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("[NetPulse] Admin username updated to: %s\n", nextUser)
+		}
+		return true
+	}
+	return false
+}
+
 func main() {
+	if handleCLI(os.Args[1:]) {
+		return
+	}
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
@@ -39,6 +160,13 @@ func main() {
 	if err != nil {
 		logger.Error("failed to initialize data store", "dataDir", cfg.DataDir, "error", err)
 		os.Exit(1)
+	}
+
+	// If SECURITY_ENTRANCE env var is explicitly set, apply it on boot (supports initial setup or recovery via SECURITY_ENTRANCE=off)
+	if cfg.SecurityEntranceSet {
+		if _, entErr := st.SetSecurityEntrance(cfg.SecurityEntrance); entErr != nil {
+			logger.Warn("ignoring invalid SECURITY_ENTRANCE env var", "error", entErr)
+		}
 	}
 
 	tlsMgr := tlsmanager.New(
@@ -61,6 +189,7 @@ func main() {
 
 	adminInit := st.ConsumeAdminInit()
 	keyInfo := cryptoMgr.Info()
+	activeEntrance := st.Security().SecurityEntrance
 	logger.Info(
 		"NetPulse Go runtime initialized",
 		"version", version,
@@ -69,15 +198,22 @@ func main() {
 		"dataDir", cfg.DataDir,
 		"httpPort", cfg.HTTPPort,
 		"httpsPort", cfg.HTTPSPort,
+		"securityEntranceEnabled", activeEntrance != "",
 		"keySource", keyInfo.Source,
 		"adminUser", adminInit.Username,
 		"adminMode", adminInit.Mode,
 	)
+	if activeEntrance != "" {
+		fmt.Printf("[NetPulse][Security] Security Entrance enabled: /%s\n", activeEntrance)
+	}
 	if adminInit.GeneratedInitial != "" {
 		fmt.Println("========================================================================")
 		fmt.Println("[NetPlus][Auth] First-run initial administrator credentials generated:")
 		fmt.Printf("  Username: %s\n", adminInit.Username)
 		fmt.Printf("  Password: %s\n", adminInit.GeneratedInitial)
+		if activeEntrance != "" {
+			fmt.Printf("  Entrance: /%s\n", activeEntrance)
+		}
 		fmt.Println("  (Displayed ONCE. Please sign in and change password in Security Settings.)")
 		fmt.Println("========================================================================")
 	}

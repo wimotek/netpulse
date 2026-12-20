@@ -30,7 +30,10 @@ import (
 	"github.com/wimotek/netpulse/web"
 )
 
-const sessionCookieName = "netplus_sid"
+const (
+	sessionCookieName  = "netplus_sid"
+	entranceCookieName = "netpulse_entrance"
+)
 
 type ctxKey string
 
@@ -120,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(s.securityHeaders)
+	r.Use(s.securityEntranceMiddleware)
 
 	// Public health probe
 	r.Get("/api/health", s.handleHealth)
@@ -191,6 +195,126 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) isEntranceUnlocked(r *http.Request, entrance string) bool {
+	if entrance == "" {
+		return true
+	}
+	if tok, _ := extractAuthToken(r); tok != "" {
+		if _, valid := s.store.ValidateSession(tok); valid {
+			return true
+		}
+	}
+	c, err := r.Cookie(entranceCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return false
+	}
+	return s.crypto.HMACVerify("entrance:"+entrance, strings.TrimSpace(c.Value))
+}
+
+func (s *Server) setEntranceCookie(r *http.Request, w http.ResponseWriter, entrance string) {
+	if entrance == "" {
+		s.clearEntranceCookie(r, w)
+		return
+	}
+	sig := s.crypto.HMACSign("entrance:" + entrance)
+	parts := []string{
+		entranceCookieName + "=" + url.QueryEscape(sig),
+		"Path=/",
+		"HttpOnly",
+		"Max-Age=86400",
+	}
+	if isHTTPS(r) {
+		parts = append(parts, "Secure", "SameSite=None", "Partitioned")
+	} else {
+		parts = append(parts, "SameSite=Lax")
+	}
+	w.Header().Add("Set-Cookie", strings.Join(parts, "; "))
+}
+
+func (s *Server) clearEntranceCookie(r *http.Request, w http.ResponseWriter) {
+	parts := []string{
+		entranceCookieName + "=",
+		"Path=/",
+		"HttpOnly",
+		"Max-Age=0",
+	}
+	if isHTTPS(r) {
+		parts = append(parts, "Secure", "SameSite=None", "Partitioned")
+	} else {
+		parts = append(parts, "SameSite=Lax")
+	}
+	w.Header().Add("Set-Cookie", strings.Join(parts, "; "))
+}
+
+func isEntranceBypassPath(p string) bool {
+	switch p {
+	case "/api/health", "/api/auth/status", "/api/mcp", "/auth/callback", "/auth/callback/", "/callback", "/callback/":
+		return true
+	}
+	if strings.HasPrefix(p, "/api/auth/oauth/") && (strings.HasSuffix(p, "/callback") || strings.HasSuffix(p, "/callback/")) {
+		return true
+	}
+	return false
+}
+
+// securityEntranceMiddleware enforces 1Panel-style Security Entrance gating when configured.
+func (s *Server) securityEntranceMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entrance := strings.Trim(strings.TrimSpace(s.store.Security().SecurityEntrance), "/")
+		if entrance == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		reqPath := r.URL.Path
+		if isEntranceBypassPath(reqPath) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Constant-time match against /<entrance> or /<entrance>/
+		trimmed := strings.Trim(reqPath, "/")
+		if !strings.Contains(trimmed, "/") && crypto.SafeEqual(trimmed, entrance) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			s.setEntranceCookie(r, w, entrance)
+			s.store.AppendAudit(store.AuditLogEntry{
+				Category: "security",
+				Severity: "info",
+				Action:   "SECURITY_ENTRANCE_UNLOCKED",
+				Actor:    "visitor",
+				IP:       clientIP(r),
+				Details:  "Unlocked panel login via configured security entrance",
+			})
+			target := "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+
+		if s.isEntranceUnlocked(r, entrance) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Block unauthenticated API / WebSocket / login attempts without unlocked entrance
+		if strings.HasPrefix(reqPath, "/api/") || strings.HasPrefix(reqPath, "/ws/") {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":   "SECURITY_ENTRANCE_REQUIRED",
+				"message": "Enabling security entrance will only allow logging in to the panel through specified security entrance.",
+			})
+			return
+		}
+
+		// Stealth 404 response for direct root or guessed path access
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>404 Not Found</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}main{max-width:440px;padding:32px;border:1px solid #1e293b;border-radius:12px;background:#111827}h1{margin:0 0 8px;font-size:20px}p{margin:0;color:#94a3b8;font-size:14px;line-height:1.6}</style></head><body><main><h1>404 Not Found</h1><p>Please access this panel through the configured security entrance. If you forgot the entrance, run <code>netpctl user-info</code> or <code>netpctl reset entrance</code> on the host.</p></main></body></html>"))
+	})
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	tlsStatus := s.tls.InspectStatus()
 	httpPort := 0
@@ -219,12 +343,16 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	token, _ := extractAuthToken(r)
 	sess, valid := s.store.ValidateSession(token)
 	sec := s.store.Security()
+	entranceEnabled := strings.TrimSpace(sec.SecurityEntrance) != ""
+	entranceUnlocked := s.isEntranceUnlocked(r, sec.SecurityEntrance)
 
 	resp := map[string]any{
-		"envManagedAdmin": strings.TrimSpace(s.cfg.AdminPassword) != "",
-		"authenticated":   valid,
-		"oauthProviders":  s.oauth.PublicProviderStatus(),
-		"wimotekOAuth":    s.oauth.WimotekStatus(),
+		"envManagedAdmin":         strings.TrimSpace(s.cfg.AdminPassword) != "",
+		"authenticated":           valid,
+		"securityEntranceEnabled": entranceEnabled,
+		"entranceUnlocked":        entranceUnlocked,
+		"oauthProviders":          s.oauth.PublicProviderStatus(),
+		"wimotekOAuth":            s.oauth.WimotekStatus(),
 		"security": map[string]any{
 			"captchaDifficulty":   sec.CaptchaDifficulty,
 			"powDifficulty":       sec.PowDifficulty,
@@ -456,18 +584,31 @@ func (s *Server) handlePutSecurityConfig(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
 		return
 	}
+	cleanEntrance, err := store.NormalizeSecurityEntrance(body.SecurityEntrance)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	body.SecurityEntrance = cleanEntrance
 	if err := s.store.UpdateSecurity(body); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	// Immediately refresh/clear the admin's entrance cookie so they are never locked out after saving
+	s.setEntranceCookie(r, w, cleanEntrance)
+
 	user, _ := r.Context().Value(ctxUserKey).(string)
+	entranceDetail := "disabled"
+	if cleanEntrance != "" {
+		entranceDetail = "enabled"
+	}
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "security",
 		Severity: "warning",
 		Action:   "SECURITY_CONFIG_UPDATED",
 		Actor:    nonEmpty(user, "admin"),
 		IP:       clientIP(r),
-		Details:  "Updated security & audit policy",
+		Details:  "Updated security & audit policy (securityEntrance=" + entranceDetail + ")",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "security": s.store.Security()})
 }

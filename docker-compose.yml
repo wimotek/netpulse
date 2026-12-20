@@ -1,0 +1,41 @@
+services:
+  netpulse:
+    image: ghcr.io/wimotek/netpulse:latest
+    # To build locally from this repository instead of pulling:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    container_name: netpulse
+    restart: unless-stopped
+    environment:
+      # Non-root UID/GID (must be > 0; GUID alias also supported)
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      TZ: "${TZ:-Asia/Shanghai}"
+      # Custom ports; set PORT=0 or HTTPS_PORT=0 to disable either listener
+      HOST: "${HOST:-0.0.0.0}"
+      PORT: "${PORT:-3000}"
+      HTTPS_PORT: "${HTTPS_PORT:-3443}"
+      # Optional 1Panel-style Security Entrance (e.g., my-secret-door)
+      # SECURITY_ENTRANCE: "${SECURITY_ENTRANCE:-}"
+      # Optional initial admin credentials (first boot only)
+      # ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      # ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      DATA_DIR: /data
+      TLS_CERT_DIR: /certs
+      OPENRESTY_BASE_DIR: /opt/netpulse-openresty
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+      - "${HTTPS_PORT:-3443}:${HTTPS_PORT:-3443}"
+    volumes:
+      # Persistent panel state, encrypted credentials, and audit logs
+      - netpulse_data:/data
+      # Host Docker daemon socket (entrypoint auto-maps its GID to non-root netpulse user)
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Identical host/container path so OpenResty Docker Compose (./:/data + network_mode: host) resolves cleanly
+      - /opt/netpulse-openresty:/opt/netpulse-openresty
+      # Optional custom TLS certificates (fullchain.pem & privkey.pem)
+      # - ./certs:/certs:ro
+
+volumes:
+  netpulse_data:

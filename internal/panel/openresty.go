@@ -302,11 +302,19 @@ func (m *Manager) SaveWebsite(ctx context.Context, input SaveWebsiteInput) (stor
 	ws := input.WebSocket == nil || *input.WebSocket
 	httpPort := input.HTTPPort
 	if httpPort <= 0 || httpPort > 65535 {
-		httpPort = 80
+		if cfg.HTTPPort > 0 && cfg.HTTPPort <= 65535 {
+			httpPort = cfg.HTTPPort
+		} else {
+			httpPort = 80
+		}
 	}
 	httpsPort := input.HTTPSPort
 	if httpsPort <= 0 || httpsPort > 65535 {
-		httpsPort = 443
+		if cfg.HTTPSPort > 0 && cfg.HTTPSPort <= 65535 {
+			httpsPort = cfg.HTTPSPort
+		} else {
+			httpsPort = 443
+		}
 	}
 	redirectCode := input.RedirectCode
 	if redirectCode != 301 && redirectCode != 302 {
@@ -478,14 +486,16 @@ http {
 }
 
 func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort int) string {
+	// Host networking binds directly to the host network stack (default HTTP %d / HTTPS %d
+	// configured per-site in /data/conf/sites/*.conf), preserving real client IPs and
+	// allowing direct proxying to 127.0.0.1 host services.
 	return fmt.Sprintf(`services:
   openresty:
     image: %s
     container_name: %s
     restart: unless-stopped
-    ports:
-      - "%d:80"
-      - "%d:443"
+    network_mode: host
+    # Default site listen ports: HTTP %d / HTTPS %d (configured in /data/conf/sites/*.conf)
     volumes:
       - ./:/data
     command: ["openresty", "-c", "/data/conf/nginx.conf", "-g", "daemon off;"]
@@ -587,18 +597,16 @@ func AppStoreTemplates() []AppTemplate {
 			ID:                 "openresty",
 			Name:               "OpenResty",
 			Category:           "webserver",
-			Description:        "高性能 Web 服务器与反向代理（统一单目录挂载 ./:/data）",
+			Description:        "高性能 Web 服务器与反向代理（Host 网络模式 + 单目录挂载 ./:/data）",
 			Image:              "openresty/openresty:alpine",
-			DefaultPort:        "80 / 443",
+			DefaultPort:        "80 / 443 (Host)",
 			SingleMountSummary: "./:/data",
 			DefaultName:        "openresty",
 			ComposeTemplate: `services:
   openresty:
     image: openresty/openresty:alpine
     restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
+    network_mode: host
     volumes:
       - ./:/data
 `,

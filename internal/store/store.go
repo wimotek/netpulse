@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +15,39 @@ import (
 	"github.com/wimotek/netpulse/internal/crypto"
 )
 
-// SecurityConfig controls login hardening, rate limits, sessions, and audit log caps.
+var validSecurityEntranceRe = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
+
+var reservedEntrancePaths = map[string]struct{}{
+	"api":      {},
+	"ws":       {},
+	"auth":     {},
+	"assets":   {},
+	"callback": {},
+	"login":    {},
+	"logout":   {},
+	"health":   {},
+	"static":   {},
+	"public":   {},
+	"favicon":  {},
+}
+
+// NormalizeSecurityEntrance validates and normalizes a Security Entrance path segment.
+// Empty string disables the security entrance.
+func NormalizeSecurityEntrance(raw string) (string, error) {
+	cleaned := strings.Trim(strings.TrimSpace(raw), "/")
+	if cleaned == "" {
+		return "", nil
+	}
+	if !validSecurityEntranceRe.MatchString(cleaned) {
+		return "", errors.New("安全入口须为 4-64 位字母、数字、下划线或连字符（不能包含斜杠或空格）")
+	}
+	if _, reserved := reservedEntrancePaths[strings.ToLower(cleaned)]; reserved {
+		return "", fmt.Errorf("安全入口 %q 为系统保留路径，请更换其他名称", cleaned)
+	}
+	return cleaned, nil
+}
+
+// SecurityConfig controls login hardening, rate limits, sessions, security entrance, and audit log caps.
 type SecurityConfig struct {
 	CaptchaDifficulty     string `json:"captchaDifficulty"`
 	PowDifficulty         int    `json:"powDifficulty"`
@@ -26,6 +59,7 @@ type SecurityConfig struct {
 	RateLimitMaxRequests  int    `json:"rateLimitMaxRequests"`
 	SessionTimeoutMinutes int    `json:"sessionTimeoutMinutes"`
 	MaxAuditSizeBytes     int64  `json:"maxAuditSizeBytes"`
+	SecurityEntrance      string `json:"securityEntrance"`
 }
 
 // AdminCredentials holds the primary administrator scrypt hash.
@@ -671,6 +705,11 @@ func (s *Store) Security() SecurityConfig {
 
 // UpdateSecurity persists updated security configuration.
 func (s *Store) UpdateSecurity(cfg SecurityConfig) error {
+	cleanEntrance, err := NormalizeSecurityEntrance(cfg.SecurityEntrance)
+	if err != nil {
+		return err
+	}
+	cfg.SecurityEntrance = cleanEntrance
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cfg.MaxAuditSizeBytes < 65536 {
@@ -681,6 +720,29 @@ func (s *Store) UpdateSecurity(cfg SecurityConfig) error {
 	}
 	s.state.Security = cfg
 	return s.saveStateLocked()
+}
+
+// SetSecurityEntrance updates only the security entrance setting (empty string disables it).
+func (s *Store) SetSecurityEntrance(raw string) (string, error) {
+	clean, err := NormalizeSecurityEntrance(raw)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Security.SecurityEntrance = clean
+	if err := s.saveStateLocked(); err != nil {
+		return "", err
+	}
+	return clean, nil
+}
+
+// ClearAllSessions revokes every persisted session token.
+func (s *Store) ClearAllSessions() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions = make(map[string]SessionRecord)
+	return s.saveSessionsLocked()
 }
 
 // CreateSession generates and persists a new authenticated session.

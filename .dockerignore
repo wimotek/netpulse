@@ -1,0 +1,10 @@
+.git
+.github
+bin/
+data/
+*.log
+web/node_modules
+web/dist/*
+!web/dist/.gitkeep
+.env
+.env.local

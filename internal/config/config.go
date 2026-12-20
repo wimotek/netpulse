@@ -22,10 +22,12 @@ type Config struct {
 	TLSAutoSelfSigned bool
 	TLSSelfSignedCN   string
 	TLSSelfSignedDays int
-	AdminUsername     string
-	AdminPassword     string
-	AppEncryptionKey  string
-	AuditMaxSizeBytes int64
+	AdminUsername       string
+	AdminPassword       string
+	AppEncryptionKey    string
+	AuditMaxSizeBytes   int64
+	SecurityEntrance    string
+	SecurityEntranceSet bool
 }
 
 // ParsePortSetting parses port env vars, supporting 0 / false / off / disabled to close the port.
@@ -99,22 +101,31 @@ func Load() (*Config, error) {
 		}
 	}
 
+	secEntranceRaw, secEntranceSet := os.LookupEnv("SECURITY_ENTRANCE")
+	secEntrance := strings.Trim(strings.TrimSpace(secEntranceRaw), "/")
+	switch strings.ToLower(secEntrance) {
+	case "off", "false", "none", "disabled":
+		secEntrance = ""
+	}
+
 	return &Config{
-		Host:              host,
-		HTTPPort:          httpPort,
-		HTTPSPort:         httpsPort,
-		DataDir:           dataDir,
-		TLSCertDir:        tlsCertDir,
-		TLSStagedDir:      strings.TrimSpace(os.Getenv("TLS_STAGED_DIR")),
-		TLSCertFile:       strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
-		TLSKeyFile:        strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
-		TLSAutoSelfSigned: autoSelfSigned,
-		TLSSelfSignedCN:   selfSignedCN,
-		TLSSelfSignedDays: selfSignedDays,
-		AdminUsername:     strings.TrimSpace(os.Getenv("ADMIN_USERNAME")),
-		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
-		AppEncryptionKey:  strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY")),
-		AuditMaxSizeBytes: auditMax,
+		Host:                host,
+		HTTPPort:            httpPort,
+		HTTPSPort:           httpsPort,
+		DataDir:             dataDir,
+		TLSCertDir:          tlsCertDir,
+		TLSStagedDir:        strings.TrimSpace(os.Getenv("TLS_STAGED_DIR")),
+		TLSCertFile:         strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
+		TLSKeyFile:          strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
+		TLSAutoSelfSigned:   autoSelfSigned,
+		TLSSelfSignedCN:     selfSignedCN,
+		TLSSelfSignedDays:   selfSignedDays,
+		AdminUsername:       strings.TrimSpace(os.Getenv("ADMIN_USERNAME")),
+		AdminPassword:       os.Getenv("ADMIN_PASSWORD"),
+		AppEncryptionKey:    strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY")),
+		AuditMaxSizeBytes:   auditMax,
+		SecurityEntrance:    secEntrance,
+		SecurityEntranceSet: secEntranceSet,
 	}, nil
 }
 

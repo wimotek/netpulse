@@ -3,6 +3,7 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -203,6 +204,25 @@ func VerifyPassword(password, storedHash string) bool {
 // SafeEqual performs constant-time string comparison.
 func SafeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// HMACSign returns a hex-encoded HMAC-SHA256 signature keyed by the master encryption key.
+func (m *Manager) HMACSign(message string) string {
+	m.mu.RLock()
+	key := m.key
+	m.mu.RUnlock()
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(message))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// HMACVerify verifies a hex-encoded HMAC-SHA256 signature in constant time.
+func (m *Manager) HMACVerify(message, signature string) bool {
+	if signature == "" {
+		return false
+	}
+	expected := m.HMACSign(message)
+	return SafeEqual(expected, signature)
 }
 
 // GenerateToken returns a URL-safe base64 random token.
