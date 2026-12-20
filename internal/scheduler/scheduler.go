@@ -402,8 +402,8 @@ func (s *Scheduler) applyPolicyToHost(ctx context.Context, host store.StoredClou
 			privKey := s.store.GetOciPrivateKey(prof.ID)
 			switch policy.Action {
 			case "swap_ipv4", "rotate_dual_stack":
-				if host.OciPrivateIPID != "" {
-					_, newIP, pubID, lifetime, err := cloud.OciSwapPublicIPv4(ctx, prof, privKey, host.OciPrivateIPID)
+				if host.OciPrimaryPrivateIPID != "" {
+					_, newIP, pubID, lifetime, err := cloud.OciSwapPublicIPv4(ctx, prof, privKey, host.OciPrimaryPrivateIPID)
 					if err != nil {
 						return err
 					}
@@ -491,12 +491,12 @@ func (s *Scheduler) applyPolicyToHost(ctx context.Context, host store.StoredClou
 					return err
 				}
 				host.IPv4 = newIP
-				host.CloudEIPAllocationID = allocID
-				host.CloudEIPAssociationID = assocID
+				host.CloudEipAllocationID = allocID
+				host.CloudAllocationAssociationID = assocID
 				_, _ = s.store.UpdateCloudHost(host.ID, func(h *store.StoredCloudHost) error {
 					h.IPv4 = newIP
-					h.CloudEIPAllocationID = allocID
-					h.CloudEIPAssociationID = assocID
+					h.CloudEipAllocationID = allocID
+					h.CloudAllocationAssociationID = assocID
 					return nil
 				})
 			case "add_ipv6":

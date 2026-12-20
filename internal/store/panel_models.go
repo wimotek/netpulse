@@ -359,11 +359,13 @@ type BackupArchiveRecord struct {
 	Kind           string         `json:"kind"` // full_state | selective_state | database_dump | pre_restore_guard
 	Scopes         []string       `json:"scopes"`
 	Filename       string         `json:"filename"`
+	FilePath       string         `json:"filePath,omitempty"`
 	StorageDir     string         `json:"storageDir,omitempty"`
 	SizeBytes      int64          `json:"sizeBytes"`
 	Sha256         string         `json:"sha256"`
 	Encrypted      bool           `json:"encrypted"`
 	IncludeSecrets bool           `json:"includeSecrets"`
+	Trigger        string         `json:"trigger,omitempty"`
 	SourceHost     string         `json:"sourceHost"`
 	DatabaseID     string         `json:"databaseId,omitempty"`
 	DatabaseName   string         `json:"databaseName,omitempty"`
@@ -926,15 +928,6 @@ func (s *Store) AddBackupArchive(rec BackupArchiveRecord) (BackupArchiveRecord, 
 		s.state.BackupArchives = s.state.BackupArchives[:200]
 	}
 	return rec, s.saveStateLocked()
-}
-
-// ListBackupArchives returns all recorded backup archives.
-func (s *Store) ListBackupArchives() []BackupArchiveRecord {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]BackupArchiveRecord, len(s.state.BackupArchives))
-	copy(out, s.state.BackupArchives)
-	return out
 }
 
 func maskSecretPreview(secret string) string {

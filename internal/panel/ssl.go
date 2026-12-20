@@ -531,7 +531,7 @@ func (sm *SslManager) RenewCertificate(ctx context.Context, certID string, force
 	}
 	if cert.AutoPushOnRenew && len(cert.Deployments) > 0 {
 		for _, dep := range cert.Deployments {
-			_, _ = sm.DeployCertificate(ctx, cert.ID, DeployCertInput{
+			_, _, _ = sm.DeployCertificate(ctx, cert.ID, DeployCertInput{
 				Kind:      dep.Kind,
 				NodeID:    dep.NodeID,
 				WebsiteID: dep.WebsiteID,

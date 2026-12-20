@@ -2200,7 +2200,7 @@ func (s *Server) handleOciDomainSwapIPv6(w http.ResponseWriter, r *http.Request)
 	ociIPv6ID := target.OciIPv6ID
 	if ociIPv6ID == "" {
 		found := cloud.OciFindIPv6ResourceID(ctx, prof, pem, rule.OciVnicID, target.Address)
-		if found.OK && found.IPv6ID != "" {
+		if found.Error == "" && found.IPv6ID != "" {
 			ociIPv6ID = found.IPv6ID
 		} else if vnic, vErr := cloud.InspectOciVnicIPs(ctx, prof, pem, rule.OciVnicID); vErr == nil {
 			for _, v := range vnic.IPv6s {
