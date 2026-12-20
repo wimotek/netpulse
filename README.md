@@ -29,7 +29,7 @@ docker compose up -d
 ```
 
 核心挂载说明（详见 `docker-compose.yml`）：
-- `/var/run/docker.sock:/var/run/docker.sock`：宿主机 Docker 控制通道（`docker-entrypoint.sh` 会自动探测 socket GID 并为非 root `netpulse` 用户添加附加组）。
+- `/var/run/docker.sock:/var/run/docker.sock`：宿主机 Docker 控制通道（Go 主程序启动时通过内核 `Setgroups`/`Setgid`/`Setuid` 自动识别 socket GID 并以非 root 身份运行，无需任何 shell 入口脚本或 `su-exec`）。
 - `/opt/netpulse-openresty:/opt/netpulse-openresty`：宿主机与容器保持**完全一致路径**，确保 Docker-out-of-Docker 启动 OpenResty Compose（`./:/data`）时宿主机挂载路径准确解析。
 - `netpulse_data:/data`：加密状态库、审计日志与备份快照持久化卷。
 
@@ -105,14 +105,15 @@ make docker
 
 ```text
 netpulse/
-├── cmd/netpulse/          # Go 主程序入口与原生 CLI 子命令
-├── internal/              # 配置、AES/HMAC 加密、反爬虫、DNS、多云、主机面板、OpenResty、WebSSH、调度器
+├── cmd/netpulse/          # Go 主程序入口、原生 CLI 子命令与内置 healthcheck
+├── internal/
+│   ├── bootstrap/         # 纯 Go 非 root 降权、目录授权、只读证书中转与 docker.sock GID 映射
+│   └── ...                # 配置、AES/HMAC 加密、反爬虫、DNS、多云、主机面板、OpenResty、WebSSH、调度器
 ├── web/                   # 独立 React + Vite + Tailwind v4 前端与 embed.go
 ├── scripts/
 │   ├── install.sh         # Linux 宿主机一键安装脚本
 │   └── netpctl.sh         # 1Panel 风格命令行管理工具
-├── Dockerfile             # 多阶段跨平台静态构建 + 非 root 运行时
-├── docker-entrypoint.sh   # PUID/PGID 与宿主机 docker.sock 权限映射入口
+├── Dockerfile             # 多阶段跨平台静态构建 + 纯 Go 非 root 运行时（无 shell entrypoint）
 ├── docker-compose.yml     # 生产 Docker Compose 编排
 ├── Makefile
 └── LICENSE                # Apache-2.0 License

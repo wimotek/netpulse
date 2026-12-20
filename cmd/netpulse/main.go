@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/wimotek/netpulse/internal/api"
 	"github.com/wimotek/netpulse/internal/auth"
+	"github.com/wimotek/netpulse/internal/bootstrap"
 	"github.com/wimotek/netpulse/internal/cloud"
 	"github.com/wimotek/netpulse/internal/config"
 	"github.com/wimotek/netpulse/internal/crypto"
@@ -25,14 +27,48 @@ import (
 
 var version = "dev"
 
-func handleCLI(args []string) bool {
+func runHealthcheck() int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck config error: %v\n", err)
+		return 1
+	}
+	targetURL := ""
+	if cfg.HTTPPort > 0 {
+		targetURL = fmt.Sprintf("http://127.0.0.1:%d/api/health", cfg.HTTPPort)
+	} else if cfg.HTTPSPort > 0 {
+		targetURL = fmt.Sprintf("https://127.0.0.1:%d/api/health", cfg.HTTPSPort)
+	} else {
+		return 1
+	}
+	client := &http.Client{
+		Timeout: 4 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	resp, err := client.Get(targetURL)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return 0
+	}
+	return 1
+}
+
+func handleFastCLI(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	cmd := strings.ToLower(strings.TrimSpace(args[0]))
-	switch cmd {
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
 	case "version", "-v", "--version":
 		fmt.Printf("netpulse %s\n", version)
+		return true
+	case "healthcheck":
+		os.Exit(runHealthcheck())
 		return true
 	case "help", "-h", "--help":
 		fmt.Println("NetPulse Go Single-Binary Control Console")
@@ -40,12 +76,23 @@ func handleCLI(args []string) bool {
 		fmt.Println("Usage:")
 		fmt.Println("  netpulse                         Start HTTP/HTTPS panel server")
 		fmt.Println("  netpulse version                 Print binary version")
+		fmt.Println("  netpulse healthcheck             Probe local /api/health endpoint (exit 0/1)")
 		fmt.Println("  netpulse user-info               Display admin username, ports, and security entrance")
 		fmt.Println("  netpulse reset-entrance          Disable panel security entrance")
 		fmt.Println("  netpulse set-entrance <path>     Set custom security entrance (4-64 chars)")
 		fmt.Println("  netpulse reset-password [pass]   Reset admin password (random if omitted) & revoke sessions")
 		fmt.Println("  netpulse set-user <username>     Update admin username")
 		return true
+	}
+	return false
+}
+
+func handleCLI(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(strings.TrimSpace(args[0]))
+	switch cmd {
 	case "user-info", "reset-entrance", "set-entrance", "reset-password", "set-user":
 		cfg, err := config.Load()
 		if err != nil {
@@ -142,6 +189,16 @@ func handleCLI(args []string) bool {
 }
 
 func main() {
+	if handleFastCLI(os.Args[1:]) {
+		return
+	}
+
+	// Pure-Go non-root privilege drop + host docker.sock GID mapping (replaces docker-entrypoint.sh)
+	if err := bootstrap.EnsureNonRoot(); err != nil {
+		fmt.Fprintf(os.Stderr, "[NetPulse] FATAL bootstrap error: %v\n", err)
+		os.Exit(1)
+	}
+
 	if handleCLI(os.Args[1:]) {
 		return
 	}
