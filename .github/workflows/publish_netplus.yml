@@ -366,6 +366,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ env.PROJECT_NAME }}
           build-args: |
             APP_NAME=${{ env.PROJECT_NAME }}
+            VERSION=${{ steps.version.outputs.release_tag || steps.version.outputs.new_tag || steps.config.outputs.short_sha }}
             GIT_SHA=${{ github.sha }}
 
       # ---------- 5. 导出可部署产物（从已推送镜像提取，宿主机免 Docker 运行） ----------

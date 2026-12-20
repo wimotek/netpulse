@@ -158,11 +158,17 @@ func (s *Store) GetSshProfileSecrets(id string) SshProfileSecrets {
 	defer s.mu.RUnlock()
 	for _, p := range s.state.SshProfiles {
 		if p.ID == id {
-			return SshProfileSecrets{
-				Password:   s.crypto.Decrypt(p.PasswordEncrypted),
-				PrivateKey: s.crypto.Decrypt(p.PrivateKeyEncrypted),
-				Passphrase: s.crypto.Decrypt(p.PassphraseEncrypted),
+			var sec SshProfileSecrets
+			if p.PasswordEncrypted != "" {
+				sec.Password, _ = s.crypto.Decrypt(p.PasswordEncrypted)
 			}
+			if p.PrivateKeyEncrypted != "" {
+				sec.PrivateKey, _ = s.crypto.Decrypt(p.PrivateKeyEncrypted)
+			}
+			if p.PassphraseEncrypted != "" {
+				sec.Passphrase, _ = s.crypto.Decrypt(p.PassphraseEncrypted)
+			}
+			return sec
 		}
 	}
 	return SshProfileSecrets{}
