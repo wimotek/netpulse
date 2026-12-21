@@ -53,6 +53,11 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Get("/api/panel/services", s.handlePanelServices)
 	r.Post("/api/panel/services/{name}/{action}", s.handlePanelServiceAction)
 	r.Get("/api/panel/firewall", s.handlePanelFirewall)
+	r.Post("/api/panel/firewall/toggle", s.handlePanelFirewallToggle)
+	r.Post("/api/panel/firewall/rules", s.handlePanelFirewallAddRule)
+	r.Post("/api/panel/firewall/rules/delete", s.handlePanelFirewallDeleteRule)
+	r.Delete("/api/panel/firewall/rules", s.handlePanelFirewallDeleteRule)
+	r.Post("/api/panel/firewall/reload", s.handlePanelFirewallReload)
 
 	// Unified OpenResty, Websites & App Store
 	r.Get("/api/panel/openresty", s.handlePanelGetOpenResty)
@@ -636,6 +641,114 @@ func (s *Server) handlePanelFirewall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"firewall": fw})
 }
 
+func (s *Server) handlePanelFirewallToggle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+		Enable bool   `json:"enable"`
+	}
+	if err := decodeJSON(w, r, &body, 16*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	fw, out, err := s.panel.ToggleFirewall(r.Context(), nodeID, body.Enable)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	action := "FIREWALL_DISABLE"
+	if body.Enable {
+		action = "FIREWALL_ENABLE"
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   action,
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  out,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "firewall": fw, "output": out})
+}
+
+func (s *Server) handlePanelFirewallAddRule(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+		panel.FirewallRuleInput
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	fw, out, err := s.panel.AddFirewallRule(r.Context(), nodeID, body.FirewallRuleInput)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "FIREWALL_ADD_RULE",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s/%s:%s", nodeID, body.Port, body.Protocol),
+		Details:  fmt.Sprintf("%s from=%s %s", body.Action, body.Source, out),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "firewall": fw, "output": out})
+}
+
+func (s *Server) handlePanelFirewallDeleteRule(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+		panel.FirewallDeleteInput
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	fw, out, err := s.panel.DeleteFirewallRule(r.Context(), nodeID, body.FirewallDeleteInput)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "FIREWALL_DELETE_RULE",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s/#%d/%s", nodeID, body.Number, body.Port),
+		Details:  out,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "firewall": fw, "output": out})
+}
+
+func (s *Server) handlePanelFirewallReload(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+	}
+	_ = decodeJSON(w, r, &body, 16*1024)
+	nodeID := resolveNodeID(r, body.NodeID)
+	fw, out, err := s.panel.ReloadFirewall(r.Context(), nodeID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "FIREWALL_RELOAD",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  out,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "firewall": fw, "output": out})
+}
+
 // =========================================================================
 // OpenResty, Websites & App Store
 // =========================================================================
@@ -677,13 +790,17 @@ func (s *Server) handlePanelInitOpenResty(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handlePanelReloadOpenResty(w http.ResponseWriter, r *http.Request) {
-	nodeID := resolveNodeID(r, "")
+	var body struct {
+		NodeID string `json:"nodeId"`
+	}
+	_ = decodeJSON(w, r, &body, 8*1024)
+	nodeID := resolveNodeID(r, body.NodeID)
 	out, err := s.panel.ReloadOpenResty(r.Context(), nodeID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out, "message": out})
 }
 
 func (s *Server) handlePanelListWebsites(w http.ResponseWriter, r *http.Request) {

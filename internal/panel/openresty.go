@@ -58,15 +58,24 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 	sites := m.store.ListPanelWebsites(nodeID)
 
 	status := OpenRestyStatus{
-		Config:    cfg,
-		Mode:      "uninitialized",
-		Paths:     paths,
-		SiteCount: len(sites),
+		Config:        cfg,
+		Mode:          "uninitialized",
+		NetworkMode:   "host",
+		ContainerName: cfg.ContainerName,
+		BaseDir:       paths.BaseDir,
+		HTTPPort:      cfg.HTTPPort,
+		HTTPSPort:     cfg.HTTPSPort,
+		Image:         cfg.Image,
+		MountSpec:     ".:/data/openresty",
+		Paths:         paths,
+		SiteCount:     len(sites),
+		WebsiteCount:  len(sites),
 	}
 
 	// Check if mainConfFile exists
 	if _, _, _, err := m.ReadFile(ctx, nodeID, paths.MainConfFile); err == nil {
 		status.Initialized = true
+		status.Installed = true
 	}
 
 	// Check Docker container status
@@ -75,6 +84,7 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 		cs := strings.TrimSpace(inspectRes.Stdout)
 		status.ContainerStatus = cs
 		status.Mode = "docker"
+		status.Installed = true
 		status.Running = cs == "running"
 		if status.Running {
 			if verRes, _ := m.RunNodeBin(ctx, nodeID, "docker", []string{"exec", cfg.ContainerName, "openresty", "-v"}, "", 8*time.Second); verRes.ExitCode == 0 {
@@ -89,6 +99,7 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 		nativeRes, _ := m.RunNodeShell(ctx, nodeID, "if command -v openresty >/dev/null 2>&1; then openresty -v 2>&1; elif command -v nginx >/dev/null 2>&1; then nginx -v 2>&1; fi", 8*time.Second)
 		if strings.TrimSpace(nativeRes.Stdout) != "" {
 			status.Mode = "native"
+			status.Installed = true
 			status.Version = strings.TrimSpace(nativeRes.Stdout)
 			pgrepRes, _ := m.RunNodeShell(ctx, nodeID, "pgrep -x nginx >/dev/null 2>&1 && echo RUNNING || echo STOPPED", 5*time.Second)
 			status.Running = strings.TrimSpace(pgrepRes.Stdout) == "RUNNING"
@@ -454,7 +465,7 @@ func validateNginxURL(raw string) error {
 
 func buildMainNginxConf() string {
 	return `worker_processes auto;
-error_log /data/logs/error.log warn;
+error_log /data/openresty/logs/error.log warn;
 pid /tmp/nginx.pid;
 
 events {
@@ -469,7 +480,7 @@ http {
                     '$status $body_bytes_sent "$http_referer" '
                     '"$http_user_agent" "$http_x_forwarded_for"';
 
-    access_log /data/logs/access.log main;
+    access_log /data/openresty/logs/access.log main;
     sendfile on;
     tcp_nopush on;
     keepalive_timeout 65;
@@ -480,33 +491,32 @@ http {
     gzip_min_length 1024;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript image/svg+xml;
 
-    include /data/conf/sites/*.conf;
+    include /data/openresty/conf/sites/*.conf;
 }
 `
 }
 
 func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort int) string {
-	// Host networking binds directly to the host network stack (default HTTP %d / HTTPS %d
-	// configured per-site in /data/conf/sites/*.conf), preserving real client IPs and
-	// allowing direct proxying to 127.0.0.1 host services.
+	// Single-directory OpenResty mount (.:/data/openresty) consolidating conf/, sites/, certs/, logs/, and docker-compose.yml.
+	// Host networking preserves real client IPs and enables direct proxying to 127.0.0.1 host services.
 	return fmt.Sprintf(`services:
   openresty:
     image: %s
     container_name: %s
     restart: unless-stopped
     network_mode: host
-    # Default site listen ports: HTTP %d / HTTPS %d (configured in /data/conf/sites/*.conf)
+    # Default site listen ports: HTTP %d / HTTPS %d (configured in /data/openresty/conf/sites/*.conf)
     volumes:
-      - ./:/data
-    command: ["openresty", "-c", "/data/conf/nginx.conf", "-g", "daemon off;"]
+      - .:/data/openresty
+    command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
 `, image, containerName, httpPort, httpsPort)
 }
 
 func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 	serverNames := append([]string{site.PrimaryDomain}, site.Aliases...)
 	safeName := strings.ReplaceAll(site.PrimaryDomain, "*", "_wildcard_")
-	containerRoot := "/data/sites/" + safeName
-	containerCertDir := "/data/certs/" + safeName
+	containerRoot := "/data/openresty/sites/" + safeName
+	containerCertDir := "/data/openresty/certs/" + safeName
 	_ = paths
 
 	var b strings.Builder
@@ -597,10 +607,10 @@ func AppStoreTemplates() []AppTemplate {
 			ID:                 "openresty",
 			Name:               "OpenResty",
 			Category:           "webserver",
-			Description:        "高性能 Web 服务器与反向代理（Host 网络模式 + 单目录挂载 ./:/data）",
+			Description:        "高性能 Web 服务器与反向代理（Host 网络模式 + 单目录挂载 .:/data/openresty）",
 			Image:              "openresty/openresty:alpine",
 			DefaultPort:        "80 / 443 (Host)",
-			SingleMountSummary: "./:/data",
+			SingleMountSummary: ".:/data/openresty",
 			DefaultName:        "openresty",
 			ComposeTemplate: `services:
   openresty:
@@ -608,7 +618,8 @@ func AppStoreTemplates() []AppTemplate {
     restart: unless-stopped
     network_mode: host
     volumes:
-      - ./:/data
+      - .:/data/openresty
+    command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
 `,
 		},
 		{

@@ -119,7 +119,31 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
-  const enabledOAuth = (authStatus.oauthProviders || []).filter((p) => p.enabled);
+  const [oauthRedirecting, setOauthRedirecting] = useState(false);
+
+  const wimotekEnabled = Boolean(
+    authStatus.wimotekOAuth?.enabled ||
+      (authStatus.oauthProviders || []).some((p) => (p.provider || p.id) === 'wimotek' && p.enabled)
+  );
+
+  const handleWimotekLogin = async () => {
+    setOauthRedirecting(true);
+    setErrorMsg('');
+    try {
+      const res = await apiRequest<{ url?: string; error?: string }>(
+        '/api/auth/oauth/wimotek/url?mode=login&flow=redirect&returnTo=%2F'
+      );
+      if (res.url) {
+        window.location.assign(res.url);
+        return;
+      }
+      setErrorMsg(res.error || '未能获取 Wimotek OAuth 授权地址');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '发起 Wimotek OAuth 登录失败');
+    } finally {
+      setOauthRedirecting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -315,23 +339,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </button>
             </form>
 
-            {enabledOAuth.length > 0 && (
+            {wimotekEnabled && (
               <div className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-800">
-                <div className="text-xs text-slate-500 dark:text-slate-400 mb-2.5 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>外部 OAuth 单点登录</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {enabledOAuth.map((prov) => (
-                    <a
-                      key={prov.id}
-                      href={`/api/auth/oauth/${encodeURIComponent(prov.id)}/start`}
-                      className="h-9 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center transition-colors"
-                    >
-                      {prov.name}
-                    </a>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  disabled={oauthRedirecting}
+                  onClick={() => void handleWimotekLogin()}
+                  className="w-full h-10 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                >
+                  <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>{oauthRedirecting ? '正在跳转 Wimotek OAuth...' : '使用 Wimotek OAuth / OIDC 登录'}</span>
+                </button>
               </div>
             )}
           </div>

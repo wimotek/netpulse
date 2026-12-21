@@ -8,7 +8,7 @@ NetPulse 是一个基于 **Go 1.24 单二进制 + 嵌入式 React 前端 (`go:em
 
 - **单一静态二进制**：Go 后端与编译后的 React + Tailwind v4 前端完整内嵌于单个二进制文件，支持 `linux/amd64` 与 `linux/arm64`。
 - **安全入口防护 (Security Entrance)**：开启后仅允许通过指定安全入口（`https://host:port/<entrance>`）访问登录页，直接访问根路径返回隐匿 404；支持常时比较校验、HMAC 签名 `HttpOnly` 票据与命令行应急重置（`netpctl reset entrance`）。
-- **OpenResty Host 网络建站**：默认以 `network_mode: host` 与单目录挂载（`./:/data`）部署 OpenResty，完整保留真实客户端 IP 并支持直接反代宿主机 `127.0.0.1` 服务。
+- **OpenResty Host 网络建站**：默认以 `network_mode: host` 与单目录挂载（`.:/data/openresty`）部署 OpenResty，将 `conf/`、`sites/`、`certs/`、`logs/` 与 `docker-compose.yml` 全部收口至唯一宿主机目录，完整保留真实客户端 IP 并支持直接反代宿主机 `127.0.0.1` 服务。
 - **非 root 最小权限运行**：支持自定义 `PUID` / `PGID`（兼容 `GUID` 别名，默认 `1000:1000`，拒绝 `0`）；容器启动时自动识别 `/var/run/docker.sock` 的 GID 并加入附加组，在非 root 状态下无缝管理宿主机 Docker。
 - **灵活端口与 TLS 管理**：支持自定义或独立关闭 HTTP（`PORT=0`）或 HTTPS（`HTTPS_PORT=0`）监听端口；内置纯 Go ECDSA P-256 自签名证书与证书热重载。
 - **多云与网络运维**：多厂商 DDNS / DNS 记录管理、OCI / AWS / 阿里云 / GCP 主机与弹性 IP 生命周期管理、OCI ARM 自动抢机、WebSSH 持久化终端、服务拨测监控、Cron 调度、配置快照迁移与 MCP 接口。
@@ -30,7 +30,7 @@ docker compose up -d
 
 核心挂载说明（详见 `docker-compose.yml`）：
 - `/var/run/docker.sock:/var/run/docker.sock`：宿主机 Docker 控制通道（Go 主程序启动时通过内核 `Setgroups`/`Setgid`/`Setuid` 自动识别 socket GID 并以非 root 身份运行，无需任何 shell 入口脚本或 `su-exec`）。
-- `/opt/netpulse-openresty:/opt/netpulse-openresty`：宿主机与容器保持**完全一致路径**，确保 Docker-out-of-Docker 启动 OpenResty Compose（`./:/data`）时宿主机挂载路径准确解析。
+- `/opt/netpulse-openresty:/opt/netpulse-openresty`：宿主机与容器保持**完全一致路径**，确保 Docker-out-of-Docker 启动 OpenResty Compose（`.:/data/openresty`）时宿主机挂载路径准确解析。
 - `netpulse_data:/data`：加密状态库、审计日志与备份快照持久化卷。
 
 ---

@@ -1,0 +1,1415 @@
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  Box,
+  Layers,
+  HardDrive,
+  Network,
+  FileCode2,
+  Store,
+  RefreshCw,
+  Play,
+  Square,
+  RotateCw,
+  Pause,
+  Trash2,
+  Plus,
+  Terminal as TerminalIcon,
+  ScrollText,
+  Info,
+  Pin,
+  Search,
+  Download,
+  FolderOpen,
+  Copy,
+  Check,
+  X,
+  Edit3,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api';
+import type {
+  AppStoreTemplate,
+  ComposeStackItem,
+  ContainerPrefs,
+  DockerContainerItem,
+  DockerExecRequest,
+  DockerImageItem,
+  DockerNetworkItem,
+  DockerVolumeItem,
+  PanelNode,
+} from '../types';
+
+type ContainerTab = 'containers' | 'compose' | 'images' | 'volumes' | 'networks' | 'appstore';
+
+interface ContainersViewProps {
+  nodeId: string;
+  nodes: PanelNode[];
+  onChangeNode: (id: string) => void;
+  onOpenDockerTerminal: (req: DockerExecRequest) => void;
+  onOpenPathInFiles: (dirPath: string) => void;
+}
+
+interface CreateFormState {
+  name: string;
+  image: string;
+  restartPolicy: 'unless-stopped' | 'always' | 'on-failure' | 'no';
+  network: string;
+  portsText: string;
+  volumesText: string;
+  envsText: string;
+  command: string;
+}
+
+const DEFAULT_CREATE_FORM: CreateFormState = {
+  name: '',
+  image: '',
+  restartPolicy: 'unless-stopped',
+  network: '',
+  portsText: '',
+  volumesText: '',
+  envsText: '',
+  command: '',
+};
+
+const QUICK_IMAGE_PRESETS: Array<{ label: string; image: string; name: string; ports: string; volumes: string; envs: string }> = [
+  { label: 'Nginx Alpine', image: 'nginx:alpine', name: 'nginx-web', ports: '8080:80', volumes: '/data/nginx/html:/usr/share/nginx/html', envs: '' },
+  { label: 'Redis 7', image: 'redis:7-alpine', name: 'redis-cache', ports: '127.0.0.1:6379:6379', volumes: '/data/redis:/data', envs: '' },
+  { label: 'PostgreSQL 16', image: 'postgres:16-alpine', name: 'postgres-db', ports: '127.0.0.1:5432:5432', volumes: '/data/postgres:/var/lib/postgresql/data', envs: 'POSTGRES_PASSWORD=change_me_strong\nPOSTGRES_DB=app' },
+  { label: 'Uptime Kuma', image: 'louislam/uptime-kuma:1', name: 'uptime-kuma', ports: '3001:3001', volumes: '/data/uptime-kuma:/app/data', envs: '' },
+];
+
+function formatNetworks(n?: string[] | string): string {
+  if (!n) return '-';
+  if (Array.isArray(n)) return n.length > 0 ? n.join(', ') : '-';
+  return n || '-';
+}
+
+export const ContainersView: React.FC<ContainersViewProps> = ({
+  nodeId,
+  nodes,
+  onChangeNode,
+  onOpenDockerTerminal,
+  onOpenPathInFiles,
+}) => {
+  const [tab, setTab] = useState<ContainerTab>('containers');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const [containers, setContainers] = useState<DockerContainerItem[]>([]);
+  const [prefs, setPrefs] = useState<ContainerPrefs>({ pinned: [], hidden: [], remarks: {} });
+  const [images, setImages] = useState<DockerImageItem[]>([]);
+  const [volumes, setVolumes] = useState<DockerVolumeItem[]>([]);
+  const [networks, setNetworks] = useState<DockerNetworkItem[]>([]);
+  const [stacks, setStacks] = useState<ComposeStackItem[]>([]);
+  const [apps, setApps] = useState<AppStoreTemplate[]>([]);
+
+  // Filtering & Selection
+  const [search, setSearch] = useState('');
+  const [stateFilter, setStateFilter] = useState<'all' | 'running' | 'stopped' | 'pinned'>('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  // Modals / Drawers
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createForm, setCreateForm] = useState<CreateFormState>(DEFAULT_CREATE_FORM);
+
+  const [logsTarget, setLogsTarget] = useState<DockerContainerItem | null>(null);
+  const [logsText, setLogsText] = useState('');
+  const [logsTail, setLogsTail] = useState(200);
+  const [logsSearch, setLogsSearch] = useState('');
+  const [logsAutoRefresh, setLogsAutoRefresh] = useState(false);
+  const [logsCopied, setLogsCopied] = useState(false);
+
+  const [inspectTarget, setInspectTarget] = useState<DockerContainerItem | null>(null);
+  const [inspectData, setInspectData] = useState<Record<string, unknown> | null>(null);
+  const [inspectMode, setInspectMode] = useState<'summary' | 'json'>('summary');
+
+  // Remark editor
+  const [editingRemarkKey, setEditingRemarkKey] = useState<string | null>(null);
+  const [remarkDraft, setRemarkDraft] = useState('');
+
+  // Image Pull
+  const [pullImageRef, setPullImageRef] = useState('');
+  const [pullOutput, setPullOutput] = useState('');
+
+  // Compose Editor
+  const [editingStack, setEditingStack] = useState<{
+    id: string;
+    name: string;
+    workDir: string;
+    composeYaml: string;
+  } | null>(null);
+  const [stackOutput, setStackOutput] = useState('');
+
+  const loadAll = useCallback(async (targetNode: string) => {
+    setLoading(true);
+    setErrorMsg('');
+    const q = `?nodeId=${encodeURIComponent(targetNode)}`;
+    try {
+      const [cRes, pRes, iRes, vRes, nRes, sRes, aRes] = await Promise.all([
+        apiRequest<{ containers?: DockerContainerItem[] }>(`/api/panel/docker/containers${q}`).catch((e) => {
+          setErrorMsg(e instanceof Error ? e.message : '无法读取宿主机 Docker 状态');
+          return { containers: [] };
+        }),
+        apiRequest<{ prefs?: ContainerPrefs }>(`/api/panel/docker/containers/prefs${q}`).catch(() => ({
+          prefs: { pinned: [], hidden: [], remarks: {} },
+        })),
+        apiRequest<{ images?: DockerImageItem[] }>(`/api/panel/docker/images${q}`).catch(() => ({ images: [] })),
+        apiRequest<{ volumes?: DockerVolumeItem[] }>(`/api/panel/docker/volumes${q}`).catch(() => ({ volumes: [] })),
+        apiRequest<{ networks?: DockerNetworkItem[] }>(`/api/panel/docker/networks${q}`).catch(() => ({ networks: [] })),
+        apiRequest<{ stacks?: ComposeStackItem[] }>(`/api/panel/stacks${q}`).catch(() => ({ stacks: [] })),
+        apiRequest<{ templates?: AppStoreTemplate[] }>('/api/panel/appstore').catch(() => ({ templates: [] })),
+      ]);
+      setContainers(cRes.containers || []);
+      setPrefs(pRes.prefs || { pinned: [], hidden: [], remarks: {} });
+      setImages(iRes.images || []);
+      setVolumes(vRes.volumes || []);
+      setNetworks(nRes.networks || []);
+      setStacks(sRes.stacks || []);
+      setApps(aRes.templates || []);
+      setSelectedIds([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll(nodeId);
+  }, [nodeId, loadAll]);
+
+  const pinnedSet = useMemo(() => new Set(prefs.pinned || []), [prefs.pinned]);
+
+  const containerStats = useMemo(() => {
+    const running = containers.filter((c) => c.state === 'running').length;
+    const paused = containers.filter((c) => c.state === 'paused').length;
+    const stopped = containers.length - running - paused;
+    return { total: containers.length, running, paused, stopped };
+  }, [containers]);
+
+  const filteredContainers = useMemo(() => {
+    const kw = search.trim().toLowerCase();
+    const list = containers.filter((c) => {
+      const key = c.name || c.id;
+      const isPinned = pinnedSet.has(key) || pinnedSet.has(c.id);
+      if (stateFilter === 'running' && c.state !== 'running') return false;
+      if (stateFilter === 'stopped' && c.state === 'running') return false;
+      if (stateFilter === 'pinned' && !isPinned) return false;
+      if (!kw) return true;
+      const remark = (prefs.remarks?.[key] || prefs.remarks?.[c.id] || '').toLowerCase();
+      return (
+        c.name.toLowerCase().includes(kw) ||
+        c.image.toLowerCase().includes(kw) ||
+        (c.ports || '').toLowerCase().includes(kw) ||
+        formatNetworks(c.networks).toLowerCase().includes(kw) ||
+        remark.includes(kw)
+      );
+    });
+    return list.sort((a, b) => {
+      const ap = pinnedSet.has(a.name) || pinnedSet.has(a.id) ? 1 : 0;
+      const bp = pinnedSet.has(b.name) || pinnedSet.has(b.id) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      if (a.state === 'running' && b.state !== 'running') return -1;
+      if (a.state !== 'running' && b.state === 'running') return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [containers, search, stateFilter, pinnedSet, prefs.remarks]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.length === filteredContainers.length && filteredContainers.length > 0) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredContainers.map((c) => c.id));
+    }
+  };
+
+  const runContainerAction = async (c: DockerContainerItem, action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove') => {
+    setBusy(true);
+    setFeedback(`正在对容器 ${c.name} 执行 ${action}...`);
+    try {
+      await apiRequest(`/api/panel/docker/containers/${encodeURIComponent(c.id)}/${action}?nodeId=${encodeURIComponent(nodeId)}`, {
+        method: 'POST',
+        body: JSON.stringify({ nodeId }),
+      });
+      setFeedback(`容器 ${c.name} 已完成 ${action}`);
+      await loadAll(nodeId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '容器操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runBatchAction = async (action: 'start' | 'stop' | 'restart') => {
+    if (selectedIds.length === 0) return;
+    setBusy(true);
+    setFeedback(`正在批量 ${action} ${selectedIds.length} 个容器...`);
+    try {
+      await apiRequest('/api/panel/docker/containers/batch', {
+        method: 'POST',
+        body: JSON.stringify({ nodeId, containerIds: selectedIds, action }),
+      });
+      setFeedback(`已完成 ${selectedIds.length} 个容器的批量 ${action}`);
+      await loadAll(nodeId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '批量操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const togglePin = async (c: DockerContainerItem) => {
+    const key = c.name || c.id;
+    const nextPinned = pinnedSet.has(key)
+      ? (prefs.pinned || []).filter((x) => x !== key && x !== c.id)
+      : [...(prefs.pinned || []), key];
+    try {
+      const res = await apiRequest<{ prefs?: ContainerPrefs }>('/api/panel/docker/containers/prefs', {
+        method: 'PUT',
+        body: JSON.stringify({ nodeId, pinned: nextPinned }),
+      });
+      if (res.prefs) setPrefs(res.prefs);
+      else setPrefs((prev) => ({ ...prev, pinned: nextPinned }));
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '保存置顶状态失败');
+    }
+  };
+
+  const saveRemark = async (key: string) => {
+    const nextRemarks = { ...(prefs.remarks || {}), [key]: remarkDraft.trim() };
+    try {
+      const res = await apiRequest<{ prefs?: ContainerPrefs }>('/api/panel/docker/containers/prefs', {
+        method: 'PUT',
+        body: JSON.stringify({ nodeId, remarks: nextRemarks }),
+      });
+      if (res.prefs) setPrefs(res.prefs);
+      else setPrefs((prev) => ({ ...prev, remarks: nextRemarks }));
+      setEditingRemarkKey(null);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '保存备注失败');
+    }
+  };
+
+  const handleCreateContainer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createForm.image.trim()) return;
+    setBusy(true);
+    setFeedback(`正在基于 ${createForm.image} 创建容器...`);
+    try {
+      const splitLines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+      await apiRequest('/api/panel/docker/containers', {
+        method: 'POST',
+        body: JSON.stringify({
+          nodeId,
+          name: createForm.name.trim(),
+          image: createForm.image.trim(),
+          restartPolicy: createForm.restartPolicy,
+          network: createForm.network.trim(),
+          ports: splitLines(createForm.portsText),
+          volumes: splitLines(createForm.volumesText),
+          envs: splitLines(createForm.envsText),
+          command: createForm.command.trim(),
+        }),
+      });
+      setShowCreateModal(false);
+      setCreateForm(DEFAULT_CREATE_FORM);
+      setFeedback('容器创建并启动成功');
+      await loadAll(nodeId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '创建容器失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fetchLogs = useCallback(async (c: DockerContainerItem, tail: number) => {
+    try {
+      const res = await apiRequest<{ logs?: string }>(
+        `/api/panel/docker/containers/${encodeURIComponent(c.id)}/logs?nodeId=${encodeURIComponent(nodeId)}&tail=${tail}`
+      );
+      setLogsText(res.logs || '(无日志输出)');
+    } catch (err) {
+      setLogsText(`读取日志失败: ${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  }, [nodeId]);
+
+  useEffect(() => {
+    if (!logsTarget) return;
+    void fetchLogs(logsTarget, logsTail);
+  }, [logsTarget, logsTail, fetchLogs]);
+
+  useEffect(() => {
+    if (!logsTarget || !logsAutoRefresh) return;
+    const timer = window.setInterval(() => {
+      void fetchLogs(logsTarget, logsTail);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [logsTarget, logsTail, logsAutoRefresh, fetchLogs]);
+
+  const openInspect = async (c: DockerContainerItem) => {
+    setInspectTarget(c);
+    setInspectData(null);
+    setInspectMode('summary');
+    try {
+      const res = await apiRequest<{ inspect?: Record<string, unknown> }>(
+        `/api/panel/docker/containers/${encodeURIComponent(c.id)}/inspect?nodeId=${encodeURIComponent(nodeId)}`
+      );
+      setInspectData(res.inspect || {});
+    } catch (err) {
+      setInspectData({ error: err instanceof Error ? err.message : 'Inspect 失败' });
+    }
+  };
+
+  const handlePullImage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pullImageRef.trim()) return;
+    setBusy(true);
+    setPullOutput(`正在拉取镜像 ${pullImageRef.trim()}...`);
+    try {
+      const res = await apiRequest<{ output?: string }>('/api/panel/docker/images/pull', {
+        method: 'POST',
+        body: JSON.stringify({ nodeId, image: pullImageRef.trim() }),
+      });
+      setPullOutput(res.output || '镜像拉取成功');
+      setPullImageRef('');
+      await loadAll(nodeId);
+    } catch (err) {
+      setPullOutput(err instanceof Error ? err.message : '拉取镜像失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveImage = async (img: DockerImageItem, force = false) => {
+    setBusy(true);
+    try {
+      await apiRequest(
+        `/api/panel/docker/images/${encodeURIComponent(img.id)}?nodeId=${encodeURIComponent(nodeId)}&force=${force}`,
+        { method: 'DELETE' }
+      );
+      setFeedback(`镜像 ${img.repository}:${img.tag} 已删除`);
+      await loadAll(nodeId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '删除镜像失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveComposeStack = async (deployNow: boolean) => {
+    if (!editingStack || !editingStack.name.trim()) return;
+    setBusy(true);
+    setStackOutput(deployNow ? '正在保存并执行 docker compose up -d ...' : '正在保存编排配置...');
+    try {
+      const res = await apiRequest<{ output?: string }>('/api/panel/stacks', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: editingStack.id,
+          nodeId,
+          name: editingStack.name.trim(),
+          workDir: editingStack.workDir.trim(),
+          composeYaml: editingStack.composeYaml,
+          deployNow,
+        }),
+      });
+      setStackOutput(res.output || '编排已保存');
+      setEditingStack(null);
+      await loadAll(nodeId);
+    } catch (err) {
+      setStackOutput(err instanceof Error ? err.message : '保存 Compose 失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runStackAction = async (stack: ComposeStackItem, action: 'up' | 'down' | 'restart' | 'pull' | 'delete') => {
+    setBusy(true);
+    setStackOutput(`正在对编排 ${stack.name} 执行 ${action}...`);
+    try {
+      const res = await apiRequest<{ output?: string }>(
+        `/api/panel/stacks/${encodeURIComponent(stack.id)}/${action}`,
+        { method: 'POST', body: '{}' }
+      );
+      setStackOutput(res.output || `编排 ${stack.name} 已完成 ${action}`);
+      await loadAll(nodeId);
+    } catch (err) {
+      setStackOutput(err instanceof Error ? err.message : '编排操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filteredLogLines = useMemo(() => {
+    if (!logsSearch.trim()) return logsText;
+    const kw = logsSearch.trim().toLowerCase();
+    return logsText
+      .split('\n')
+      .filter((line) => line.toLowerCase().includes(kw))
+      .join('\n') || '(未找到匹配日志行)';
+  }, [logsText, logsSearch]);
+
+  const inspectSummary = useMemo(() => {
+    if (!inspectData) return null;
+    const cfg = (inspectData.Config as Record<string, unknown>) || {};
+    const hostCfg = (inspectData.HostConfig as Record<string, unknown>) || {};
+    const netSettings = (inspectData.NetworkSettings as Record<string, unknown>) || {};
+    const mounts = Array.isArray(inspectData.Mounts) ? (inspectData.Mounts as Array<Record<string, unknown>>) : [];
+    const envs = Array.isArray(cfg.Env) ? (cfg.Env as string[]) : [];
+    const restartPol = (hostCfg.RestartPolicy as Record<string, unknown>)?.Name as string | undefined;
+    const networksMap = (netSettings.Networks as Record<string, Record<string, unknown>>) || {};
+    const ips = Object.entries(networksMap).map(([netName, v]) => `${netName}: ${String(v.IPAddress || '-')}`);
+    return {
+      restartPolicy: restartPol || '-',
+      networkMode: String(hostCfg.NetworkMode || '-'),
+      ips,
+      mounts: mounts.map((m) => `${String(m.Source || '')} → ${String(m.Destination || '')}`),
+      envs,
+    };
+  }, [inspectData]);
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">容器与编排中心</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            全生命周期管理宿主机与远程节点 Docker 容器、Compose 编排、镜像、数据卷与网络
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={nodeId}
+            onChange={(e) => onChangeNode(e.target.value)}
+            className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
+          >
+            {nodes.map((n) => (
+              <option key={n.id} value={n.id}>{n.name}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateForm(DEFAULT_CREATE_FORM);
+              setShowCreateModal(true);
+            }}
+            className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            创建容器
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadAll(nodeId)}
+            disabled={loading}
+            className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">容器总数</div>
+          <div className="text-xl font-semibold tabular-nums mt-0.5">{containerStats.total}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+            运行 {containerStats.running} · 停止 {containerStats.stopped}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Compose 编排</div>
+          <div className="text-xl font-semibold tabular-nums mt-0.5">{stacks.length}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">YAML 多服务编排</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">本地镜像</div>
+          <div className="text-xl font-semibold tabular-nums mt-0.5">{images.length}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">支持拉取与清理</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">持久化数据卷</div>
+          <div className="text-xl font-semibold tabular-nums mt-0.5">{volumes.length}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">可直达文件管理</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 col-span-2 lg:col-span-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Docker 网络</div>
+          <div className="text-xl font-semibold tabular-nums mt-0.5">{networks.length}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">bridge / host / 自定义</div>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
+          {errorMsg}
+        </div>
+      )}
+
+      {feedback && (
+        <div className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 px-3.5 py-2 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-3">
+          <span>{feedback}</span>
+          <button type="button" onClick={() => setFeedback('')} className="hover:underline shrink-0">关闭</button>
+        </div>
+      )}
+
+      {/* Sub-navigation Tabs */}
+      <div className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-5 text-xs font-medium overflow-x-auto">
+        {([
+          { id: 'containers', label: `容器 (${containers.length})`, icon: Box },
+          { id: 'compose', label: `Compose 编排 (${stacks.length})`, icon: FileCode2 },
+          { id: 'images', label: `镜像 (${images.length})`, icon: Layers },
+          { id: 'volumes', label: `存储卷 (${volumes.length})`, icon: HardDrive },
+          { id: 'networks', label: `网络 (${networks.length})`, icon: Network },
+          { id: 'appstore', label: `应用模板 (${apps.length})`, icon: Store },
+        ] as const).map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`pb-2.5 border-b-2 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              tab === id
+                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: CONTAINERS */}
+      {tab === 'containers' && (
+        <div className="space-y-3">
+          {/* Filter + Search + Batch Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900">
+                {([
+                  { id: 'all', label: `全部 (${containers.length})` },
+                  { id: 'running', label: `运行中 (${containerStats.running})` },
+                  { id: 'stopped', label: `已停止 (${containerStats.stopped})` },
+                  { id: 'pinned', label: `置顶 (${(prefs.pinned || []).length})` },
+                ] as const).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStateFilter(item.id)}
+                    className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition-colors ${
+                      stateFilter === item.id
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜索容器名、镜像、端口或备注..."
+                  className="h-8 pl-8 pr-3 w-64 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            {selectedIds.length > 0 && (
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums mr-1">已选 {selectedIds.length} 项</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runBatchAction('start')}
+                  className="h-7 px-2.5 rounded border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-medium hover:bg-emerald-100"
+                >
+                  批量启动
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runBatchAction('stop')}
+                  className="h-7 px-2.5 rounded border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 font-medium hover:bg-amber-100"
+                >
+                  批量停止
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runBatchAction('restart')}
+                  className="h-7 px-2.5 rounded border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 font-medium hover:bg-blue-100"
+                >
+                  批量重启
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="py-2.5 pl-3 pr-2 w-8">
+                    <input
+                      type="checkbox"
+                      checked={filteredContainers.length > 0 && selectedIds.length === filteredContainers.length}
+                      onChange={toggleSelectAll}
+                      aria-label="全选容器"
+                    />
+                  </th>
+                  <th className="py-2.5 px-3 font-medium">容器名称 / 备注</th>
+                  <th className="py-2.5 px-3 font-medium">状态</th>
+                  <th className="py-2.5 px-3 font-medium">镜像</th>
+                  <th className="py-2.5 px-3 font-medium">端口与网络</th>
+                  <th className="py-2.5 px-3 font-medium text-right">生命周期与运维</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {filteredContainers.map((c) => {
+                  const key = c.name || c.id;
+                  const isPinned = pinnedSet.has(key) || pinnedSet.has(c.id);
+                  const remark = prefs.remarks?.[key] || prefs.remarks?.[c.id] || '';
+                  const isRunning = c.state === 'running';
+                  const isPaused = c.state === 'paused';
+                  return (
+                    <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 pl-3 pr-2 align-top">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(c.id)}
+                          onChange={() => toggleSelect(c.id)}
+                          aria-label={`选择 ${c.name}`}
+                        />
+                      </td>
+                      <td className="py-2.5 px-3 align-top">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void togglePin(c)}
+                            title={isPinned ? '取消置顶' : '置顶容器'}
+                            className={`p-0.5 rounded transition-colors ${
+                              isPinned ? 'text-blue-600 dark:text-blue-400' : 'text-slate-300 dark:text-slate-600 hover:text-slate-500'
+                            }`}
+                          >
+                            <Pin className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{c.name}</span>
+                          <span className="font-mono text-[11px] text-slate-400">{c.shortId || c.id.slice(0, 12)}</span>
+                        </div>
+                        {editingRemarkKey === key ? (
+                          <div className="flex items-center gap-1 mt-1">
+                            <input
+                              value={remarkDraft}
+                              onChange={(e) => setRemarkDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void saveRemark(key);
+                                if (e.key === 'Escape') setEditingRemarkKey(null);
+                              }}
+                              placeholder="输入备注..."
+                              autoFocus
+                              className="h-6 px-2 w-44 rounded border border-blue-400 bg-white dark:bg-slate-950 text-[11px]"
+                            />
+                            <button type="button" onClick={() => void saveRemark(key)} className="text-[11px] text-blue-600 hover:underline">保存</button>
+                            <button type="button" onClick={() => setEditingRemarkKey(null)} className="text-[11px] text-slate-400 hover:underline">取消</button>
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>{remark || '无备注'}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingRemarkKey(key);
+                                setRemarkDraft(remark);
+                              }}
+                              title="编辑备注"
+                              className="text-slate-400 hover:text-blue-600"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                        <div className={`font-medium ${isRunning ? 'text-emerald-600 dark:text-emerald-400' : isPaused ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'}`}>
+                          {isRunning ? '运行中' : isPaused ? '已暂停' : '已停止'}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">{c.status}</div>
+                      </td>
+                      <td className="py-2.5 px-3 align-top font-mono text-slate-600 dark:text-slate-300 max-w-[220px] truncate" title={c.image}>
+                        {c.image}
+                      </td>
+                      <td className="py-2.5 px-3 align-top">
+                        <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 max-w-[230px] truncate" title={c.ports || ''}>
+                          {c.ports || '无公开端口映射'}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                          网络: {formatNetworks(c.networks)}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {isRunning && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDockerTerminal({ nodeId, containerId: c.id, containerName: c.name })}
+                              title="进入容器终端 (docker exec)"
+                              className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 text-[11px] font-medium"
+                            >
+                              <TerminalIcon className="w-3 h-3" />
+                              终端
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setLogsTarget(c)}
+                            title="实时日志"
+                            className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 text-[11px] font-medium"
+                          >
+                            <ScrollText className="w-3 h-3" />
+                            日志
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void openInspect(c)}
+                            title="详情 Inspect"
+                            className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 text-[11px] font-medium"
+                          >
+                            <Info className="w-3 h-3" />
+                            详情
+                          </button>
+                          <span className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+                          {!isRunning && !isPaused && (
+                            <button type="button" disabled={busy} onClick={() => void runContainerAction(c, 'start')} title="启动" className="p-1.5 rounded hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-600"><Play className="w-3.5 h-3.5" /></button>
+                          )}
+                          {isRunning && (
+                            <button type="button" disabled={busy} onClick={() => void runContainerAction(c, 'stop')} title="停止" className="p-1.5 rounded hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-600"><Square className="w-3.5 h-3.5" /></button>
+                          )}
+                          {isRunning && (
+                            <button type="button" disabled={busy} onClick={() => void runContainerAction(c, 'pause')} title="暂停" className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"><Pause className="w-3.5 h-3.5" /></button>
+                          )}
+                          {isPaused && (
+                            <button type="button" disabled={busy} onClick={() => void runContainerAction(c, 'unpause')} title="恢复" className="p-1.5 rounded hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-600"><Play className="w-3.5 h-3.5" /></button>
+                          )}
+                          <button type="button" disabled={busy} onClick={() => void runContainerAction(c, 'restart')} title="重启" className="p-1.5 rounded hover:bg-blue-50 dark:hover:bg-blue-950/40 text-blue-600"><RotateCw className="w-3.5 h-3.5" /></button>
+                          <button type="button" disabled={busy} onClick={() => void runContainerAction(c, 'remove')} title="强制删除" className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredContainers.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                      {loading ? '正在读取容器列表...' : '未找到匹配的容器，可点击右上角“创建容器”或通过 Compose 编排部署'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: COMPOSE STACKS */}
+      {tab === 'compose' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              通过标准 docker-compose.yml 声明式管理多容器应用，自动落盘至宿主机目录
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setEditingStack({
+                  id: '',
+                  name: '',
+                  workDir: '',
+                  composeYaml: `services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8080:80"\n`,
+                })
+              }
+              className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建 Compose 编排
+            </button>
+          </div>
+
+          {editingStack && (
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-white dark:bg-slate-900 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-semibold">{editingStack.id ? `编辑编排: ${editingStack.name}` : '新建 Docker Compose 编排'}</div>
+                <button type="button" onClick={() => setEditingStack(null)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">编排名称 (英文字母/数字/短横线)</label>
+                  <input
+                    value={editingStack.name}
+                    onChange={(e) => setEditingStack({ ...editingStack, name: e.target.value })}
+                    placeholder="my-service-stack"
+                    className="w-full h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">工作目录 (可选，留空自动创建)</label>
+                  <input
+                    value={editingStack.workDir}
+                    onChange={(e) => setEditingStack({ ...editingStack, workDir: e.target.value })}
+                    placeholder="/opt/netpulse-stacks/my-service-stack"
+                    className="w-full h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">docker-compose.yml</label>
+                <textarea
+                  rows={12}
+                  value={editingStack.composeYaml}
+                  onChange={(e) => setEditingStack({ ...editingStack, composeYaml: e.target.value })}
+                  className="w-full p-3 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button type="button" disabled={busy} onClick={() => void saveComposeStack(false)} className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800">
+                  仅保存配置
+                </button>
+                <button type="button" disabled={busy} onClick={() => void saveComposeStack(true)} className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium">
+                  保存并启动 (up -d)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {stackOutput && (
+            <pre className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-200 p-3 text-[11px] font-mono overflow-x-auto max-h-48 whitespace-pre-wrap">
+              {stackOutput}
+            </pre>
+          )}
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="py-2.5 px-4 font-medium">编排名称</th>
+                  <th className="py-2.5 px-4 font-medium">工作目录</th>
+                  <th className="py-2.5 px-4 font-medium">状态</th>
+                  <th className="py-2.5 px-4 font-medium text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {stacks.map((st) => (
+                  <tr key={st.id}>
+                    <td className="py-2.5 px-4 font-mono font-semibold">{st.name}</td>
+                    <td className="py-2.5 px-4 font-mono text-slate-500">
+                      <button type="button" onClick={() => onOpenPathInFiles(st.workDir)} className="hover:text-blue-600 hover:underline inline-flex items-center gap-1">
+                        <FolderOpen className="w-3 h-3" />
+                        {st.workDir}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-4">{st.status || '已保存'}</td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
+                      <button type="button" onClick={() => setEditingStack({ id: st.id, name: st.name, workDir: st.workDir, composeYaml: st.composeYaml })} className="text-blue-600 dark:text-blue-400 hover:underline">编辑 YAML</button>
+                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'up')} className="text-emerald-600 hover:underline">Up</button>
+                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'restart')} className="text-blue-600 hover:underline">重启</button>
+                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'pull')} className="text-slate-600 dark:text-slate-300 hover:underline">拉取更新</button>
+                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'down')} className="text-amber-600 hover:underline">Down</button>
+                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'delete')} className="text-red-600 hover:underline">删除</button>
+                    </td>
+                  </tr>
+                ))}
+                {stacks.length === 0 && (
+                  <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无 Compose 编排项目</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: IMAGES */}
+      {tab === 'images' && (
+        <div className="space-y-4">
+          <form onSubmit={handlePullImage} className="flex flex-wrap items-center gap-2">
+            <input
+              value={pullImageRef}
+              onChange={(e) => setPullImageRef(e.target.value)}
+              placeholder="输入镜像名称拉取，例如 nginx:alpine 或 ghcr.io/wimotek/netpulse:latest"
+              className="flex-1 min-w-[260px] h-9 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-mono"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              拉取镜像
+            </button>
+          </form>
+          {pullOutput && (
+            <pre className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-200 p-3 text-[11px] font-mono overflow-x-auto max-h-40 whitespace-pre-wrap">
+              {pullOutput}
+            </pre>
+          )}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="py-2.5 px-4 font-medium">镜像仓库</th>
+                  <th className="py-2.5 px-4 font-medium">标签 (Tag)</th>
+                  <th className="py-2.5 px-4 font-medium">镜像 ID</th>
+                  <th className="py-2.5 px-4 font-medium">大小</th>
+                  <th className="py-2.5 px-4 font-medium">创建时间</th>
+                  <th className="py-2.5 px-4 font-medium text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {images.map((img) => {
+                  const fullRef = img.tag && img.tag !== '<none>' ? `${img.repository}:${img.tag}` : img.repository;
+                  return (
+                    <tr key={`${img.id}-${img.repository}-${img.tag}`}>
+                      <td className="py-2.5 px-4 font-mono font-medium">{img.repository}</td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">{img.tag}</td>
+                      <td className="py-2.5 px-4 font-mono text-slate-400">{img.id.slice(0, 12)}</td>
+                      <td className="py-2.5 px-4 font-mono tabular-nums">{img.size}</td>
+                      <td className="py-2.5 px-4 text-slate-500">{img.created}</td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreateForm({ ...DEFAULT_CREATE_FORM, image: fullRef });
+                            setShowCreateModal(true);
+                          }}
+                          className="text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          运行容器
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => void handleRemoveImage(img, false)} className="text-red-600 hover:underline">
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {images.length === 0 && (
+                  <tr><td colSpan={6} className="py-8 text-center text-slate-400">暂无本地 Docker 镜像</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: VOLUMES */}
+      {tab === 'volumes' && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+              <tr>
+                <th className="py-2.5 px-4 font-medium">数据卷名称</th>
+                <th className="py-2.5 px-4 font-medium">驱动</th>
+                <th className="py-2.5 px-4 font-medium">宿主机挂载路径</th>
+                <th className="py-2.5 px-4 font-medium text-right">快捷操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {volumes.map((v) => (
+                <tr key={v.name}>
+                  <td className="py-2.5 px-4 font-mono font-medium">{v.name}</td>
+                  <td className="py-2.5 px-4 font-mono text-slate-500">{v.driver}</td>
+                  <td className="py-2.5 px-4 font-mono text-slate-500 max-w-[360px] truncate" title={v.mountpoint}>{v.mountpoint || '-'}</td>
+                  <td className="py-2.5 px-4 text-right">
+                    {v.mountpoint && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPathInFiles(v.mountpoint)}
+                        className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        在文件管理中打开
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {volumes.length === 0 && (
+                <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无 Docker 数据卷</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 5: NETWORKS */}
+      {tab === 'networks' && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+              <tr>
+                <th className="py-2.5 px-4 font-medium">网络名称</th>
+                <th className="py-2.5 px-4 font-medium">网络 ID</th>
+                <th className="py-2.5 px-4 font-medium">驱动</th>
+                <th className="py-2.5 px-4 font-medium">作用域</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {networks.map((n) => (
+                <tr key={n.id}>
+                  <td className="py-2.5 px-4 font-mono font-medium">{n.name}</td>
+                  <td className="py-2.5 px-4 font-mono text-slate-400">{n.id.slice(0, 12)}</td>
+                  <td className="py-2.5 px-4 font-mono">{n.driver}</td>
+                  <td className="py-2.5 px-4 font-mono text-slate-500">{n.scope}</td>
+                </tr>
+              ))}
+              {networks.length === 0 && (
+                <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无 Docker 网络</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 6: APP STORE */}
+      {tab === 'appstore' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {apps.map((app) => (
+            <div key={app.id} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-sm">{app.name}</span>
+                  <span className="text-[11px] font-mono text-slate-500">{app.category} · {app.defaultPort}</span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{app.description}</p>
+                <div className="mt-2.5 text-[11px] font-mono text-slate-400 truncate">
+                  {app.image} · {app.singleMountSummary}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingStack({
+                      id: '',
+                      name: app.defaultName,
+                      workDir: '',
+                      composeYaml: app.composeTemplate,
+                    });
+                    setTab('compose');
+                  }}
+                  className="flex-1 h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium"
+                >
+                  自定义参数
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setFeedback(`正在一键部署 ${app.name}...`);
+                    try {
+                      await apiRequest('/api/panel/stacks', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          nodeId,
+                          name: app.defaultName,
+                          composeYaml: app.composeTemplate,
+                          deployNow: true,
+                        }),
+                      });
+                      setFeedback(`应用 ${app.name} 已部署启动`);
+                      await loadAll(nodeId);
+                    } catch (err) {
+                      setFeedback(err instanceof Error ? err.message : '部署失败');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="flex-1 h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+                >
+                  一键部署
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* CREATE CONTAINER MODAL */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateContainer}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">创建新 Docker 容器</h3>
+              <button type="button" onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-slate-500">快捷模板:</span>
+              {QUICK_IMAGE_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() =>
+                    setCreateForm({
+                      ...createForm,
+                      name: p.name,
+                      image: p.image,
+                      portsText: p.ports,
+                      volumesText: p.volumes,
+                      envsText: p.envs,
+                    })
+                  }
+                  className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px]"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">镜像名称 *</label>
+                <input
+                  required
+                  value={createForm.image}
+                  onChange={(e) => setCreateForm({ ...createForm, image: e.target.value })}
+                  placeholder="nginx:alpine"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">容器名称</label>
+                <input
+                  value={createForm.name}
+                  onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
+                  placeholder="留空自动生成"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">重启策略</label>
+                <select
+                  value={createForm.restartPolicy}
+                  onChange={(e) => setCreateForm({ ...createForm, restartPolicy: e.target.value as CreateFormState['restartPolicy'] })}
+                  className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="unless-stopped">unless-stopped (推荐)</option>
+                  <option value="always">always</option>
+                  <option value="on-failure">on-failure</option>
+                  <option value="no">no</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">网络模式</label>
+                <input
+                  value={createForm.network}
+                  onChange={(e) => setCreateForm({ ...createForm, network: e.target.value })}
+                  placeholder="默认 bridge，可填 host 或自定义网络"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">端口映射 (每行一条，如 8080:80)</label>
+                <textarea
+                  rows={3}
+                  value={createForm.portsText}
+                  onChange={(e) => setCreateForm({ ...createForm, portsText: e.target.value })}
+                  placeholder={'8080:80\n127.0.0.1:8443:443'}
+                  className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">目录挂载 (每行一条，宿主机:容器)</label>
+                <textarea
+                  rows={3}
+                  value={createForm.volumesText}
+                  onChange={(e) => setCreateForm({ ...createForm, volumesText: e.target.value })}
+                  placeholder="/data/app:/app/data"
+                  className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">环境变量 (每行 KEY=VALUE)</label>
+                <textarea
+                  rows={3}
+                  value={createForm.envsText}
+                  onChange={(e) => setCreateForm({ ...createForm, envsText: e.target.value })}
+                  placeholder={'TZ=Asia/Shanghai\nNODE_ENV=production'}
+                  className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">自定义启动命令 (可选)</label>
+                <textarea
+                  rows={3}
+                  value={createForm.command}
+                  onChange={(e) => setCreateForm({ ...createForm, command: e.target.value })}
+                  placeholder="留空使用镜像默认 CMD"
+                  className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button type="button" onClick={() => setShowCreateModal(false)} className="h-9 px-4 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium">
+                取消
+              </button>
+              <button type="submit" disabled={busy} className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium">
+                {busy ? '创建中...' : '创建并启动容器'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* CONTAINER LOGS MODAL */}
+      {logsTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-5xl h-[82vh] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono text-xs font-semibold">容器日志 · {logsTarget.name}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={logsSearch}
+                  onChange={(e) => setLogsSearch(e.target.value)}
+                  placeholder="过滤关键词..."
+                  className="h-7 px-2.5 w-44 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+                <select
+                  value={logsTail}
+                  onChange={(e) => setLogsTail(Number(e.target.value))}
+                  className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                >
+                  <option value={100}>100 行</option>
+                  <option value={200}>200 行</option>
+                  <option value={500}>500 行</option>
+                  <option value={1000}>1000 行</option>
+                </select>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input type="checkbox" checked={logsAutoRefresh} onChange={(e) => setLogsAutoRefresh(e.target.checked)} />
+                  自动刷新 (3s)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void fetchLogs(logsTarget, logsTail)}
+                  className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  立即刷新
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(filteredLogLines);
+                    setLogsCopied(true);
+                    window.setTimeout(() => setLogsCopied(false), 1500);
+                  }}
+                  className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-xs inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {logsCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  复制
+                </button>
+                <button type="button" onClick={() => { setLogsTarget(null); setLogsAutoRefresh(false); }} className="p-1 text-slate-400 hover:text-slate-700">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <pre className="flex-1 bg-slate-950 text-slate-200 p-4 font-mono text-[11px] leading-relaxed overflow-auto whitespace-pre-wrap">
+              {filteredLogLines}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* CONTAINER INSPECT MODAL */}
+      {inspectTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl h-[80vh] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="font-mono text-xs font-semibold">容器详情 Inspect · {inspectTarget.name}</div>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded border border-slate-200 dark:border-slate-700 p-0.5 text-xs">
+                  <button type="button" onClick={() => setInspectMode('summary')} className={`px-2 py-0.5 rounded ${inspectMode === 'summary' ? 'bg-blue-600 text-white' : ''}`}>结构化摘要</button>
+                  <button type="button" onClick={() => setInspectMode('json')} className={`px-2 py-0.5 rounded ${inspectMode === 'json' ? 'bg-blue-600 text-white' : ''}`}>原始 JSON</button>
+                </div>
+                <button type="button" onClick={() => setInspectTarget(null)} className="p-1 text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 text-xs">
+              {!inspectData ? (
+                <div className="text-slate-400 py-8 text-center">正在读取 Inspect 元数据...</div>
+              ) : inspectMode === 'json' ? (
+                <pre className="bg-slate-950 text-slate-200 p-4 rounded-md font-mono text-[11px] overflow-auto">
+                  {JSON.stringify(inspectData, null, 2)}
+                </pre>
+              ) : inspectSummary ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3">
+                      <div className="text-slate-500">网络模式</div>
+                      <div className="font-mono font-semibold mt-1">{inspectSummary.networkMode}</div>
+                    </div>
+                    <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3">
+                      <div className="text-slate-500">重启策略</div>
+                      <div className="font-mono font-semibold mt-1">{inspectSummary.restartPolicy}</div>
+                    </div>
+                    <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3">
+                      <div className="text-slate-500">网络 IP</div>
+                      <div className="font-mono mt-1 space-y-0.5">
+                        {inspectSummary.ips.length > 0 ? inspectSummary.ips.map((ip) => <div key={ip}>{ip}</div>) : '-'}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold mb-1.5">挂载目录 ({inspectSummary.mounts.length})</div>
+                    <div className="rounded-md border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 font-mono text-[11px]">
+                      {inspectSummary.mounts.map((m) => (
+                        <div key={m} className="px-3 py-2 flex items-center justify-between gap-2">
+                          <span className="truncate">{m}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const src = m.split(' → ')[0]?.trim();
+                              if (src) {
+                                setInspectTarget(null);
+                                onOpenPathInFiles(src);
+                              }
+                            }}
+                            className="text-blue-600 hover:underline shrink-0"
+                          >
+                            打开目录
+                          </button>
+                        </div>
+                      ))}
+                      {inspectSummary.mounts.length === 0 && <div className="px-3 py-3 text-slate-400">无挂载卷</div>}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold mb-1.5">环境变量 ({inspectSummary.envs.length})</div>
+                    <pre className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 font-mono text-[11px] overflow-x-auto">
+                      {inspectSummary.envs.join('\n') || '(无)'}
+                    </pre>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

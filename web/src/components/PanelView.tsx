@@ -2,187 +2,930 @@ import React, { useEffect, useState, useCallback } from 'react';
 import {
   Server,
   Globe,
-  Box,
   Shield,
   Database,
-  Store,
   RefreshCw,
-  Play,
-  Square,
-  RotateCw,
-  Trash2,
   Plus,
   Network,
+  FolderOpen,
+  RotateCw,
+  Edit3,
+  Trash2,
+  KeyRound,
+  Upload,
+  Sparkles,
+  Download,
+  Send,
+  Search,
+  Play,
+  HardDrive,
+  CheckCircle2,
+  X,
+  Copy,
+  Layers,
+  Terminal,
+  Power,
+  FileCode2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type {
-  AppStoreTemplate,
-  DockerContainerItem,
+  AcmeAccountItem,
+  DnsProvider,
   OpenRestyStatus,
   PanelDatabaseItem,
   PanelNode,
-  PanelSystemMetrics,
   PanelWebsite,
   SslCertificateItem,
 } from '../types';
 
-type PanelTab = 'openresty' | 'docker' | 'ssl' | 'databases' | 'appstore';
+type WebsiteTab = 'openresty' | 'ssl' | 'databases';
 
-export const PanelView: React.FC = () => {
-  const [nodes, setNodes] = useState<PanelNode[]>([{ id: 'local', name: '本机宿主机 (local)', type: 'local', online: true }]);
-  const [nodeId, setNodeId] = useState('local');
-  const [tab, setTab] = useState<PanelTab>('openresty');
-  const [metrics, setMetrics] = useState<PanelSystemMetrics | null>(null);
+interface PanelViewProps {
+  mode?: WebsiteTab;
+  nodeId: string;
+  nodes: PanelNode[];
+  onChangeNode: (id: string) => void;
+  onOpenPathInFiles: (dirPath: string) => void;
+  onOpenFloatingFiles?: (dirPath: string, filePath?: string) => void;
+}
+
+interface DiscoveredDbContainer {
+  containerId?: string;
+  containerName: string;
+  image: string;
+  engine: string;
+  port: number;
+  state?: string;
+  alreadyManaged?: boolean;
+}
+
+export const PanelView: React.FC<PanelViewProps> = ({
+  mode,
+  nodeId,
+  nodes,
+  onChangeNode,
+  onOpenPathInFiles,
+  onOpenFloatingFiles,
+}) => {
+  const [tab, setTab] = useState<WebsiteTab>(mode || 'openresty');
+
+  useEffect(() => {
+    if (mode) setTab(mode);
+  }, [mode]);
   const [openresty, setOpenresty] = useState<OpenRestyStatus | null>(null);
   const [websites, setWebsites] = useState<PanelWebsite[]>([]);
-  const [containers, setContainers] = useState<DockerContainerItem[]>([]);
+  const [allWebsites, setAllWebsites] = useState<PanelWebsite[]>([]);
   const [certs, setCerts] = useState<SslCertificateItem[]>([]);
+  const [acmeAccounts, setAcmeAccounts] = useState<AcmeAccountItem[]>([]);
+  const [dnsProviders, setDnsProviders] = useState<DnsProvider[]>([]);
   const [databases, setDatabases] = useState<PanelDatabaseItem[]>([]);
-  const [apps, setApps] = useState<AppStoreTemplate[]>([]);
   const [loading, setLoading] = useState(true);
-  const [feedback, setFeedback] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; msg: string } | null>(null);
 
-  const [newSite, setNewSite] = useState({
+  // OpenResty init config
+  const [initOpenRestyModal, setInitOpenRestyModal] = useState(false);
+  const [initOrForm, setInitOrForm] = useState({
+    httpPort: 80,
+    httpsPort: 443,
+    baseDir: '/opt/netpulse-openresty',
+    image: 'openresty/openresty:alpine',
+  });
+
+  // Website Create/Edit modal
+  const [siteModalOpen, setSiteModalOpen] = useState(false);
+  const [editingSitePaths, setEditingSitePaths] = useState<{ rootDir?: string; confPath?: string }>({});
+  const [siteForm, setSiteForm] = useState({
+    id: '',
+    name: '',
     primaryDomain: '',
+    aliasesRaw: '',
     type: 'proxy' as 'proxy' | 'static' | 'redirect',
-    proxyPass: 'http://127.0.0.1:8080',
-    redirectUrl: 'https://example.com',
+    enabled: true,
     httpPort: 80,
     httpsEnabled: false,
     httpsPort: 443,
+    forceHttps: false,
+    http2: true,
+    gzip: true,
+    websocket: true,
+    sslCertId: '',
+    proxyPass: 'http://127.0.0.1:8080',
+    redirectUrl: '',
+    redirectCode: 301,
+    indexFiles: 'index.html index.htm',
+    remark: '',
   });
 
-  const loadAll = useCallback(async (targetNode: string) => {
+  // SSL Modals
+  const [acmeAcctModal, setAcmeAcctModal] = useState(false);
+  const [acmeAcctForm, setAcmeAcctForm] = useState({
+    name: '',
+    email: '',
+    provider: 'letsencrypt',
+    directoryUrl: '',
+    keyAlgorithm: 'ec-256',
+    eabKid: '',
+    eabHmacKey: '',
+    isDefault: true,
+  });
+
+  const [issueAcmeModal, setIssueAcmeModal] = useState(false);
+  const [issueAcmeForm, setIssueAcmeForm] = useState({
+    name: '',
+    domainsRaw: '',
+    acmeAccountId: '',
+    challengeType: 'dns' as 'dns' | 'http',
+    dnsProviderId: '',
+    webrootNodeId: nodeId,
+    webrootPath: '/opt/netpulse-openresty/sites',
+    keyAlgorithm: 'ec-256',
+    autoRenew: true,
+    renewBeforeDays: 30,
+    autoPushOnRenew: true,
+    remark: '',
+  });
+
+  const [uploadCertModal, setUploadCertModal] = useState(false);
+  const [uploadCertForm, setUploadCertForm] = useState({
+    name: '',
+    certPem: '',
+    keyPem: '',
+    remark: '',
+  });
+
+  const [selfSignedModal, setSelfSignedModal] = useState(false);
+  const [selfSignedForm, setSelfSignedForm] = useState({
+    name: '',
+    domainsRaw: '',
+    keyAlgorithm: 'ec-256',
+    days: 365,
+    remark: '',
+  });
+
+  const [deployCertTarget, setDeployCertTarget] = useState<SslCertificateItem | null>(null);
+  const [deployForm, setDeployForm] = useState({
+    kind: 'website' as 'website' | 'panel_https' | 'custom_path',
+    nodeId,
+    websiteId: '',
+    targetDir: '/etc/ssl/netpulse',
+  });
+
+  const [exportPemModal, setExportPemModal] = useState<{
+    primaryDomain: string;
+    certPem: string;
+    keyPem: string;
+  } | null>(null);
+
+  // Database Modals
+  const [dbDiscoverModal, setDbDiscoverModal] = useState(false);
+  const [discoveredDbs, setDiscoveredDbs] = useState<DiscoveredDbContainer[]>([]);
+  const [dbModalOpen, setDbModalOpen] = useState(false);
+  const [editingDb, setEditingDb] = useState<PanelDatabaseItem | null>(null);
+  const [dbForm, setDbForm] = useState({
+    name: '',
+    engine: 'mysql',
+    mode: 'docker',
+    nodeId,
+    containerName: '',
+    host: '127.0.0.1',
+    port: 3306,
+    username: 'root',
+    password: '',
+    defaultDatabase: '',
+    filePath: '',
+    charset: 'utf8mb4',
+    notes: '',
+  });
+
+  const [schemaDb, setSchemaDb] = useState<PanelDatabaseItem | null>(null);
+  const [schemas, setSchemas] = useState<Array<{ name: string; size?: string; tables?: number }>>([]);
+  const [newSchemaName, setNewSchemaName] = useState('');
+  const [newSchemaCharset, setNewSchemaCharset] = useState('utf8mb4');
+
+  const [queryDb, setQueryDb] = useState<PanelDatabaseItem | null>(null);
+  const [queryDatabase, setQueryDatabase] = useState('');
+  const [queryText, setQueryText] = useState('');
+  const [queryResult, setQueryResult] = useState<{
+    ok?: boolean;
+    columns?: string[];
+    rows?: string[][];
+    output?: string;
+    rowCount?: number;
+    durationMs?: number;
+    error?: string;
+  } | null>(null);
+
+  const notify = (type: 'success' | 'error' | 'info', msg: string) => {
+    setFeedback({ type, msg });
+  };
+
+  const loadData = useCallback(async () => {
     setLoading(true);
-    const q = `?nodeId=${encodeURIComponent(targetNode)}`;
     try {
-      const [nRes, mRes, oRes, wRes, cRes, sRes, dRes, aRes] = await Promise.all([
-        apiRequest<{ nodes?: PanelNode[] }>('/api/panel/nodes').catch(() => ({ nodes: [] })),
-        apiRequest<{ metrics?: PanelSystemMetrics }>(`/api/panel/system${q}`).catch(() => ({ metrics: undefined })),
-        apiRequest<{ status?: OpenRestyStatus }>(`/api/panel/openresty${q}`).catch(() => ({ status: undefined })),
-        apiRequest<{ websites?: PanelWebsite[] }>(`/api/panel/websites${q}`).catch(() => ({ websites: [] })),
-        apiRequest<{ containers?: DockerContainerItem[] }>(`/api/panel/docker/containers${q}`).catch(() => ({ containers: [] })),
-        apiRequest<{ certificates?: SslCertificateItem[] }>('/api/panel/ssl/certificates').catch(() => ({ certificates: [] })),
-        apiRequest<{ databases?: PanelDatabaseItem[] }>('/api/panel/databases').catch(() => ({ databases: [] })),
-        apiRequest<{ templates?: AppStoreTemplate[] }>('/api/panel/appstore').catch(() => ({ templates: [] })),
+      const [orRes, siteRes, allSiteRes, certRes, acmeRes, dbRes, dnsRes] = await Promise.all([
+        apiRequest<{ status: OpenRestyStatus }>(`/api/panel/openresty?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          status: null as unknown as OpenRestyStatus,
+        })),
+        apiRequest<{ websites: PanelWebsite[] }>(`/api/panel/websites?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          websites: [],
+        })),
+        apiRequest<{ websites: PanelWebsite[] }>('/api/panel/websites/all').catch(() => ({ websites: [] })),
+        apiRequest<{ certificates: SslCertificateItem[] }>('/api/panel/ssl/certificates').catch(() => ({
+          certificates: [],
+        })),
+        apiRequest<{ accounts: AcmeAccountItem[] }>('/api/panel/ssl/accounts').catch(() => ({ accounts: [] })),
+        apiRequest<{ databases: PanelDatabaseItem[] }>(`/api/panel/databases?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          databases: [],
+        })),
+        apiRequest<DnsProvider[]>('/api/dns/providers').catch(() => []),
       ]);
-      if (nRes.nodes && nRes.nodes.length > 0) setNodes(nRes.nodes);
-      setMetrics(mRes.metrics || null);
-      setOpenresty(oRes.status || null);
-      setWebsites(wRes.websites || []);
-      setContainers(cRes.containers || []);
-      setCerts(sRes.certificates || []);
-      setDatabases(dRes.databases || []);
-      setApps(aRes.templates || []);
+      setOpenresty(orRes.status || null);
+      setWebsites(siteRes.websites || []);
+      setAllWebsites(allSiteRes.websites || siteRes.websites || []);
+      setCerts(certRes.certificates || []);
+      setAcmeAccounts(acmeRes.accounts || []);
+      setDatabases(dbRes.databases || []);
+      setDnsProviders(Array.isArray(dnsRes) ? dnsRes : []);
+    } catch (e: any) {
+      notify('error', e?.message || '加载面板数据失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [nodeId]);
 
   useEffect(() => {
-    void loadAll(nodeId);
-  }, [nodeId, loadAll]);
+    void loadData();
+  }, [loadData]);
 
-  const initOpenResty = async () => {
-    setFeedback('正在以 Host 网络模式初始化并启动 OpenResty...');
-    try {
-      await apiRequest('/api/panel/openresty/init', {
-        method: 'POST',
-        body: JSON.stringify({ nodeId, startNow: true }),
-      });
-      setFeedback('OpenResty (network_mode: host) 初始化并启动成功');
-      await loadAll(nodeId);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '初始化 OpenResty 失败');
-    }
-  };
+  // ==================== OpenResty & Websites ====================
 
-  const reloadOpenResty = async () => {
-    setFeedback('正在校验 Nginx 配置并热重载 OpenResty...');
+  const handleInitOpenResty = async () => {
+    setBusy('init-or');
     try {
-      const res = await apiRequest<{ message?: string }>('/api/panel/openresty/reload', {
-        method: 'POST',
-        body: JSON.stringify({ nodeId }),
-      });
-      setFeedback(res.message || 'OpenResty 热重载完成');
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '重载失败');
-    }
-  };
-
-  const createWebsite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newSite.primaryDomain.trim()) return;
-    try {
-      await apiRequest('/api/panel/websites', {
-        method: 'POST',
-        body: JSON.stringify({ ...newSite, nodeId }),
-      });
-      setNewSite({ ...newSite, primaryDomain: '' });
-      setFeedback('站点已创建并应用至 OpenResty');
-      await loadAll(nodeId);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '创建站点失败');
-    }
-  };
-
-  const containerAction = async (id: string, action: 'start' | 'stop' | 'restart' | 'remove') => {
-    setFeedback(`正在执行容器 ${action}...`);
-    try {
-      await apiRequest(`/api/panel/docker/containers/${encodeURIComponent(id)}/${action}?nodeId=${encodeURIComponent(nodeId)}`, {
-        method: 'POST',
-        body: JSON.stringify({ nodeId }),
-      });
-      setFeedback(`容器 ${action} 已完成`);
-      await loadAll(nodeId);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '容器操作失败');
-    }
-  };
-
-  const deployAppTemplate = async (app: AppStoreTemplate) => {
-    setFeedback(`正在部署应用 ${app.name}...`);
-    try {
-      await apiRequest('/api/panel/stacks', {
+      const res = await apiRequest<{ output?: string }>('/api/panel/openresty/init', {
         method: 'POST',
         body: JSON.stringify({
           nodeId,
-          name: app.defaultName,
-          composeYaml: app.composeTemplate,
-          deployNow: true,
+          httpPort: Number(initOrForm.httpPort) || 80,
+          httpsPort: Number(initOrForm.httpsPort) || 443,
+          baseDir: initOrForm.baseDir.trim(),
+          image: initOrForm.image.trim(),
         }),
       });
-      setFeedback(`应用 ${app.name} 已提交 Compose 部署`);
-      await loadAll(nodeId);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '应用部署失败');
+      notify('success', res.output || 'OpenResty (Host 网络模式) 初始化完成');
+      setInitOpenRestyModal(false);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || 'OpenResty 初始化失败');
+    } finally {
+      setBusy(null);
     }
+  };
+
+  const handleReloadOpenResty = async () => {
+    setBusy('reload-or');
+    try {
+      const res = await apiRequest<{ output?: string }>(
+        `/api/panel/openresty/reload?nodeId=${encodeURIComponent(nodeId)}`,
+        { method: 'POST', body: JSON.stringify({ nodeId }) }
+      );
+      notify('success', res.output || 'OpenResty 配置已热重载');
+    } catch (e: any) {
+      notify('error', e?.message || '热重载失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openSiteModal = (site?: PanelWebsite) => {
+    const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+    if (site) {
+      setEditingSitePaths({
+        rootDir: site.rootDir || `${baseDir}/sites/${site.primaryDomain}`,
+        confPath: site.confPath || `${baseDir}/conf/sites/${site.primaryDomain}.conf`,
+      });
+      setSiteForm({
+        id: site.id,
+        name: site.name,
+        primaryDomain: site.primaryDomain,
+        aliasesRaw: (site.aliases || []).join(', '),
+        type: site.type,
+        enabled: site.enabled,
+        httpPort: site.httpPort || 80,
+        httpsEnabled: site.httpsEnabled,
+        httpsPort: site.httpsPort || 443,
+        forceHttps: site.forceHttps,
+        http2: site.http2,
+        gzip: site.gzip,
+        websocket: site.websocket,
+        sslCertId: site.sslCertId || '',
+        proxyPass: site.proxyPass || 'http://127.0.0.1:8080',
+        redirectUrl: site.redirectUrl || '',
+        redirectCode: site.redirectCode || 301,
+        indexFiles: site.indexFiles || 'index.html index.htm',
+        remark: site.remark || '',
+      });
+    } else {
+      setEditingSitePaths({});
+      setSiteForm({
+        id: '',
+        name: '',
+        primaryDomain: '',
+        aliasesRaw: '',
+        type: 'proxy',
+        enabled: true,
+        httpPort: 80,
+        httpsEnabled: false,
+        httpsPort: 443,
+        forceHttps: false,
+        http2: true,
+        gzip: true,
+        websocket: true,
+        sslCertId: '',
+        proxyPass: 'http://127.0.0.1:8080',
+        redirectUrl: '',
+        redirectCode: 301,
+        indexFiles: 'index.html index.htm',
+        remark: '',
+      });
+    }
+    setSiteModalOpen(true);
+  };
+
+  const openPopupFiles = (dirPath: string, filePath?: string) => {
+    if (onOpenFloatingFiles) {
+      onOpenFloatingFiles(dirPath, filePath);
+    } else {
+      onOpenPathInFiles(dirPath);
+    }
+  };
+
+  const handleSaveWebsite = async () => {
+    setBusy('save-site');
+    try {
+      const aliases = siteForm.aliasesRaw
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await apiRequest<{ output?: string }>('/api/panel/websites', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: siteForm.id || undefined,
+          nodeId,
+          name: siteForm.name.trim() || siteForm.primaryDomain.trim(),
+          primaryDomain: siteForm.primaryDomain.trim(),
+          aliases,
+          type: siteForm.type,
+          enabled: siteForm.enabled,
+          httpPort: Number(siteForm.httpPort) || 80,
+          httpsEnabled: siteForm.httpsEnabled,
+          httpsPort: Number(siteForm.httpsPort) || 443,
+          forceHttps: siteForm.forceHttps,
+          http2: siteForm.http2,
+          gzip: siteForm.gzip,
+          websocket: siteForm.websocket,
+          sslCertId: siteForm.sslCertId,
+          proxyPass: siteForm.proxyPass.trim(),
+          redirectUrl: siteForm.redirectUrl.trim(),
+          redirectCode: Number(siteForm.redirectCode) || 301,
+          indexFiles: siteForm.indexFiles.trim(),
+          remark: siteForm.remark.trim(),
+        }),
+      });
+      notify('success', res.output || '站点配置已写入并热重载 OpenResty');
+      setSiteModalOpen(false);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '保存站点失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleWebsite = async (site: PanelWebsite) => {
+    setBusy(`toggle-site-${site.id}`);
+    try {
+      await apiRequest(`/api/panel/websites/${encodeURIComponent(site.id)}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled: !site.enabled }),
+      });
+      notify('success', site.enabled ? `已停用 ${site.primaryDomain}` : `已启用 ${site.primaryDomain}`);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '切换站点状态失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteWebsite = async (site: PanelWebsite) => {
+    if (!window.confirm(`确认删除站点「${site.primaryDomain}」及其 Nginx 配置文件？`)) return;
+    setBusy(`del-site-${site.id}`);
+    try {
+      await apiRequest(`/api/panel/websites/${encodeURIComponent(site.id)}`, { method: 'DELETE' });
+      notify('success', `已删除站点 ${site.primaryDomain}`);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '删除站点失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // ==================== SSL & ACME ====================
+
+  const handleCreateAcmeAccount = async () => {
+    setBusy('create-acme-acct');
+    try {
+      await apiRequest('/api/panel/ssl/accounts', {
+        method: 'POST',
+        body: JSON.stringify(acmeAcctForm),
+      });
+      notify('success', 'ACME 账号已创建');
+      setAcmeAcctForm({
+        name: '',
+        email: '',
+        provider: 'letsencrypt',
+        directoryUrl: '',
+        keyAlgorithm: 'ec-256',
+        eabKid: '',
+        eabHmacKey: '',
+        isDefault: false,
+      });
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '创建 ACME 账号失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteAcmeAccount = async (acc: AcmeAccountItem) => {
+    if (!window.confirm(`确认删除 ACME 账号「${acc.email}」？`)) return;
+    setBusy(`del-acme-${acc.id}`);
+    try {
+      await apiRequest(`/api/panel/ssl/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
+      notify('success', '已删除 ACME 账号');
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '删除失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleIssueAcme = async () => {
+    const domains = issueAcmeForm.domainsRaw
+      .split(/[\n,\s;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setBusy('issue-acme');
+    try {
+      await apiRequest('/api/panel/ssl/certificates/acme', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: issueAcmeForm.name.trim(),
+          domains,
+          acmeAccountId: issueAcmeForm.acmeAccountId,
+          challengeType: issueAcmeForm.challengeType,
+          dnsProviderId: issueAcmeForm.challengeType === 'dns' ? issueAcmeForm.dnsProviderId : '',
+          webrootNodeId: issueAcmeForm.challengeType === 'http' ? issueAcmeForm.webrootNodeId : '',
+          webrootPath: issueAcmeForm.challengeType === 'http' ? issueAcmeForm.webrootPath : '',
+          keyAlgorithm: issueAcmeForm.keyAlgorithm,
+          autoRenew: issueAcmeForm.autoRenew,
+          renewBeforeDays: Number(issueAcmeForm.renewBeforeDays) || 30,
+          autoPushOnRenew: issueAcmeForm.autoPushOnRenew,
+          remark: issueAcmeForm.remark.trim(),
+        }),
+      });
+      notify('success', 'ACME 证书签发成功');
+      setIssueAcmeModal(false);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || 'ACME 签发失败');
+      await loadData();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleUploadCert = async () => {
+    setBusy('upload-cert');
+    try {
+      await apiRequest('/api/panel/ssl/certificates/upload', {
+        method: 'POST',
+        body: JSON.stringify(uploadCertForm),
+      });
+      notify('success', '自定义 PEM 证书已上传并加密存储');
+      setUploadCertModal(false);
+      setUploadCertForm({ name: '', certPem: '', keyPem: '', remark: '' });
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '上传证书失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreateSelfSigned = async () => {
+    const domains = selfSignedForm.domainsRaw
+      .split(/[\n,\s;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setBusy('self-signed');
+    try {
+      await apiRequest('/api/panel/ssl/certificates/self-signed', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: selfSignedForm.name.trim(),
+          domains,
+          keyAlgorithm: selfSignedForm.keyAlgorithm,
+          days: Number(selfSignedForm.days) || 365,
+          remark: selfSignedForm.remark.trim(),
+        }),
+      });
+      notify('success', '自签名 X.509 证书生成成功');
+      setSelfSignedModal(false);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '生成失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRenewCert = async (cert: SslCertificateItem) => {
+    setBusy(`renew-${cert.id}`);
+    try {
+      await apiRequest(`/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}/renew`, {
+        method: 'POST',
+        body: JSON.stringify({ force: true }),
+      });
+      notify('success', `证书 ${cert.primaryDomain} 续签成功`);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '续签失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleAutoRenew = async (cert: SslCertificateItem) => {
+    setBusy(`patch-cert-${cert.id}`);
+    try {
+      await apiRequest(`/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ autoRenew: !cert.autoRenew }),
+      });
+      notify('success', `${cert.primaryDomain} 自动续签已${!cert.autoRenew ? '开启' : '关闭'}`);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '更新失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeployCert = async () => {
+    if (!deployCertTarget) return;
+    setBusy('deploy-cert');
+    try {
+      const res = await apiRequest<{ message?: string }>(
+        `/api/panel/ssl/certificates/${encodeURIComponent(deployCertTarget.id)}/deploy`,
+        {
+          method: 'POST',
+          body: JSON.stringify(deployForm),
+        }
+      );
+      notify('success', res.message || '证书部署成功');
+      setDeployCertTarget(null);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '证书部署失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleExportPem = async (cert: SslCertificateItem) => {
+    setBusy(`export-${cert.id}`);
+    try {
+      const res = await apiRequest<{ primaryDomain: string; certPem: string; keyPem: string }>(
+        `/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}/pem`
+      );
+      setExportPemModal(res);
+    } catch (e: any) {
+      notify('error', e?.message || '导出 PEM 失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteCert = async (cert: SslCertificateItem) => {
+    if (!window.confirm(`确认删除托管证书「${cert.primaryDomain || cert.name}」？`)) return;
+    setBusy(`del-cert-${cert.id}`);
+    try {
+      await apiRequest(`/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}`, { method: 'DELETE' });
+      notify('success', '证书已删除');
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '删除失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleScanNodeCerts = async () => {
+    setBusy('scan-ssl');
+    try {
+      const res = await apiRequest<{ found?: any[]; importedCount?: number }>('/api/panel/ssl/scan', {
+        method: 'POST',
+        body: JSON.stringify({ nodeId, autoImport: true }),
+      });
+      notify('success', `节点扫描完成：发现 ${res.found?.length || 0} 张证书，自动纳管 ${res.importedCount || 0} 张`);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '扫描节点证书失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // ==================== Databases ====================
+
+  const handleDiscoverDbs = async () => {
+    setBusy('discover-db');
+    setDbDiscoverModal(true);
+    try {
+      const res = await apiRequest<{ containers: DiscoveredDbContainer[] }>(
+        `/api/panel/databases/discover?nodeId=${encodeURIComponent(nodeId)}`
+      );
+      setDiscoveredDbs(res.containers || []);
+    } catch (e: any) {
+      notify('error', e?.message || '扫描数据库容器失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openDbModal = (db?: PanelDatabaseItem, presetContainer?: DiscoveredDbContainer) => {
+    if (db) {
+      setEditingDb(db);
+      setDbForm({
+        name: db.name,
+        engine: db.engine,
+        mode: db.mode || 'docker',
+        nodeId: db.nodeId || nodeId,
+        containerName: db.containerName || '',
+        host: db.host || '127.0.0.1',
+        port: db.port || 3306,
+        username: db.username || '',
+        password: '',
+        defaultDatabase: db.database || '',
+        filePath: db.filePath || '',
+        charset: 'utf8mb4',
+        notes: db.remark || '',
+      });
+    } else if (presetContainer) {
+      setEditingDb(null);
+      setDbForm({
+        name: presetContainer.containerName,
+        engine: presetContainer.engine,
+        mode: 'docker',
+        nodeId,
+        containerName: presetContainer.containerName,
+        host: '127.0.0.1',
+        port: presetContainer.port || 3306,
+        username: presetContainer.engine === 'postgresql' ? 'postgres' : presetContainer.engine === 'redis' ? '' : 'root',
+        password: '',
+        defaultDatabase: '',
+        filePath: '',
+        charset: 'utf8mb4',
+        notes: `Docker 镜像: ${presetContainer.image}`,
+      });
+      setDbDiscoverModal(false);
+    } else {
+      setEditingDb(null);
+      setDbForm({
+        name: '',
+        engine: 'mysql',
+        mode: 'docker',
+        nodeId,
+        containerName: '',
+        host: '127.0.0.1',
+        port: 3306,
+        username: 'root',
+        password: '',
+        defaultDatabase: '',
+        filePath: '',
+        charset: 'utf8mb4',
+        notes: '',
+      });
+    }
+    setDbModalOpen(true);
+  };
+
+  const handleSaveDb = async () => {
+    setBusy('save-db');
+    try {
+      const payload: Record<string, any> = {
+        name: dbForm.name.trim(),
+        engine: dbForm.engine,
+        mode: dbForm.mode,
+        nodeId: dbForm.nodeId || nodeId,
+        containerName: dbForm.containerName.trim(),
+        host: dbForm.host.trim(),
+        port: Number(dbForm.port) || 3306,
+        username: dbForm.username.trim(),
+        defaultDatabase: dbForm.defaultDatabase.trim(),
+        filePath: dbForm.filePath.trim(),
+        charset: dbForm.charset.trim(),
+        notes: dbForm.notes.trim(),
+      };
+      if (dbForm.password) payload.password = dbForm.password;
+      if (editingDb) {
+        await apiRequest(`/api/panel/databases/${encodeURIComponent(editingDb.id)}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        notify('success', '数据库实例已更新');
+      } else {
+        await apiRequest('/api/panel/databases', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        notify('success', '数据库实例已创建');
+      }
+      setDbModalOpen(false);
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '保存数据库失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteDb = async (db: PanelDatabaseItem) => {
+    if (!window.confirm(`确认移除数据库纳管记录「${db.name}」？（不会删除实际数据）`)) return;
+    setBusy(`del-db-${db.id}`);
+    try {
+      await apiRequest(`/api/panel/databases/${encodeURIComponent(db.id)}`, { method: 'DELETE' });
+      notify('success', '已移除数据库记录');
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '删除失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleTestDb = async (db: PanelDatabaseItem) => {
+    setBusy(`test-db-${db.id}`);
+    try {
+      const res = await apiRequest<{ ok?: boolean; version?: string; latencyMs?: number; message?: string }>(
+        `/api/panel/databases/${encodeURIComponent(db.id)}/test`,
+        { method: 'POST' }
+      );
+      notify(
+        res.ok ? 'success' : 'error',
+        res.ok
+          ? `${db.name} 连接正常 (${res.version || db.engine} · ${res.latencyMs ?? 0}ms)`
+          : res.message || '连接失败'
+      );
+      await loadData();
+    } catch (e: any) {
+      notify('error', e?.message || '连接测试失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleOpenSchemas = async (db: PanelDatabaseItem) => {
+    setSchemaDb(db);
+    setSchemas([]);
+    setNewSchemaName('');
+    setBusy(`schemas-${db.id}`);
+    try {
+      const res = await apiRequest<{ schemas?: Array<{ name: string; size?: string; tables?: number }> }>(
+        `/api/panel/databases/${encodeURIComponent(db.id)}/schemas`
+      );
+      setSchemas(res.schemas || []);
+    } catch (e: any) {
+      notify('error', e?.message || '获取库列表失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreateSchema = async () => {
+    if (!schemaDb || !newSchemaName.trim()) return;
+    setBusy('create-schema');
+    try {
+      await apiRequest(`/api/panel/databases/${encodeURIComponent(schemaDb.id)}/schemas`, {
+        method: 'POST',
+        body: JSON.stringify({ name: newSchemaName.trim(), charset: newSchemaCharset }),
+      });
+      notify('success', `已创建数据库 ${newSchemaName.trim()}`);
+      setNewSchemaName('');
+      await handleOpenSchemas(schemaDb);
+    } catch (e: any) {
+      notify('error', e?.message || '创建库失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleOpenQuery = (db: PanelDatabaseItem) => {
+    setQueryDb(db);
+    setQueryDatabase(db.database || '');
+    setQueryText(
+      db.engine === 'redis'
+        ? 'INFO server'
+        : db.engine === 'postgresql'
+        ? 'SELECT version(), current_database();'
+        : db.engine === 'mongodb'
+        ? 'db.runCommand({ ping: 1 })'
+        : 'SHOW DATABASES;'
+    );
+    setQueryResult(null);
+  };
+
+  const handleRunQuery = async () => {
+    if (!queryDb || !queryText.trim()) return;
+    setBusy('run-query');
+    try {
+      const res = await apiRequest<any>(`/api/panel/databases/${encodeURIComponent(queryDb.id)}/query`, {
+        method: 'POST',
+        body: JSON.stringify({ query: queryText, database: queryDatabase.trim() }),
+      });
+      setQueryResult(res);
+    } catch (e: any) {
+      setQueryResult({ ok: false, error: e?.message || '查询失败' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleBackupDb = async (db: PanelDatabaseItem) => {
+    setBusy(`backup-db-${db.id}`);
+    try {
+      const res = await apiRequest<{ archive?: { filename?: string; sizeBytes?: number } }>(
+        `/api/panel/databases/${encodeURIComponent(db.id)}/backup`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ targetDatabase: db.database || '' }),
+        }
+      );
+      notify('success', `备份完成：${res.archive?.filename || '已归档至备份中心'}`);
+    } catch (e: any) {
+      notify('error', e?.message || '备份失败');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const copyText = (text: string, label: string) => {
+    navigator.clipboard?.writeText(text);
+    notify('success', `已复制${label}`);
   };
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">主机运维面板</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            管理宿主机 Docker 容器、Host 网络模式 OpenResty 反向代理、SSL/ACME 证书与数据库
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight">
+            {tab === 'openresty'
+              ? '网站与 OpenResty 网关'
+              : tab === 'databases'
+              ? '数据库管理与 SQL 控制台'
+              : 'SSL / ACME 证书中心'}
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {tab === 'openresty'
+              ? 'Host 网络单目录 OpenResty 反代、静态站点与 301/302 重定向管理，支持弹出窗口直接编辑 Nginx 配置'
+              : tab === 'databases'
+              ? '自动发现宿主机 Docker 数据库容器，支持 MySQL / PostgreSQL / Redis / MongoDB 纳管、库表查询与一键备份'
+              : '支持复用 DNS 凭据自动完成 ACME DNS-01 / HTTP-01 泛域名签发续签、自签名证书与一键推送部署'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={nodeId}
-            onChange={(e) => setNodeId(e.target.value)}
-            className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
+            onChange={(e) => onChangeNode(e.target.value)}
+            className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
           >
             {nodes.map((n) => (
-              <option key={n.id} value={n.id}>{n.name}</option>
+              <option key={n.id} value={n.id}>
+                节点: {n.name}
+              </option>
             ))}
           </select>
           <button
-            type="button"
-            onClick={() => void loadAll(nodeId)}
+            onClick={() => void loadData()}
             disabled={loading}
-            className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             刷新
@@ -191,328 +934,1653 @@ export const PanelView: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 px-3.5 py-2 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between">
-          <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback('')} className="hover:underline">关闭</button>
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border text-xs ${
+            feedback.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+              : feedback.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+              : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300'
+          }`}
+        >
+          <span>{feedback.msg}</span>
+          <button onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* System Metrics Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">CPU 使用率</div>
-          <div className="text-xl font-semibold tabular-nums mt-1">
-            {metrics ? `${metrics.cpuUsagePercent.toFixed(1)}%` : '-'}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {metrics ? `${metrics.cpuCores} Cores · ${metrics.arch}` : '等待采集'}
-          </div>
+      {/* Tabs (shown only when PanelView is not pinned to a dedicated top-level mode) */}
+      {!mode && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800">
+          {[
+            { id: 'openresty' as const, label: `OpenResty 网站 (${websites.length})`, icon: Globe },
+            { id: 'databases' as const, label: `数据库管理 (${databases.length})`, icon: Database },
+            { id: 'ssl' as const, label: `SSL / ACME 证书 (${certs.length})`, icon: Shield },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+                  active
+                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400 dark:border-indigo-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {item.label}
+              </button>
+            );
+          })}
         </div>
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">内存使用</div>
-          <div className="text-xl font-semibold tabular-nums mt-1">
-            {metrics ? `${metrics.memPercent.toFixed(1)}%` : '-'}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-1">
-            {metrics ? `${metrics.memUsedMb} / ${metrics.memTotalMb} MB` : '-'}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">根分区磁盘</div>
-          <div className="text-xl font-semibold tabular-nums mt-1">
-            {metrics ? `${metrics.diskPercent.toFixed(1)}%` : '-'}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-1">
-            {metrics ? `${metrics.diskUsedGb} / ${metrics.diskTotalGb} GB` : '-'}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">宿主机 Docker 引擎</div>
-          <div className="text-sm font-semibold mt-1.5 flex items-center gap-1.5">
-            <span className={`w-2 h-2 rounded-full ${metrics?.dockerAvailable ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-            {metrics?.dockerAvailable ? '已连接宿主机守护进程' : '未检测到 Docker Socket'}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1 truncate">
-            {metrics?.dockerVersion || '/var/run/docker.sock'}
-          </div>
-        </div>
-      </div>
+      )}
 
-      {/* Sub-tabs */}
-      <div className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-5 text-xs font-medium overflow-x-auto">
-        {([
-          { id: 'openresty', label: `OpenResty 站点 (${websites.length})`, icon: Globe },
-          { id: 'docker', label: `Docker 容器 (${containers.length})`, icon: Box },
-          { id: 'ssl', label: `SSL 证书 (${certs.length})`, icon: Shield },
-          { id: 'databases', label: `数据库 (${databases.length})`, icon: Database },
-          { id: 'appstore', label: `应用商店 (${apps.length})`, icon: Store },
-        ] as const).map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`pb-2.5 border-b-2 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              tab === id
-                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" />
-            {label}
-          </button>
-        ))}
-      </div>
-
+      {/* ==================== TAB 1: OPENRESTY & WEBSITES ==================== */}
       {tab === 'openresty' && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-4">
+          {/* OpenResty Status Bar */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Server className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                <span className="font-semibold text-sm">OpenResty 网关引擎</span>
-                <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <Network className="w-3.5 h-3.5" />
-                  network_mode: host
+              <div className="flex flex-wrap items-center gap-2">
+                <Server className="w-4 h-4 text-indigo-500" />
+                <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                  OpenResty 网关引擎
+                </span>
+                <span
+                  className={`text-xs font-medium ${
+                    openresty?.running
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  ● {openresty?.running ? '运行中' : openresty?.installed ? '已安装未启动' : '未初始化'}
+                </span>
+                {openresty?.networkMode && (
+                  <span className="text-xs font-mono text-slate-500">
+                    network={openresty.networkMode}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-slate-500 dark:text-slate-400">
+                <span>容器: {openresty?.containerName || 'netpulse-openresty'}</span>
+                <span>目录: {openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty'}</span>
+                <span>单卷挂载: {openresty?.mountSpec || '.:/data/openresty'}</span>
+                <span>
+                  监听: HTTP :{openresty?.httpPort || 80} / HTTPS :{openresty?.httpsPort || 443}
                 </span>
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                状态: {openresty?.running ? '运行中' : openresty?.installed ? '已安装未启动' : '未初始化'} · 目录: {openresty?.baseDir || '/opt/netpulse-openresty'} · 监听: {openresty?.httpPort || 80}/{openresty?.httpsPort || 443}
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                单目录收口：conf/ · sites/ · certs/ · logs/ 与 docker-compose.yml 统一位于宿主机根目录，点右侧可直接弹出独立窗口操作目录与 Nginx 配置
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => void initOpenResty()}
-                className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+                onClick={() => openPopupFiles(openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
-                初始化 / 启动 OpenResty (Host)
+                <FolderOpen className="w-3.5 h-3.5" /> 弹出配置目录
               </button>
               <button
                 type="button"
-                onClick={() => void reloadOpenResty()}
-                className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium"
+                onClick={() => {
+                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                  openPopupFiles(`${base}/conf`, `${base}/conf/nginx.conf`);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
-                校验并重载配置
+                <FileCode2 className="w-3.5 h-3.5" /> 编辑 nginx.conf
+              </button>
+              <button
+                onClick={handleReloadOpenResty}
+                disabled={busy === 'reload-or'}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <RotateCw className={`w-3.5 h-3.5 ${busy === 'reload-or' ? 'animate-spin' : ''}`} />
+                校验并热重载
+              </button>
+              <button
+                onClick={() => setInitOpenRestyModal(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+              >
+                <Network className="w-3.5 h-3.5" />
+                {openresty?.installed ? '重建 / 调整端口' : '一键初始化 (Host 网络)'}
+              </button>
+              <button
+                onClick={() => openSiteModal()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新建网站
               </button>
             </div>
           </div>
 
-          <form onSubmit={createWebsite} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 grid grid-cols-1 md:grid-cols-6 gap-2.5">
-            <input
-              placeholder="主域名 (app.example.com)"
-              value={newSite.primaryDomain}
-              onChange={(e) => setNewSite({ ...newSite, primaryDomain: e.target.value })}
-              className="h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono md:col-span-2"
-            />
-            <select
-              value={newSite.type}
-              onChange={(e) => setNewSite({ ...newSite, type: e.target.value as 'proxy' | 'static' | 'redirect' })}
-              className="h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="proxy">反向代理 (Proxy)</option>
-              <option value="static">静态站点 (Static)</option>
-              <option value="redirect">重定向 (301/302)</option>
-            </select>
-            <input
-              placeholder={newSite.type === 'redirect' ? '目标 URL' : '反代上游 (http://127.0.0.1:8080)'}
-              value={newSite.type === 'redirect' ? newSite.redirectUrl : newSite.proxyPass}
-              onChange={(e) =>
-                setNewSite(
-                  newSite.type === 'redirect'
-                    ? { ...newSite, redirectUrl: e.target.value }
-                    : { ...newSite, proxyPass: e.target.value }
-                )
-              }
-              disabled={newSite.type === 'static'}
-              className="h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono md:col-span-2 disabled:opacity-50"
-            />
-            <button type="submit" className="h-9 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center justify-center gap-1">
-              <Plus className="w-3.5 h-3.5" /> 创建站点
-            </button>
-          </form>
+          {/* Websites Table */}
+          {websites.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
+              <Globe className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">当前节点尚无托管网站</p>
+              <p className="text-xs text-slate-500 mt-1">支持反向代理 (含 WebSocket)、静态网站与 301/302 重定向，自动关联 SSL 证书</p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <tr>
+                    <th className="py-2.5 px-4 font-medium">主域名 / 别名</th>
+                    <th className="py-2.5 px-4 font-medium">类型与目标</th>
+                    <th className="py-2.5 px-4 font-medium">HTTPS / 特性</th>
+                    <th className="py-2.5 px-4 font-medium">状态</th>
+                    <th className="py-2.5 px-4 font-medium text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {websites.map((site) => (
+                    <tr key={site.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-3 px-4">
+                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                          {site.primaryDomain}
+                        </div>
+                        {site.aliases && site.aliases.length > 0 && (
+                          <div className="font-mono text-[11px] text-slate-400">
+                            别名: {site.aliases.join(', ')}
+                          </div>
+                        )}
+                        {site.remark && <div className="text-[11px] text-slate-500">{site.remark}</div>}
+                      </td>
+                      <td className="py-3 px-4 font-mono">
+                        <div className="uppercase text-indigo-600 dark:text-indigo-400">{site.type}</div>
+                        <div className="text-slate-600 dark:text-slate-300 truncate max-w-xs">
+                          {site.type === 'proxy'
+                            ? site.proxyPass
+                            : site.type === 'redirect'
+                            ? `${site.redirectCode || 301} -> ${site.redirectUrl}`
+                            : site.rootDir || '-'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-300">
+                        <div>
+                          {site.httpsEnabled ? `HTTPS :${site.httpsPort}` : `HTTP :${site.httpPort}`}
+                          {site.forceHttps ? ' · 强制 HTTPS' : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {[site.http2 && 'H2', site.gzip && 'Gzip', site.websocket && 'WS']
+                            .filter(Boolean)
+                            .join(' / ')}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`font-medium ${
+                            site.enabled
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          ● {site.enabled ? '运行中' : '已停用'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                              openPopupFiles(site.rootDir || `${base}/sites/${site.primaryDomain}`);
+                            }}
+                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            title="弹出窗口浏览站点目录"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                              const confPath = site.confPath || `${base}/conf/sites/${site.primaryDomain}.conf`;
+                              const confDir = confPath.slice(0, confPath.lastIndexOf('/')) || `${base}/conf/sites`;
+                              openPopupFiles(confDir, confPath);
+                            }}
+                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            title="弹出窗口编辑 Nginx 配置"
+                          >
+                            <FileCode2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleToggleWebsite(site)}
+                            disabled={busy === `toggle-site-${site.id}`}
+                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            title={site.enabled ? '停用' : '启用'}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => openSiteModal(site)}
+                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            title="编辑站点"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteWebsite(site)}
+                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                            title="删除站点"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium">域名</th>
-                  <th className="py-2.5 px-4 font-medium">类型 / 上游</th>
-                  <th className="py-2.5 px-4 font-medium">端口</th>
-                  <th className="py-2.5 px-4 font-medium">状态</th>
-                  <th className="py-2.5 px-4 font-medium text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {websites.map((w) => (
-                  <tr key={w.id}>
-                    <td className="py-2.5 px-4 font-mono font-medium">{w.primaryDomain}</td>
-                    <td className="py-2.5 px-4 font-mono text-slate-600 dark:text-slate-300">
-                      {w.type} {w.proxyPass ? `→ ${w.proxyPass}` : w.redirectUrl ? `→ ${w.redirectUrl}` : ''}
-                    </td>
-                    <td className="py-2.5 px-4 font-mono tabular-nums">
-                      {w.httpPort}{w.httpsEnabled ? ` / ${w.httpsPort} (HTTPS)` : ''}
-                    </td>
-                    <td className="py-2.5 px-4">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className={`w-1.5 h-1.5 rounded-full ${w.enabled ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                        {w.enabled ? '已启用' : '已停用'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right space-x-2">
+      {/* ==================== TAB 2: SSL / ACME CERTIFICATES ==================== */}
+      {tab === 'ssl' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setAcmeAcctModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                ACME 账号 ({acmeAccounts.length})
+              </button>
+              <button
+                onClick={handleScanNodeCerts}
+                disabled={busy === 'scan-ssl'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Search className="w-3.5 h-3.5" />
+                扫描并纳管节点证书
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setSelfSignedModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> 自签名证书
+              </button>
+              <button
+                onClick={() => setUploadCertModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Upload className="w-3.5 h-3.5" /> 上传 PEM
+              </button>
+              <button
+                onClick={() => {
+                  setIssueAcmeForm((prev) => ({
+                    ...prev,
+                    acmeAccountId: prev.acmeAccountId || acmeAccounts[0]?.id || '',
+                    dnsProviderId: prev.dnsProviderId || dnsProviders[0]?.id || '',
+                    webrootNodeId: nodeId,
+                  }));
+                  setIssueAcmeModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <Plus className="w-3.5 h-3.5" /> 申请 ACME 证书
+              </button>
+            </div>
+          </div>
+
+          {certs.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
+              <Shield className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">暂无托管 SSL 证书</p>
+              <p className="text-xs text-slate-500 mt-1">
+                支持复用 DNS 服务商凭据自动完成 ACME DNS-01 泛域名签发、纯 Go 自签名或上传 PEM，并一键部署到 OpenResty / 面板 HTTPS
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3">
+              {certs.map((cert) => (
+                <div
+                  key={cert.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 space-y-2.5"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-sm text-slate-900 dark:text-white">
+                          {cert.primaryDomain || cert.name}
+                        </span>
+                        <span className="text-xs font-mono text-slate-500">
+                          [{cert.source || 'acme'} · {cert.keyAlgorithm || 'EC-256'}]
+                        </span>
+                        <span
+                          className={`text-xs font-medium ${
+                            (cert.daysRemaining ?? 99) <= 7
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : (cert.daysRemaining ?? 99) <= 30
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          ● {cert.status || 'valid'}
+                          {typeof cert.daysRemaining === 'number' ? ` · 剩余 ${cert.daysRemaining} 天` : ''}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono">
+                        <span>覆盖域名: {(cert.domains || []).join(', ')}</span>
+                        <span>签发者: {cert.issuer || '-'}</span>
+                        <span>到期: {cert.validTo || cert.notAfter || '-'}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          setDeployCertTarget(cert);
+                          setDeployForm({
+                            kind: 'website',
+                            nodeId,
+                            websiteId: allWebsites[0]?.id || '',
+                            targetDir: '/etc/ssl/netpulse',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-indigo-600 text-white hover:bg-indigo-500"
+                      >
+                        <Send className="w-3 h-3" /> 部署推送
+                      </button>
+                      <button
+                        onClick={() => handleRenewCert(cert)}
+                        disabled={busy === `renew-${cert.id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${busy === `renew-${cert.id}` ? 'animate-spin' : ''}`} />
+                        续签
+                      </button>
+                      <button
+                        onClick={() => handleToggleAutoRenew(cert)}
+                        className="px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        自动续签: {cert.autoRenew ? '开' : '关'}
+                      </button>
+                      <button
+                        onClick={() => handleExportPem(cert)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <Download className="w-3 h-3" /> PEM
+                      </button>
+                      <button
+                        onClick={() => handleDeleteCert(cert)}
+                        className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {cert.deployments && cert.deployments.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-500">
+                      <span>已部署目标:</span>
+                      {cert.deployments.map((d) => (
+                        <span key={d.id} className="text-slate-700 dark:text-slate-300">
+                          {d.kind === 'website'
+                            ? `站点 ${d.websiteDomain || d.websiteId}`
+                            : d.kind === 'panel_https'
+                            ? '面板 HTTPS'
+                            : `${d.nodeId}:${d.targetDir}`}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {cert.lastError && (
+                    <div className="text-xs font-mono text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 rounded px-2.5 py-1.5">
+                      {cert.lastError}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 3: DATABASES ==================== */}
+      {tab === 'databases' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              支持 MySQL / MariaDB / PostgreSQL / Redis / SQLite / MongoDB（Docker 容器直连、远程实例或本地文件），支持在线 Schema、SQL 执行与一键逻辑备份。
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleDiscoverDbs}
+                disabled={busy === 'discover-db'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Search className="w-3.5 h-3.5" /> 自动发现容器数据库
+              </button>
+              <button
+                onClick={() => openDbModal()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新增数据库
+              </button>
+            </div>
+          </div>
+
+          {databases.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
+              <Database className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">尚未纳管数据库实例</p>
+              <p className="text-xs text-slate-500 mt-1">点击「自动发现容器数据库」扫描宿主机运行中的数据库容器，或手动添加连接</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {databases.map((db) => (
+                <div
+                  key={db.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900 dark:text-white">{db.name}</span>
+                        <span className="text-xs font-mono uppercase text-indigo-600 dark:text-indigo-400">
+                          {db.engine}
+                        </span>
+                        <span className="text-xs font-mono text-slate-500">({db.mode || 'docker'})</span>
+                        <span
+                          className={`text-xs ${
+                            db.status === 'online'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : db.status === 'error'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          ● {db.status || 'untested'}
+                        </span>
+                      </div>
+                      <div className="text-xs font-mono text-slate-500 mt-1">
+                        {db.mode === 'docker'
+                          ? `容器: ${db.containerName} · 端口: ${db.port}`
+                          : db.mode === 'local_file'
+                          ? `文件: ${db.filePath}`
+                          : `${db.host}:${db.port}`}
+                        {db.version ? ` · v${db.version}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => openDbModal(db)}
+                        className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDeleteDb(db)}
+                        className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {db.lastError && (
+                    <div className="text-xs font-mono text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 rounded px-2.5 py-1.5">
+                      {db.lastError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      onClick={() => handleTestDb(db)}
+                      disabled={busy === `test-db-${db.id}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> 测试连接
+                    </button>
+                    <button
+                      onClick={() => handleOpenSchemas(db)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <Layers className="w-3.5 h-3.5" /> 库 / Schema
+                    </button>
+                    <button
+                      onClick={() => handleOpenQuery(db)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                    >
+                      <Terminal className="w-3.5 h-3.5" /> 查询台
+                    </button>
+                    <button
+                      onClick={() => handleBackupDb(db)}
+                      disabled={busy === `backup-db-${db.id}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <HardDrive className="w-3.5 h-3.5" /> 立即备份
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== MODAL: INIT OPENRESTY ==================== */}
+      {initOpenRestyModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                初始化 OpenResty（Host 网络模式）
+              </h3>
+              <button onClick={() => setInitOpenRestyModal(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">HTTP 端口</label>
+                <input
+                  type="number"
+                  value={initOrForm.httpPort}
+                  onChange={(e) => setInitOrForm({ ...initOrForm, httpPort: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">HTTPS 端口</label>
+                <input
+                  type="number"
+                  value={initOrForm.httpsPort}
+                  onChange={(e) => setInitOrForm({ ...initOrForm, httpsPort: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">宿主机挂载根目录</label>
+              <input
+                value={initOrForm.baseDir}
+                onChange={(e) => setInitOrForm({ ...initOrForm, baseDir: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">容器镜像</label>
+              <input
+                value={initOrForm.image}
+                onChange={(e) => setInitOrForm({ ...initOrForm, image: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setInitOpenRestyModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleInitOpenResty}
+                disabled={busy === 'init-or'}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                确认部署
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: WEBSITE CREATE / EDIT ==================== */}
+      {siteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-xl max-h-[90vh] flex flex-col text-xs">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                {siteForm.id ? '编辑网站配置' : '新建 OpenResty 网站'}
+              </h3>
+              <button onClick={() => setSiteModalOpen(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto flex-1">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-500 mb-1">主域名</label>
+                  <input
+                    value={siteForm.primaryDomain}
+                    onChange={(e) => setSiteForm({ ...siteForm, primaryDomain: e.target.value })}
+                    placeholder="app.example.com"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">站点类型</label>
+                  <select
+                    value={siteForm.type}
+                    onChange={(e) =>
+                      setSiteForm({ ...siteForm, type: e.target.value as 'proxy' | 'static' | 'redirect' })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="proxy">反向代理 (Reverse Proxy)</option>
+                    <option value="static">静态站点 (Static Files)</option>
+                    <option value="redirect">域名重定向 (301 / 302)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">附加域名 / 别名 (空格或逗号分隔)</label>
+                <input
+                  value={siteForm.aliasesRaw}
+                  onChange={(e) => setSiteForm({ ...siteForm, aliasesRaw: e.target.value })}
+                  placeholder="www.example.com"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+
+              {siteForm.type === 'proxy' && (
+                <div>
+                  <label className="block text-slate-500 mb-1">反代上游地址 (proxy_pass)</label>
+                  <input
+                    value={siteForm.proxyPass}
+                    onChange={(e) => setSiteForm({ ...siteForm, proxyPass: e.target.value })}
+                    placeholder="http://127.0.0.1:8080"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              )}
+              {siteForm.type === 'redirect' && (
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <label className="block text-slate-500 mb-1">目标跳转 URL</label>
+                    <input
+                      value={siteForm.redirectUrl}
+                      onChange={(e) => setSiteForm({ ...siteForm, redirectUrl: e.target.value })}
+                      placeholder="https://target.example.com"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 mb-1">状态码</label>
+                    <select
+                      value={siteForm.redirectCode}
+                      onChange={(e) => setSiteForm({ ...siteForm, redirectCode: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value={301}>301 永久</option>
+                      <option value={302}>302 临时</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+              {siteForm.type === 'static' && (
+                <div>
+                  <label className="block text-slate-500 mb-1">默认索引文件</label>
+                  <input
+                    value={siteForm.indexFiles}
+                    onChange={(e) => setSiteForm({ ...siteForm, indexFiles: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-500 mb-1">关联托管 SSL 证书</label>
+                  <select
+                    value={siteForm.sslCertId}
+                    onChange={(e) =>
+                      setSiteForm({
+                        ...siteForm,
+                        sslCertId: e.target.value,
+                        httpsEnabled: e.target.value ? true : siteForm.httpsEnabled,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="">不绑定证书</option>
+                    {certs.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.primaryDomain || c.name} ({c.daysRemaining ?? '?'}天)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">备注</label>
+                  <input
+                    value={siteForm.remark}
+                    onChange={(e) => setSiteForm({ ...siteForm, remark: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={siteForm.httpsEnabled}
+                    onChange={(e) => setSiteForm({ ...siteForm, httpsEnabled: e.target.checked })}
+                  />
+                  启用 HTTPS
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={siteForm.forceHttps}
+                    onChange={(e) => setSiteForm({ ...siteForm, forceHttps: e.target.checked })}
+                  />
+                  HTTP 强制跳转 HTTPS
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={siteForm.http2}
+                    onChange={(e) => setSiteForm({ ...siteForm, http2: e.target.checked })}
+                  />
+                  HTTP/2
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={siteForm.gzip}
+                    onChange={(e) => setSiteForm({ ...siteForm, gzip: e.target.checked })}
+                  />
+                  Gzip
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={siteForm.websocket}
+                    onChange={(e) => setSiteForm({ ...siteForm, websocket: e.target.checked })}
+                  />
+                  WebSocket 透传
+                </label>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                  const domain = siteForm.primaryDomain.trim();
+                  const targetRoot = editingSitePaths.rootDir || (domain ? `${base}/sites/${domain}` : `${base}/sites`);
+                  const targetConf = editingSitePaths.confPath || (domain ? `${base}/conf/sites/${domain}.conf` : `${base}/conf/nginx.conf`);
+                  const confDir = targetConf.slice(0, targetConf.lastIndexOf('/')) || `${base}/conf`;
+                  return (
+                    <>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await apiRequest(`/api/panel/websites/${encodeURIComponent(w.id)}/toggle`, {
-                            method: 'POST',
-                            body: JSON.stringify({ enabled: !w.enabled }),
-                          });
-                          await loadAll(nodeId);
-                        }}
-                        className="text-blue-600 dark:text-blue-400 hover:underline"
+                        onClick={() => openPopupFiles(targetRoot)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                        title="在独立悬浮窗口中操作站点目录"
                       >
-                        {w.enabled ? '停用' : '启用'}
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        弹出目录
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await apiRequest(`/api/panel/websites/${encodeURIComponent(w.id)}`, { method: 'DELETE' });
-                          await loadAll(nodeId);
-                        }}
-                        className="text-red-600 dark:text-red-400 hover:underline"
+                        onClick={() => openPopupFiles(confDir, targetConf)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                        title="在独立悬浮窗口中直接编辑 Nginx 配置文件"
+                      >
+                        <FileCode2 className="w-3.5 h-3.5" />
+                        弹出编辑 Nginx 配置
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setSiteModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={handleSaveWebsite}
+                  disabled={busy === 'save-site'}
+                  className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                >
+                  保存并重载
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: ACME ACCOUNTS ==================== */}
+      {acmeAcctModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[85vh] flex flex-col text-xs">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">ACME CA 账号管理</h3>
+              <button onClick={() => setAcmeAcctModal(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              {acmeAccounts.length > 0 && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
+                  {acmeAccounts.map((acc) => (
+                    <div key={acc.id} className="flex items-center justify-between px-3.5 py-2.5">
+                      <div>
+                        <div className="font-medium text-slate-900 dark:text-white">
+                          {acc.name} {acc.isDefault && <span className="text-indigo-600 dark:text-indigo-400">(默认)</span>}
+                        </div>
+                        <div className="font-mono text-slate-500">
+                          {acc.provider} · {acc.email} · {acc.keyAlgorithm}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleDeleteAcmeAccount(acc)}
+                        className="text-rose-600 dark:text-rose-400 hover:underline"
                       >
                         删除
                       </button>
-                    </td>
-                  </tr>
-                ))}
-                {websites.length === 0 && (
-                  <tr><td colSpan={5} className="py-8 text-center text-slate-400">暂无 OpenResty 站点</td></tr>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
+                <div className="font-semibold text-slate-900 dark:text-white">新增 ACME 账号</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-500 mb-1">联系邮箱</label>
+                    <input
+                      value={acmeAcctForm.email}
+                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, email: e.target.value })}
+                      placeholder="admin@example.com"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 mb-1">CA 服务商</label>
+                    <select
+                      value={acmeAcctForm.provider}
+                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, provider: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="letsencrypt">Let&apos;s Encrypt</option>
+                      <option value="zerossl">ZeroSSL (需 EAB)</option>
+                      <option value="google">Google Trust Services (需 EAB)</option>
+                      <option value="buypass">Buypass</option>
+                      <option value="letsencrypt_staging">Let&apos;s Encrypt Staging</option>
+                      <option value="custom">自定义 ACME Directory</option>
+                    </select>
+                  </div>
+                </div>
+                {acmeAcctForm.provider === 'custom' && (
+                  <div>
+                    <label className="block text-slate-500 mb-1">Directory URL</label>
+                    <input
+                      value={acmeAcctForm.directoryUrl}
+                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, directoryUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                    />
+                  </div>
                 )}
-              </tbody>
-            </table>
+                {(acmeAcctForm.provider === 'zerossl' || acmeAcctForm.provider === 'google') && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-500 mb-1">EAB KID</label>
+                      <input
+                        value={acmeAcctForm.eabKid}
+                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, eabKid: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-500 mb-1">EAB HMAC Key</label>
+                      <input
+                        type="password"
+                        value={acmeAcctForm.eabHmacKey}
+                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, eabHmacKey: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={acmeAcctForm.isDefault}
+                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, isDefault: e.target.checked })}
+                    />
+                    设为默认 ACME 账号
+                  </label>
+                  <button
+                    onClick={handleCreateAcmeAccount}
+                    disabled={busy === 'create-acme-acct'}
+                    className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                  >
+                    注册并保存
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
 
-      {tab === 'docker' && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-              <tr>
-                <th className="py-2.5 px-4 font-medium">容器名称</th>
-                <th className="py-2.5 px-4 font-medium">镜像</th>
-                <th className="py-2.5 px-4 font-medium">状态</th>
-                <th className="py-2.5 px-4 font-medium">网络 / 端口</th>
-                <th className="py-2.5 px-4 font-medium text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {containers.map((c) => (
-                <tr key={c.id}>
-                  <td className="py-2.5 px-4 font-mono font-medium">{c.name}</td>
-                  <td className="py-2.5 px-4 font-mono text-slate-500 max-w-[220px] truncate">{c.image}</td>
-                  <td className="py-2.5 px-4">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${c.state === 'running' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                      {c.status}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-4 font-mono text-slate-500 max-w-[200px] truncate">{c.ports || c.networks || '-'}</td>
-                  <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                    <button type="button" onClick={() => void containerAction(c.id, 'start')} title="启动" className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-emerald-600"><Play className="w-3.5 h-3.5 inline" /></button>
-                    <button type="button" onClick={() => void containerAction(c.id, 'stop')} title="停止" className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-amber-600"><Square className="w-3.5 h-3.5 inline" /></button>
-                    <button type="button" onClick={() => void containerAction(c.id, 'restart')} title="重启" className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-blue-600"><RotateCw className="w-3.5 h-3.5 inline" /></button>
-                    <button type="button" onClick={() => void containerAction(c.id, 'remove')} title="删除" className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-red-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
-                  </td>
-                </tr>
-              ))}
-              {containers.length === 0 && (
-                <tr><td colSpan={5} className="py-8 text-center text-slate-400">暂无宿主机容器记录</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {tab === 'ssl' && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-              <tr>
-                <th className="py-2.5 px-4 font-medium">证书域名</th>
-                <th className="py-2.5 px-4 font-medium">签发机构</th>
-                <th className="py-2.5 px-4 font-medium">剩余天数</th>
-                <th className="py-2.5 px-4 font-medium">到期时间</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {certs.map((cert) => (
-                <tr key={cert.id}>
-                  <td className="py-2.5 px-4 font-mono font-medium">{(cert.domains || []).join(', ')}</td>
-                  <td className="py-2.5 px-4">{cert.issuer || cert.provider || 'ACME'}</td>
-                  <td className="py-2.5 px-4 font-mono tabular-nums">{cert.daysRemaining ?? '-'} 天</td>
-                  <td className="py-2.5 px-4 font-mono text-slate-500">{cert.notAfter || '-'}</td>
-                </tr>
-              ))}
-              {certs.length === 0 && (
-                <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无托管 SSL 证书</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {tab === 'databases' && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-              <tr>
-                <th className="py-2.5 px-4 font-medium">连接名称</th>
-                <th className="py-2.5 px-4 font-medium">引擎</th>
-                <th className="py-2.5 px-4 font-medium">主机 / 端口</th>
-                <th className="py-2.5 px-4 font-medium">状态</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {databases.map((db) => (
-                <tr key={db.id}>
-                  <td className="py-2.5 px-4 font-medium">{db.name}</td>
-                  <td className="py-2.5 px-4 font-mono uppercase">{db.engine}</td>
-                  <td className="py-2.5 px-4 font-mono">{db.host}:{db.port}</td>
-                  <td className="py-2.5 px-4">{db.status || '就绪'}</td>
-                </tr>
-              ))}
-              {databases.length === 0 && (
-                <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无纳管数据库实例</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {tab === 'appstore' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {apps.map((app) => (
-            <div key={app.id} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-sm">{app.name}</span>
-                  <span className="text-[11px] font-mono text-slate-500">{app.defaultPort}</span>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{app.description}</p>
-                <div className="mt-2.5 text-[11px] font-mono text-slate-400 truncate">
-                  {app.image} · {app.singleMountSummary}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void deployAppTemplate(app)}
-                className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium"
-              >
-                一键部署 Compose
+      {/* ==================== MODAL: ISSUE ACME CERT ==================== */}
+      {issueAcmeModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">申请 ACME 免费证书</h3>
+              <button onClick={() => setIssueAcmeModal(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
               </button>
             </div>
-          ))}
+            <div>
+              <label className="block text-slate-500 mb-1">域名列表（支持 *.example.com 泛域名，每行或逗号分隔）</label>
+              <textarea
+                rows={2}
+                value={issueAcmeForm.domainsRaw}
+                onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, domainsRaw: e.target.value })}
+                placeholder="example.com, *.example.com"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">ACME 账号</label>
+                <select
+                  value={issueAcmeForm.acmeAccountId}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, acmeAccountId: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="">使用默认账号</option>
+                  {acmeAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.provider})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">验证方式</label>
+                <select
+                  value={issueAcmeForm.challengeType}
+                  onChange={(e) =>
+                    setIssueAcmeForm({ ...issueAcmeForm, challengeType: e.target.value as 'dns' | 'http' })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="dns">DNS-01 API 自动验证 (支持泛域名)</option>
+                  <option value="http">HTTP-01 Webroot 文件验证</option>
+                </select>
+              </div>
+            </div>
+            {issueAcmeForm.challengeType === 'dns' ? (
+              <div>
+                <label className="block text-slate-500 mb-1">关联 DNS 服务商凭据</label>
+                <select
+                  value={issueAcmeForm.dnsProviderId}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, dnsProviderId: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="">请选择 DNS 服务商...</option>
+                  {dnsProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-slate-500 mb-1">Webroot 路径</label>
+                <input
+                  value={issueAcmeForm.webrootPath}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, webrootPath: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">密钥算法</label>
+                <select
+                  value={issueAcmeForm.keyAlgorithm}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, keyAlgorithm: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                >
+                  <option value="ec-256">ECC P-256 (推荐)</option>
+                  <option value="ec-384">ECC P-384</option>
+                  <option value="rsa-2048">RSA 2048</option>
+                  <option value="rsa-4096">RSA 4096</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">提前续签天数</label>
+                <input
+                  type="number"
+                  value={issueAcmeForm.renewBeforeDays}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, renewBeforeDays: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-4">
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={issueAcmeForm.autoRenew}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, autoRenew: e.target.checked })}
+                />
+                到期前自动续签
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={issueAcmeForm.autoPushOnRenew}
+                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, autoPushOnRenew: e.target.checked })}
+                />
+                续签后自动推送至部署目标
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setIssueAcmeModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleIssueAcme}
+                disabled={busy === 'issue-acme'}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                立即签发
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: UPLOAD PEM / SELF SIGNED / DEPLOY / EXPORT ==================== */}
+      {uploadCertModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">上传自定义 PEM 证书</h3>
+              <button onClick={() => setUploadCertModal(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">备注名称 (可选)</label>
+              <input
+                value={uploadCertForm.name}
+                onChange={(e) => setUploadCertForm({ ...uploadCertForm, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">Fullchain 证书 PEM</label>
+              <textarea
+                rows={4}
+                value={uploadCertForm.certPem}
+                onChange={(e) => setUploadCertForm({ ...uploadCertForm, certPem: e.target.value })}
+                placeholder="-----BEGIN CERTIFICATE-----"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">私钥 PEM</label>
+              <textarea
+                rows={4}
+                value={uploadCertForm.keyPem}
+                onChange={(e) => setUploadCertForm({ ...uploadCertForm, keyPem: e.target.value })}
+                placeholder="-----BEGIN PRIVATE KEY-----"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setUploadCertModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleUploadCert}
+                disabled={busy === 'upload-cert'}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                校验并保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selfSignedModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">生成纯 Go 自签名证书</h3>
+              <button onClick={() => setSelfSignedModal(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">域名或 IP 列表 (逗号分隔)</label>
+              <input
+                value={selfSignedForm.domainsRaw}
+                onChange={(e) => setSelfSignedForm({ ...selfSignedForm, domainsRaw: e.target.value })}
+                placeholder="127.0.0.1, local.netpulse.lan"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">算法</label>
+                <select
+                  value={selfSignedForm.keyAlgorithm}
+                  onChange={(e) => setSelfSignedForm({ ...selfSignedForm, keyAlgorithm: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                >
+                  <option value="ec-256">EC-256</option>
+                  <option value="ec-384">EC-384</option>
+                  <option value="rsa-2048">RSA-2048</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">有效天数</label>
+                <input
+                  type="number"
+                  value={selfSignedForm.days}
+                  onChange={(e) => setSelfSignedForm({ ...selfSignedForm, days: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setSelfSignedModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleCreateSelfSigned}
+                disabled={busy === 'self-signed'}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                生成证书
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deployCertTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                部署证书 · {deployCertTarget.primaryDomain}
+              </h3>
+              <button onClick={() => setDeployCertTarget(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">部署目标类型</label>
+              <select
+                value={deployForm.kind}
+                onChange={(e) =>
+                  setDeployForm({ ...deployForm, kind: e.target.value as 'website' | 'panel_https' | 'custom_path' })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="website">OpenResty 网站（自动开启 HTTPS 并重载）</option>
+                <option value="panel_https">NetPulse 面板自身 HTTPS</option>
+                <option value="custom_path">推送至节点自定义目录 (fullchain.pem + privkey.pem)</option>
+              </select>
+            </div>
+            {deployForm.kind === 'website' && (
+              <div>
+                <label className="block text-slate-500 mb-1">选择目标站点</label>
+                <select
+                  value={deployForm.websiteId}
+                  onChange={(e) => setDeployForm({ ...deployForm, websiteId: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="">请选择...</option>
+                  {allWebsites.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.primaryDomain} ({w.nodeId})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {deployForm.kind === 'custom_path' && (
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-slate-500 mb-1">目标节点</label>
+                  <select
+                    value={deployForm.nodeId}
+                    onChange={(e) => setDeployForm({ ...deployForm, nodeId: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    {nodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">目标目录绝对路径</label>
+                  <input
+                    value={deployForm.targetDir}
+                    onChange={(e) => setDeployForm({ ...deployForm, targetDir: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setDeployCertTarget(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleDeployCert}
+                disabled={busy === 'deploy-cert'}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                确认推送
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {exportPemModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                导出 PEM · {exportPemModal.primaryDomain}
+              </h3>
+              <button onClick={() => setExportPemModal(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <div className="flex justify-between mb-1">
+                <span className="text-slate-500">Fullchain Certificate (PEM)</span>
+                <button
+                  onClick={() => copyText(exportPemModal.certPem, '证书 PEM')}
+                  className="text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" /> 复制
+                </button>
+              </div>
+              <textarea
+                readOnly
+                rows={5}
+                value={exportPemModal.certPem}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between mb-1">
+                <span className="text-slate-500">Private Key (PEM)</span>
+                <button
+                  onClick={() => copyText(exportPemModal.keyPem, '私钥 PEM')}
+                  className="text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" /> 复制
+                </button>
+              </div>
+              <textarea
+                readOnly
+                rows={5}
+                value={exportPemModal.keyPem}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: DISCOVER DB / CREATE DB / SCHEMAS / QUERY ==================== */}
+      {dbDiscoverModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-xl p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                自动发现节点数据库容器 ({nodeId})
+              </h3>
+              <button onClick={() => setDbDiscoverModal(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {discoveredDbs.length === 0 ? (
+              <p className="text-slate-500 py-8 text-center">未扫描到 MySQL / PostgreSQL / Redis / MongoDB 容器</p>
+            ) : (
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
+                {discoveredDbs.map((c) => (
+                  <div key={c.containerName} className="flex items-center justify-between px-3.5 py-2.5">
+                    <div>
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {c.containerName} ({c.engine.toUpperCase()})
+                      </div>
+                      <div className="font-mono text-slate-500">
+                        {c.image} · 端口 {c.port}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => openDbModal(undefined, c)}
+                      className="px-3 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-500"
+                    >
+                      纳管此容器
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {dbModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                {editingDb ? '编辑数据库实例' : '新增数据库实例'}
+              </h3>
+              <button onClick={() => setDbModalOpen(false)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">实例名称</label>
+                <input
+                  value={dbForm.name}
+                  onChange={(e) => setDbForm({ ...dbForm, name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">数据库引擎</label>
+                <select
+                  value={dbForm.engine}
+                  onChange={(e) => {
+                    const eng = e.target.value;
+                    const portMap: Record<string, number> = {
+                      mysql: 3306,
+                      mariadb: 3306,
+                      postgresql: 5432,
+                      redis: 6379,
+                      mongodb: 27017,
+                      sqlite: 0,
+                    };
+                    setDbForm({
+                      ...dbForm,
+                      engine: eng,
+                      port: portMap[eng] ?? 3306,
+                      mode: eng === 'sqlite' ? 'local_file' : dbForm.mode === 'local_file' ? 'docker' : dbForm.mode,
+                    });
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="mysql">MySQL</option>
+                  <option value="mariadb">MariaDB</option>
+                  <option value="postgresql">PostgreSQL</option>
+                  <option value="redis">Redis</option>
+                  <option value="mongodb">MongoDB</option>
+                  <option value="sqlite">SQLite</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">连接模式</label>
+                <select
+                  value={dbForm.mode}
+                  onChange={(e) => setDbForm({ ...dbForm, mode: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="docker">Docker 容器直连</option>
+                  <option value="remote">远程主机 (TCP)</option>
+                  <option value="local_file">本地文件 (SQLite)</option>
+                </select>
+              </div>
+              {dbForm.mode === 'docker' ? (
+                <div>
+                  <label className="block text-slate-500 mb-1">容器名称</label>
+                  <input
+                    value={dbForm.containerName}
+                    onChange={(e) => setDbForm({ ...dbForm, containerName: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              ) : dbForm.mode === 'local_file' ? (
+                <div>
+                  <label className="block text-slate-500 mb-1">SQLite 文件路径</label>
+                  <input
+                    value={dbForm.filePath}
+                    onChange={(e) => setDbForm({ ...dbForm, filePath: e.target.value })}
+                    placeholder="/opt/data/app.db"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-slate-500 mb-1">主机地址</label>
+                  <input
+                    value={dbForm.host}
+                    onChange={(e) => setDbForm({ ...dbForm, host: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              )}
+            </div>
+            {dbForm.mode !== 'local_file' && (
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-500 mb-1">端口</label>
+                  <input
+                    type="number"
+                    value={dbForm.port}
+                    onChange={(e) => setDbForm({ ...dbForm, port: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">用户名</label>
+                  <input
+                    value={dbForm.username}
+                    onChange={(e) => setDbForm({ ...dbForm, username: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">密码 {editingDb ? '(留空不变)' : ''}</label>
+                  <input
+                    type="password"
+                    value={dbForm.password}
+                    onChange={(e) => setDbForm({ ...dbForm, password: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
+              </div>
+            )}
+            <div>
+              <label className="block text-slate-500 mb-1">默认库名 (可选)</label>
+              <input
+                value={dbForm.defaultDatabase}
+                onChange={(e) => setDbForm({ ...dbForm, defaultDatabase: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setDbModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleSaveDb}
+                disabled={busy === 'save-db'}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {schemaDb && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                库 / Schema 管理 · {schemaDb.name}
+              </h3>
+              <button onClick={() => setSchemaDb(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={newSchemaName}
+                onChange={(e) => setNewSchemaName(e.target.value)}
+                placeholder="新库名称 (仅字母数字下划线)"
+                className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+              <input
+                value={newSchemaCharset}
+                onChange={(e) => setNewSchemaCharset(e.target.value)}
+                className="w-24 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+              <button
+                onClick={handleCreateSchema}
+                disabled={busy === 'create-schema'}
+                className="px-3 py-1.5 font-medium rounded-lg bg-indigo-600 text-white"
+              >
+                建库
+              </button>
+            </div>
+            <div className="max-h-64 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
+              {schemas.length === 0 ? (
+                <div className="p-6 text-center text-slate-500">暂无库信息</div>
+              ) : (
+                schemas.map((s) => (
+                  <div key={s.name} className="flex items-center justify-between px-3 py-2 font-mono">
+                    <span className="text-slate-900 dark:text-white">{s.name}</span>
+                    <span className="text-slate-500">
+                      {s.tables !== undefined ? `${s.tables} 表` : ''} {s.size || ''}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {queryDb && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-3xl max-h-[85vh] flex flex-col text-xs">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                在线查询台 · {queryDb.name} ({queryDb.engine.toUpperCase()})
+              </h3>
+              <button onClick={() => setQueryDb(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto flex-1">
+              <div className="flex gap-2 items-center">
+                <input
+                  value={queryDatabase}
+                  onChange={(e) => setQueryDatabase(e.target.value)}
+                  placeholder="目标数据库名 (可选)"
+                  className="w-52 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+                <button
+                  onClick={handleRunQuery}
+                  disabled={busy === 'run-query'}
+                  className="inline-flex items-center gap-1 px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                >
+                  <Play className="w-3.5 h-3.5" /> 执行查询
+                </button>
+              </div>
+              <textarea
+                rows={4}
+                value={queryText}
+                onChange={(e) => setQueryText(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 font-mono"
+              />
+              {queryResult && (
+                <div className="space-y-2">
+                  <div className="text-slate-500 font-mono">
+                    耗时: {queryResult.durationMs ?? 0}ms · 行数: {queryResult.rowCount ?? 0}
+                  </div>
+                  {queryResult.error && (
+                    <div className="text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 p-3 rounded font-mono">
+                      {queryResult.error}
+                    </div>
+                  )}
+                  {queryResult.columns && queryResult.columns.length > 0 ? (
+                    <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                      <table className="w-full text-left font-mono">
+                        <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800">
+                          <tr>
+                            {queryResult.columns.map((c, idx) => (
+                              <th key={idx} className="px-3 py-1.5 font-medium">
+                                {c}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {(queryResult.rows || []).map((row, rIdx) => (
+                            <tr key={rIdx}>
+                              {row.map((cell, cIdx) => (
+                                <td key={cIdx} className="px-3 py-1.5 whitespace-nowrap">
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    queryResult.output && (
+                      <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 font-mono overflow-auto max-h-60">
+                        {queryResult.output}
+                      </pre>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

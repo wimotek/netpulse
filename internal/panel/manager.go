@@ -175,11 +175,47 @@ type PortEntry struct {
 	Process      string `json:"process"`
 }
 
+// FirewallRuleItem represents a single parsed firewall rule entry.
+type FirewallRuleItem struct {
+	ID        string `json:"id"`
+	Number    int    `json:"number,omitempty"`
+	Port      string `json:"port"`
+	Protocol  string `json:"protocol"`
+	Action    string `json:"action"`    // "allow" | "deny" | "reject" | "limit"
+	Source    string `json:"source"`    // "Anywhere" | IP | CIDR
+	Direction string `json:"direction"` // "IN" | "OUT"
+	Comment   string `json:"comment,omitempty"`
+	Raw       string `json:"raw,omitempty"`
+}
+
+// FirewallRuleInput is the validated payload for adding a firewall rule.
+type FirewallRuleInput struct {
+	Port     string `json:"port"`
+	Protocol string `json:"protocol"`
+	Action   string `json:"action"`
+	Source   string `json:"source"`
+	Comment  string `json:"comment"`
+}
+
+// FirewallDeleteInput identifies a firewall rule to delete.
+type FirewallDeleteInput struct {
+	ID       string `json:"id"`
+	Number   int    `json:"number"`
+	Port     string `json:"port"`
+	Protocol string `json:"protocol"`
+	Action   string `json:"action"`
+	Source   string `json:"source"`
+}
+
 // FirewallStatus matches frontend PanelFirewallStatus.
 type FirewallStatus struct {
-	Backend  string `json:"backend"` // "ufw" | "firewalld" | "iptables" | "none"
-	Active   bool   `json:"active"`
-	RawRules string `json:"rawRules"`
+	Backend         string             `json:"backend"` // "ufw" | "firewalld" | "iptables" | "none"
+	Active          bool               `json:"active"`
+	DefaultIncoming string             `json:"defaultIncoming,omitempty"`
+	DefaultOutgoing string             `json:"defaultOutgoing,omitempty"`
+	Rules           []string           `json:"rules,omitempty"`
+	RawRules        string             `json:"rawRules"`
+	ParsedRules     []FirewallRuleItem `json:"parsedRules"`
 }
 
 // OpenRestyPaths matches frontend PanelOpenRestyPaths.
@@ -194,16 +230,25 @@ type OpenRestyPaths struct {
 	MainConfFile string `json:"mainConfFile"`
 }
 
-// OpenRestyStatus matches frontend PanelOpenRestyStatus.
+// OpenRestyStatus matches frontend OpenRestyStatus (both flat and nested config/paths fields).
 type OpenRestyStatus struct {
 	Config          store.PanelOpenRestyConfig `json:"config"`
 	Initialized     bool                       `json:"initialized"`
+	Installed       bool                       `json:"installed"`
 	Running         bool                       `json:"running"`
 	Mode            string                     `json:"mode"` // "docker" | "native" | "uninitialized"
+	NetworkMode     string                     `json:"networkMode,omitempty"`
 	Version         string                     `json:"version,omitempty"`
 	ContainerStatus string                     `json:"containerStatus,omitempty"`
+	ContainerName   string                     `json:"containerName"`
+	BaseDir         string                     `json:"baseDir"`
+	HTTPPort        int                        `json:"httpPort"`
+	HTTPSPort       int                        `json:"httpsPort"`
+	Image           string                     `json:"image"`
+	MountSpec       string                     `json:"mountSpec"`
 	Paths           OpenRestyPaths             `json:"paths"`
 	SiteCount       int                        `json:"siteCount"`
+	WebsiteCount    int                        `json:"websiteCount"`
 }
 
 // AppTemplate matches frontend PanelAppTemplate.

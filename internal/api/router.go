@@ -136,11 +136,11 @@ func (s *Server) Handler() http.Handler {
 		ar.With(s.requireAuth).Post("/logout", s.handleLogout)
 	})
 
-	// Batch 6: Public OAuth/OIDC & MCP Streamable HTTP JSON-RPC 2.0 endpoints
+	// Public OAuth/OIDC & MCP Streamable HTTP JSON-RPC 2.0 endpoints
 	s.registerPublicOAuthRoutes(r)
 	s.registerPublicMcpRoutes(r)
 
-	// Protected Core & Extended APIs (All 6 Batches Complete)
+	// Protected Core & Operations APIs
 	r.Group(func(pr chi.Router) {
 		pr.Use(s.requireAuth)
 
@@ -161,24 +161,24 @@ func (s *Server) Handler() http.Handler {
 		pr.Post("/api/tls/self-signed", s.handleTLSSelfSigned)
 		pr.Post("/api/tls/generate", s.handleTLSSelfSigned)
 
-		// Batch 2: Multi-Cloud Accounts, Managed Hosts, OCI Profiles & ARM Sniper
+		// Multi-Cloud Accounts, Managed Hosts, OCI Profiles & ARM Sniper
 		s.registerCloudRoutes(pr)
 
-		// Batch 3: 8 DNS Providers, Public IP Detection, Batch Sync, Domains, Records & Managed IPs
+		// DNS Providers, Public IP Detection, Batch Sync, Domains, Records & Managed IPs
 		s.registerDnsRoutes(pr)
 
-		// Batch 4: Persistent WebSSH, Local PTY & Docker Exec Terminal APIs
+		// Persistent WebSSH, Local PTY & Docker Exec Terminal APIs
 		s.registerTerminalRoutes(pr)
 
-		// Batch 5: Host Operations Panel, Docker, Files, OpenResty/Websites, SSL/ACME & Databases
+		// Host Operations Panel, Docker, Files, OpenResty/Websites, SSL/ACME & Databases
 		s.registerPanelRoutes(pr)
 
-		// Batch 6: OAuth/OIDC Admin, Credentials, Notifications, Event Center, Monitors, Cron, Redis, Backups & MCP
+		// OAuth/OIDC Admin, Credentials, Notifications, Event Center, Monitors, Cron, Redis, Backups & MCP
 		s.registerProtectedOAuthRoutes(pr)
 		s.registerOpsRoutes(pr)
 	})
 
-	// Batch 4: Authenticated WebSocket endpoint (supports both ws:// and wss:// via ticket or session cookie)
+	// Authenticated WebSocket endpoint (supports both ws:// and wss:// via ticket or session cookie)
 	r.Get("/ws/terminal", s.handleTerminalWS)
 
 	// Embedded React SPA + static assets fallback

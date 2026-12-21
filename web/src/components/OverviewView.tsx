@@ -1,20 +1,28 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
+  Box,
+  FolderOpen,
+  Server,
+  Database,
+  Terminal as TerminalIcon,
   Globe,
   Cloud,
   Activity,
-  Clock,
+  Cpu,
   ShieldCheck,
   RefreshCw,
-  Server,
   Lock,
   ArrowUpRight,
+  Command,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import type { NavSection, OverviewData } from '../types';
+import type { NavSection, OverviewData, PanelSystemMetrics } from '../types';
 
 interface OverviewViewProps {
+  nodeId: string;
   onNavigate: (section: NavSection) => void;
+  onOpenCommandPalette: () => void;
+  onOpenPathInFiles: (dirPath: string) => void;
 }
 
 function formatUptime(sec: number): string {
@@ -27,8 +35,14 @@ function formatUptime(sec: number): string {
   return `${mins}m ${sec % 60}s`;
 }
 
-export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
+export const OverviewView: React.FC<OverviewViewProps> = ({
+  nodeId,
+  onNavigate,
+  onOpenCommandPalette,
+  onOpenPathInFiles,
+}) => {
   const [data, setData] = useState<OverviewData | null>(null);
+  const [metrics, setMetrics] = useState<PanelSystemMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -36,18 +50,54 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
     setLoading(true);
     setError('');
     try {
-      const res = await apiRequest<OverviewData>('/api/overview');
-      setData(res);
+      const [ov, sys] = await Promise.all([
+        apiRequest<OverviewData>('/api/overview'),
+        apiRequest<{ metrics?: PanelSystemMetrics }>(`/api/panel/system?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({ metrics: undefined })),
+      ]);
+      setData(ov);
+      setMetrics(sys.metrics || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载总览数据失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [nodeId]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const memPercent = useMemo(() => {
+    if (!metrics) return null;
+    if (typeof metrics.memPercent === 'number') return metrics.memPercent;
+    if (metrics.memTotalBytes && metrics.memTotalBytes > 0 && metrics.memUsedBytes) {
+      return (metrics.memUsedBytes / metrics.memTotalBytes) * 100;
+    }
+    return null;
+  }, [metrics]);
+
+  const rootDiskPercent = useMemo(() => {
+    if (!metrics) return null;
+    if (typeof metrics.diskPercent === 'number') return `${metrics.diskPercent.toFixed(1)}%`;
+    const root = (metrics.disks || []).find((d) => d.mount === '/') || metrics.disks?.[0];
+    return root ? root.usePercent : null;
+  }, [metrics]);
+
+  const shortcuts: Array<{
+    title: string;
+    desc: string;
+    icon: React.ComponentType<{ className?: string }>;
+    action: () => void;
+  }> = [
+    { title: '网站与 OpenResty', desc: '单目录反代与 Nginx 配置', icon: Server, action: () => onNavigate('websites') },
+    { title: '数据库管理', desc: 'MySQL / PG / Redis 控制台', icon: Database, action: () => onNavigate('databases') },
+    { title: 'SSL / ACME 证书', desc: '自动签发续签与一键部署', icon: ShieldCheck, action: () => onNavigate('ssl') },
+    { title: '容器管理', desc: '容器 / Compose / 镜像 / 应用商店', icon: Box, action: () => onNavigate('containers') },
+    { title: '文件管理', desc: '浏览、书签与在线编辑', icon: FolderOpen, action: () => onNavigate('files') },
+    { title: '系统服务与防火墙', desc: 'Systemd / 监听端口 / 防火墙规则', icon: Cpu, action: () => onNavigate('services') },
+    { title: 'DNS 解析同步', desc: '多服务商 IPv4 / IPv6 与记录管理', icon: Globe, action: () => onNavigate('dns') },
+    { title: '终端与快捷命令', desc: 'WebSSH 与一键运维命令', icon: TerminalIcon, action: () => onNavigate('terminal') },
+  ];
 
   if (loading && !data) {
     return (
@@ -61,18 +111,29 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">运行总览</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            多云资产、DNS 同步、主机服务与安全审计的统一实时视图
+            宿主机资源、Docker 容器、文件管理与多云 DNS 控制面的统一工作台
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          刷新
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
+          >
+            <Command className="w-3.5 h-3.5" />
+            <span>快捷指令</span>
+            <kbd className="font-mono text-[10px] text-slate-400 ml-1">⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -81,41 +142,48 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         </div>
       )}
 
-      {/* 4-column KPI strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Host Live Resource Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
-          onClick={() => onNavigate('dns')}
+          onClick={() => onNavigate('services')}
           className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-blue-500/50 transition-colors"
         >
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-            <span>DNS 规则 / 服务商</span>
-            <Globe className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+          <div className="text-xs text-slate-500 dark:text-slate-400">宿主机 CPU</div>
+          <div className="text-2xl font-semibold tabular-nums mt-1">
+            {metrics ? `${metrics.cpuUsagePercent.toFixed(1)}%` : '-'}
           </div>
-          <div className="text-2xl font-semibold tabular-nums">
-            {data?.dnsRules ?? 0}
-            <span className="text-sm font-normal text-slate-400 ml-1.5">/ {data?.dnsProviders ?? 0}</span>
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
-            IPv4 {data?.totalIpv4Targets ?? 0} · IPv6 {data?.totalIpv6Targets ?? 0}
+          <div className="text-[11px] font-mono text-slate-400 mt-1">
+            {metrics ? `${metrics.cpuCores} 核 · ${metrics.arch}` : '点击查看主机指标'}
           </div>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('cloud')}
+          onClick={() => onNavigate('services')}
           className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-blue-500/50 transition-colors"
         >
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-            <span>多云主机 / OCI 配置</span>
-            <Cloud className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+          <div className="text-xs text-slate-500 dark:text-slate-400">宿主机内存 / 根分区</div>
+          <div className="text-2xl font-semibold tabular-nums mt-1">
+            {memPercent !== null ? `${memPercent.toFixed(1)}%` : '-'}
+            <span className="text-sm font-normal text-slate-400 ml-2">磁盘 {rootDiskPercent || '-'}</span>
           </div>
-          <div className="text-2xl font-semibold tabular-nums">
-            {data?.cloudHosts ?? 0}
-            <span className="text-sm font-normal text-slate-400 ml-1.5">/ {data?.ociProfiles ?? 0}</span>
+          <div className="text-[11px] font-mono text-slate-400 mt-1 truncate">
+            {metrics?.hostname || data?.containerInfo?.hostname || '-'}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
-            运行中抢机任务 {data?.runningSnipers ?? 0}（累计 {data?.totalSniperAttempts ?? 0} 次）
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('containers')}
+          className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-blue-500/50 transition-colors"
+        >
+          <div className="text-xs text-slate-500 dark:text-slate-400">宿主机 Docker 引擎</div>
+          <div className={`text-sm font-semibold mt-2 ${metrics?.dockerAvailable ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+            {metrics?.dockerAvailable ? '已连接守护进程' : '等待接入 Socket'}
+          </div>
+          <div className="text-[11px] font-mono text-slate-400 mt-1.5 truncate">
+            {metrics?.dockerVersion || '/var/run/docker.sock'}
           </div>
         </button>
 
@@ -124,36 +192,39 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
           onClick={() => onNavigate('ops')}
           className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-blue-500/50 transition-colors"
         >
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-            <span>服务可用性拨测</span>
-            <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          </div>
-          <div className="text-2xl font-semibold tabular-nums">
+          <div className="text-xs text-slate-500 dark:text-slate-400">可用性拨测 / 计划任务</div>
+          <div className="text-2xl font-semibold tabular-nums mt-1">
             <span className="text-emerald-600 dark:text-emerald-400">{data?.monitorsUp ?? 0}</span>
-            <span className="text-sm font-normal text-slate-400 ml-1.5">/ {data?.monitorsTotal ?? 0} 正常</span>
+            <span className="text-sm font-normal text-slate-400 ml-1">/ {data?.monitorsTotal ?? 0}</span>
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
-            异常 {data?.monitorsDown ?? 0} · 通知渠道 {data?.notificationChannels ?? 0}
+          <div className="text-[11px] text-slate-400 tabular-nums mt-1">
+            启用 Cron {data?.activeCronJobs ?? 0} · DNS 规则 {data?.dnsRules ?? 0} · 主机 {data?.cloudHosts ?? 0}
           </div>
         </button>
+      </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('ops')}
-          className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-blue-500/50 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-            <span>计划任务 / 审计日志</span>
-            <Clock className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-          </div>
-          <div className="text-2xl font-semibold tabular-nums">
-            {data?.activeCronJobs ?? 0}
-            <span className="text-sm font-normal text-slate-400 ml-1.5">启用</span>
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
-            审计条目 {data?.auditStats?.totalLogs ?? data?.recentLogs?.length ?? 0}
-          </div>
-        </button>
+      {/* Quick Shortcuts Launchpad */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold">快捷入口</h3>
+          <span className="text-xs text-slate-400">高频运维功能一键直达</span>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {shortcuts.map(({ title, desc, icon: Icon, action }) => (
+            <button
+              key={title}
+              type="button"
+              onClick={action}
+              className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 hover:border-blue-500/60 transition-colors flex items-start gap-3"
+            >
+              <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">{title}</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">{desc}</div>
+              </div>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Runtime & TLS Details */}
@@ -161,41 +232,33 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold flex items-center gap-2">
-              <Server className="w-4 h-4 text-slate-500" />
-              运行时环境
+              <Activity className="w-4 h-4 text-slate-500" />
+              控制面运行状态
             </h3>
             <button
               type="button"
-              onClick={() => onNavigate('panel')}
+              onClick={() => onNavigate('services')}
               className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5"
             >
-              进入主机面板 <ArrowUpRight className="w-3.5 h-3.5" />
+              主机详情 <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
           <dl className="grid grid-cols-2 gap-y-3 gap-x-4 text-xs">
             <div>
-              <dt className="text-slate-500 dark:text-slate-400">引擎</dt>
-              <dd className="font-mono mt-0.5 text-slate-900 dark:text-slate-100">
-                {data?.containerInfo?.nodeVersion || 'Go Single Binary'}
-              </dd>
+              <dt className="text-slate-500 dark:text-slate-400">运行引擎</dt>
+              <dd className="font-mono mt-0.5">{data?.containerInfo?.nodeVersion || 'Go Single Binary'}</dd>
             </div>
             <div>
               <dt className="text-slate-500 dark:text-slate-400">平台 / 架构</dt>
-              <dd className="font-mono mt-0.5 text-slate-900 dark:text-slate-100">
-                {data?.containerInfo?.platform || 'linux'} / {data?.containerInfo?.arch || 'amd64'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500 dark:text-slate-400">主机名</dt>
-              <dd className="font-mono mt-0.5 text-slate-900 dark:text-slate-100 truncate">
-                {data?.containerInfo?.hostname || '-'}
-              </dd>
+              <dd className="font-mono mt-0.5">{data?.containerInfo?.platform || 'linux'} / {data?.containerInfo?.arch || 'amd64'}</dd>
             </div>
             <div>
               <dt className="text-slate-500 dark:text-slate-400">连续运行时间</dt>
-              <dd className="font-mono mt-0.5 tabular-nums text-slate-900 dark:text-slate-100">
-                {formatUptime(data?.containerInfo?.uptimeSeconds || 0)}
-              </dd>
+              <dd className="font-mono mt-0.5 tabular-nums">{formatUptime(data?.containerInfo?.uptimeSeconds || 0)}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500 dark:text-slate-400">数据目录</dt>
+              <dd className="font-mono mt-0.5 truncate">{data?.containerInfo?.dataDir || '/data'}</dd>
             </div>
           </dl>
         </div>
@@ -217,29 +280,26 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
           <dl className="grid grid-cols-2 gap-y-3 gap-x-4 text-xs">
             <div>
               <dt className="text-slate-500 dark:text-slate-400">HTTPS 状态</dt>
-              <dd className="mt-0.5 flex items-center gap-1.5 font-medium">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    data?.tlsStatus?.httpsListening ? 'bg-emerald-500' : 'bg-slate-400'
-                  }`}
-                />
-                {data?.tlsStatus?.httpsListening
-                  ? `监听中 :${data.tlsStatus.httpsPort}`
-                  : '未开启 HTTPS'}
+              <dd className={`mt-0.5 font-medium ${data?.tlsStatus?.httpsListening ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'}`}>
+                {data?.tlsStatus?.httpsListening ? `监听中 :${data.tlsStatus.httpsPort}` : '仅 HTTP'}
               </dd>
             </div>
             <div>
-              <dt className="text-slate-500 dark:text-slate-400">证书状态</dt>
+              <dt className="text-slate-500 dark:text-slate-400">证书有效期</dt>
               <dd className="mt-0.5 font-mono tabular-nums">
-                {data?.tlsStatus?.hasCert
-                  ? `有效（剩余 ${data.tlsStatus.daysRemaining ?? '-'} 天）`
-                  : '未加载证书'}
+                {data?.tlsStatus?.hasCert ? `剩余 ${data.tlsStatus.daysRemaining ?? '-'} 天` : '未加载证书'}
               </dd>
             </div>
-            <div className="col-span-2">
-              <dt className="text-slate-500 dark:text-slate-400">数据目录</dt>
-              <dd className="font-mono mt-0.5 text-slate-700 dark:text-slate-300 truncate">
-                {data?.containerInfo?.dataDir || '/data'}
+            <div>
+              <dt className="text-slate-500 dark:text-slate-400">DNS 同步目标</dt>
+              <dd className="mt-0.5 font-mono tabular-nums">
+                IPv4 {data?.totalIpv4Targets ?? 0} · IPv6 {data?.totalIpv6Targets ?? 0}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-500 dark:text-slate-400">OCI 抢机任务</dt>
+              <dd className="mt-0.5 font-mono tabular-nums">
+                运行中 {data?.runningSnipers ?? 0} · 累计 {data?.totalSniperAttempts ?? 0} 次
               </dd>
             </div>
           </dl>
@@ -277,19 +337,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                   <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {new Date(log.timestamp).toLocaleString()}
                   </td>
-                  <td className="py-2.5 px-4 font-mono whitespace-nowrap">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          log.severity === 'error'
-                            ? 'bg-red-500'
-                            : log.severity === 'warning'
-                              ? 'bg-amber-500'
-                              : log.severity === 'success'
-                                ? 'bg-emerald-500'
-                                : 'bg-blue-500'
-                        }`}
-                      />
+                  <td className="py-2.5 px-4 font-mono whitespace-nowrap font-medium">
+                    <span
+                      className={
+                        log.severity === 'error'
+                          ? 'text-red-600 dark:text-red-400'
+                          : log.severity === 'warning'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : log.severity === 'success'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-700 dark:text-slate-200'
+                      }
+                    >
                       {log.action}
                     </span>
                   </td>

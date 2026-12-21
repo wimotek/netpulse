@@ -1,9 +1,14 @@
 export type NavSection =
   | 'overview'
+  | 'websites'
+  | 'databases'
+  | 'ssl'
+  | 'containers'
+  | 'files'
+  | 'services'
+  | 'terminal'
   | 'dns'
   | 'cloud'
-  | 'panel'
-  | 'terminal'
   | 'ops'
   | 'security';
 
@@ -14,10 +19,23 @@ export interface AuthStatus {
   envManagedAdmin?: boolean;
   securityEntranceEnabled: boolean;
   entranceUnlocked: boolean;
-  oauthProviders?: Array<{
-    id: string;
-    name: string;
+  wimotekOAuth?: {
     enabled: boolean;
+    configured?: boolean;
+    directLogin?: boolean;
+    allowNewUserRegistration?: boolean;
+    issuerUrl?: string;
+    clientId?: string;
+    loginPath?: string;
+    logoutPath?: string;
+  };
+  oauthProviders?: Array<{
+    provider?: string;
+    id?: string;
+    name?: string;
+    configured?: boolean;
+    enabled: boolean;
+    boundCount?: number;
   }>;
   security?: {
     captchaDifficulty: 'standard' | 'high';
@@ -112,156 +130,408 @@ export interface SecurityConfig {
   securityEntrance: string;
 }
 
+// ==================== DNS & Managed IPs (1:1 Go store/dns_models.go) ====================
+
 export interface DnsProvider {
   id: string;
   name: string;
-  type: string;
+  type: 'cloudflare' | 'dnspod' | 'aliyun' | 'route53' | 'porkbun' | 'namecheap' | 'huawei' | 'webhook' | string;
   zoneId?: string;
   domain?: string;
   endpointUrl?: string;
   accountEmail?: string;
+  hasSecret?: boolean;
   hasCredentials?: boolean;
+  secretPreview?: string;
   createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProviderDomainSummary {
+  id: string;
+  name: string;
+  status?: string;
+  nameServers?: string[];
+  originalNameServers?: string[];
+}
+
+export interface DnsIPv6Target {
+  id: string;
+  recordName: string;
+  address: string;
+  proxied?: boolean;
+  enabled: boolean;
+  ociIpv6Id?: string;
+  lastSyncedAt?: string;
+  lastStatus?: string;
+  lastMessage?: string;
 }
 
 export interface DnsRule {
   id: string;
   name: string;
   providerId: string;
-  zoneId?: string;
   domain: string;
+  resolvedZoneId?: string;
   recordName: string;
   ttl: number;
-  proxied?: boolean;
+  proxied: boolean;
+  line?: string;
+  syncIpv4: boolean;
+  ipv4Address: string;
+  ipv4Source: 'manual' | 'auto_public' | 'cloud_host' | string;
+  syncIpv6: boolean;
+  ipv6Mode: 'round_robin' | 'per_host' | string;
+  ipv6Targets: DnsIPv6Target[];
+  linkedHostId?: string;
+  ociProfileId?: string;
+  ociInstanceId?: string;
+  ociInstanceName?: string;
+  ociVnicId?: string;
+  ociPrimaryPrivateIpId?: string;
+  ociPublicIpId?: string;
+  ociPublicIpLifetime?: string;
+  dryRun: boolean;
   enabled: boolean;
-  autoDetectIp?: boolean;
-  ipv4Targets?: string[];
-  ipv6Targets?: string[];
-  lastSyncAt?: string;
+  lastSyncedAt?: string;
   lastStatus?: string;
-  lastError?: string;
+  lastMessage?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ManagedDomain {
   id: string;
+  providerId: string;
   domain: string;
-  providerId?: string;
   zoneId?: string;
-  expectedNs?: string[];
-  actualNs?: string[];
-  nsStatus?: string;
-  lastCheckedAt?: string;
+  status: string;
+  nameServers: string[];
+  originalNameServers?: string[];
+  currentLiveNs?: string[];
+  nsVerified?: boolean;
+  nsCheckedAt?: string;
+  nsNote?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface DnsRecordItem {
   id: string;
   providerId: string;
   domain: string;
-  type: string;
+  zoneId?: string;
+  remoteRecordId?: string;
   name: string;
-  value: string;
+  fqdn: string;
+  type: string;
+  content: string;
+  value?: string;
   ttl: number;
   proxied?: boolean;
-  group?: string;
+  priority?: number;
+  line?: string;
+  groupName: string;
+  notes?: string;
+  source?: string;
   syncState?: string;
+  lastSyncedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
+
+export interface DnsPullPolicy {
+  filterMode: 'none' | 'whitelist' | 'blacklist' | string;
+  patterns: string[];
+  whitelistPatterns?: string[];
+  blacklistPatterns?: string[];
+  recordTypes: string[];
+  updatedAt?: string;
+}
+
+export interface DnsPullSnapshot {
+  id: string;
+  createdAt: string;
+  providerId: string;
+  providerName: string;
+  scope: string;
+  domain?: string;
+  domains: string[];
+  recordCount: number;
+  filteredOutCount?: number;
+  filterSummary?: string;
+  records: DnsRecordItem[];
+}
+
+export interface ManagedIPRecord {
+  id: string;
+  address: string;
+  version: 'ipv4' | 'ipv6' | string;
+  label: string;
+  domain?: string;
+  dnsRuleId?: string;
+  hostId?: string;
+  hostName?: string;
+  provider?: string;
+  region?: string;
+  ociProfileId?: string;
+  ociVnicId?: string;
+  ociResourceId?: string;
+  ociPrivateIpId?: string;
+  ociLifetime?: string;
+  linkedDnsRuleIds: string[];
+  status: string;
+  lastRotatedAt?: string;
+  replacedAt?: string;
+  previousAddress?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+// ==================== Multi-Cloud & OCI (1:1 Go store/cloud_models.go) ====================
 
 export interface CloudAccount {
   id: string;
   name: string;
   provider: 'aws' | 'aliyun' | 'gcp' | string;
   region: string;
+  zone?: string;
   projectId?: string;
-  accessKeyId?: string;
+  clientEmail?: string;
   hasCredentials?: boolean;
-  lastTestedAt?: string;
-  lastStatus?: string;
+  accessKeyIdPreview?: string;
+  instanceCount?: number;
+  status?: string;
+  lastCheckedAt?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface OciProfile {
   id: string;
   name: string;
   region: string;
+  homeRegion?: string;
   tenancyOcid: string;
   userOcid: string;
   compartmentOcid?: string;
   fingerprint?: string;
+  subnetOcid?: string;
+  availabilityDomains?: string[];
   hasPrivateKey?: boolean;
+  privateKeyPreview?: string;
+  instanceCount?: number;
+  status?: string;
+  lastCheckedAt?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface OciVnicSummary {
+  instanceId?: string;
+  instanceName?: string;
+  lifecycleState?: string;
+  vnicId: string;
+  vnicName?: string;
+  subnetId?: string;
+  publicIp?: string;
+  privateIp?: string;
+  ipv6s?: Array<{ id: string; ipAddress: string }>;
 }
 
 export interface CloudHost {
   id: string;
   name: string;
+  groupName?: string;
   provider: string;
   region: string;
-  instanceId?: string;
-  state: string;
-  shape?: string;
-  publicIpv4?: string;
-  publicIpv6?: string;
-  privateIp?: string;
-  boundDomain?: string;
-  lastSyncAt?: string;
+  instanceId: string;
+  architecture?: string;
+  specs?: string;
+  ipv4: string;
+  ipv6List: string[];
+  sshPort: number;
+  sshUser: string;
+  linkedDnsRuleId?: string;
+  linkedDnsRuleIds?: string[];
+  ociProfileId?: string;
+  ociVnicId?: string;
+  ociPrimaryPrivateIpId?: string;
+  ociPublicIpId?: string;
+  ociPublicIpLifetime?: string;
+  ociIpv6Entries?: Array<{ id: string; ipAddress: string }>;
+  ociLifecycleState?: string;
+  availabilityDomain?: string;
+  cloudAccountId?: string;
+  cloudZone?: string;
+  cloudNetworkInterfaceId?: string;
+  cloudEipAllocationId?: string;
+  cloudAllocationAssociationId?: string;
+  hasApiSecret?: boolean;
+  status: string;
+  lastCheckedAt?: string;
+  lastLatencyMs?: number;
+  lastProbeMessage?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface SniperTask {
   id: string;
   name: string;
   profileId: string;
-  availabilityDomain: string;
-  subnetId: string;
-  imageId: string;
+  displayName: string;
   shape: string;
   ocpus: number;
   memoryInGBs: number;
-  intervalSec: number;
-  enabled: boolean;
-  status: string;
+  bootVolumeSizeInGBs: number;
+  imageOcid: string;
+  osPreset: string;
+  sshPublicKey: string;
+  availabilityDomains: string[];
+  assignPublicIp: boolean;
+  assignIpv6: boolean;
+  adaptiveInterval?: boolean;
+  minIntervalSeconds?: number;
+  intervalSeconds: number;
+  maxIntervalSeconds?: number;
+  stepUp429Seconds?: number;
+  stepDownOkSeconds?: number;
+  currentIntervalSeconds?: number;
+  consecutive429Count?: number;
+  consecutiveOkCount?: number;
+  jitterPercent: number;
+  retryOnOutOfCapacity: boolean;
+  backoffOn429Seconds: number;
+  maxAttempts: number;
+  autoStopOnSuccess: boolean;
+  autoBindDnsRuleId?: string;
+  useSystemNotifications: boolean;
+  notifyChannelIds: string[];
+  status: 'running' | 'paused' | 'succeeded' | 'failed' | string;
   attempts: number;
-  lastMessage?: string;
   lastAttemptAt?: string;
+  nextAttemptAt?: string;
+  lastResponseCode?: number;
+  lastMessage?: string;
+  createdInstanceId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
+
+// ==================== Host Panel, Docker, Files, Websites, SSL, DB ====================
 
 export interface PanelNode {
   id: string;
   name: string;
-  type: 'local' | 'ssh' | string;
+  kind?: 'local' | 'ssh' | string;
+  type?: 'local' | 'ssh' | string;
   host?: string;
+  port?: number;
+  username?: string;
+  groupName?: string;
   online?: boolean;
 }
 
+export interface DiskEntryItem {
+  filesystem: string;
+  size: string;
+  used: string;
+  avail: string;
+  usePercent: string;
+  mount: string;
+}
+
+export interface NetInterfaceItem {
+  name: string;
+  ipv4?: string;
+  ipv6?: string;
+  mac?: string;
+}
+
+export interface ProcessEntryItem {
+  pid: string;
+  user: string;
+  cpu: string;
+  mem: string;
+  command: string;
+}
+
 export interface PanelSystemMetrics {
+  nodeId?: string;
   hostname: string;
-  os: string;
+  platform?: string;
+  distro?: string;
+  os?: string;
   kernel: string;
   arch: string;
-  uptime: string;
+  uptimeSeconds?: number;
+  uptime?: string;
   cpuModel?: string;
   cpuCores: number;
   cpuUsagePercent: number;
-  loadAvg?: string;
-  memTotalMb: number;
-  memUsedMb: number;
-  memPercent: number;
-  diskTotalGb: number;
-  diskUsedGb: number;
-  diskPercent: number;
+  loadAvg?: [number, number, number] | string;
+  memTotalBytes?: number;
+  memUsedBytes?: number;
+  memFreeBytes?: number;
+  swapTotalBytes?: number;
+  swapUsedBytes?: number;
+  memTotalMb?: number;
+  memUsedMb?: number;
+  memPercent?: number;
+  diskTotalGb?: number;
+  diskUsedGb?: number;
+  diskPercent?: number;
+  disks?: DiskEntryItem[];
+  networkInterfaces?: NetInterfaceItem[];
+  topProcesses?: ProcessEntryItem[];
   dockerAvailable: boolean;
   dockerVersion?: string;
+  dockerHint?: string;
+  collectedAt?: string;
+}
+
+export interface OpenRestyPaths {
+  baseDir: string;
+  confDir: string;
+  sitesConfDir: string;
+  sitesRootDir: string;
+  certsDir: string;
+  logsDir: string;
+  composeFile: string;
+  mainConfFile: string;
 }
 
 export interface OpenRestyStatus {
   installed: boolean;
+  initialized?: boolean;
   running: boolean;
   mode: string;
   networkMode?: string;
   version?: string;
+  containerStatus?: string;
   containerName: string;
   baseDir: string;
   httpPort: number;
   httpsPort: number;
   image: string;
   websiteCount?: number;
+  siteCount?: number;
+  mountSpec?: string;
+  paths?: OpenRestyPaths;
+  config?: {
+    baseDir: string;
+    httpPort: number;
+    httpsPort: number;
+    image: string;
+    containerName: string;
+    mode: string;
+  };
 }
 
 export interface PanelWebsite {
@@ -281,41 +551,188 @@ export interface PanelWebsite {
   websocket: boolean;
   proxyPass?: string;
   redirectUrl?: string;
+  redirectCode?: number;
   rootDir?: string;
   confPath?: string;
+  certDir?: string;
+  sslCertId?: string;
+  indexFiles?: string;
   remark?: string;
 }
 
 export interface DockerContainerItem {
   id: string;
+  shortId?: string;
   name: string;
   image: string;
   state: string;
   status: string;
   ports?: string;
-  networks?: string;
+  createdAt?: string;
+  networks?: string[] | string;
+}
+
+export interface ContainerPrefs {
+  pinned: string[];
+  hidden: string[];
+  remarks: Record<string, string>;
+}
+
+export interface DockerImageItem {
+  id: string;
+  repository: string;
+  tag: string;
+  size: string;
+  created: string;
+}
+
+export interface DockerVolumeItem {
+  name: string;
+  driver: string;
+  mountpoint: string;
+}
+
+export interface DockerNetworkItem {
+  id: string;
+  name: string;
+  driver: string;
+  scope: string;
+}
+
+export interface ComposeStackItem {
+  id: string;
+  nodeId: string;
+  name: string;
+  workDir: string;
+  composeYaml: string;
+  status?: string;
+  lastStatus?: string;
+  updatedAt?: string;
+}
+
+export interface FileEntryItem {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink?: boolean;
+  size: number;
+  permissions: string;
+  owner?: string;
+  group?: string;
+  modifiedAt: string;
+}
+
+export interface ServiceEntryItem {
+  name: string;
+  load: string;
+  active: string;
+  sub: string;
+  description: string;
+}
+
+export interface PortEntryItem {
+  protocol: string;
+  localAddress: string;
+  port: string;
+  state: string;
+  process: string;
+}
+
+export interface FirewallRuleItem {
+  id: string;
+  number?: number;
+  port: string;
+  protocol: 'tcp' | 'udp' | 'any' | string;
+  action: 'allow' | 'deny' | 'reject' | 'limit' | string;
+  source: string;
+  direction?: 'in' | 'out' | string;
+  comment?: string;
+  raw?: string;
+}
+
+export interface FirewallStatus {
+  backend: string;
+  active: boolean;
+  defaultIncoming?: string;
+  defaultOutgoing?: string;
+  rules?: string[];
+  rawRules?: string;
+  parsedRules?: FirewallRuleItem[];
+}
+
+export interface AcmeAccountItem {
+  id: string;
+  name: string;
+  email: string;
+  provider: string;
+  directoryUrl?: string;
+  keyAlgorithm: string;
+  eabKid?: string;
+  hasEabHmacKey?: boolean;
+  isDefault: boolean;
+  status: string;
+  lastError?: string;
+  createdAt?: string;
+}
+
+export interface SslDeploymentItem {
+  id: string;
+  kind: string;
+  nodeId: string;
+  websiteId?: string;
+  websiteDomain?: string;
+  targetDir?: string;
+  deployedAt: string;
+  status: string;
+  message?: string;
 }
 
 export interface SslCertificateItem {
   id: string;
+  name?: string;
+  primaryDomain?: string;
   domains: string[];
-  issuer?: string;
-  provider?: string;
+  source?: string;
   status?: string;
+  acmeAccountId?: string;
+  dnsProviderId?: string;
+  keyAlgorithm?: string;
+  issuer?: string;
+  subject?: string;
+  serialNumber?: string;
+  fingerprintSha256?: string;
+  validFrom?: string;
+  validTo?: string;
   notAfter?: string;
   daysRemaining?: number;
+  hasCert?: boolean;
+  hasKey?: boolean;
   autoRenew?: boolean;
+  renewBeforeDays?: number;
+  autoPushOnRenew?: boolean;
+  deployments?: SslDeploymentItem[];
+  lastError?: string;
+  remark?: string;
 }
 
 export interface PanelDatabaseItem {
   id: string;
   name: string;
-  engine: string;
+  engine: 'mysql' | 'mariadb' | 'postgresql' | 'redis' | 'sqlite' | 'mongodb' | string;
+  mode?: 'docker' | 'remote' | 'local_file' | string;
+  nodeId?: string;
+  containerName?: string;
   host: string;
   port: number;
   username?: string;
   database?: string;
+  filePath?: string;
+  hasPassword?: boolean;
   status?: string;
+  version?: string;
+  lastTestedAt?: string;
+  lastError?: string;
+  remark?: string;
 }
 
 export interface AppStoreTemplate {
@@ -330,6 +747,8 @@ export interface AppStoreTemplate {
   composeTemplate: string;
 }
 
+// ==================== Terminal ====================
+
 export interface SshProfile {
   id: string;
   name: string;
@@ -338,6 +757,7 @@ export interface SshProfile {
   username: string;
   authType: 'password' | 'privateKey';
   hasSecret?: boolean;
+  groupName?: string;
 }
 
 export interface TerminalSession {
@@ -346,56 +766,249 @@ export interface TerminalSession {
   mode: 'ssh' | 'local' | 'docker' | string;
   status: string;
   profileId?: string;
+  containerName?: string;
   createdAt?: string;
 }
+
+export interface DockerExecRequest {
+  nodeId: string;
+  containerId: string;
+  containerName: string;
+}
+
+// ==================== Operations, Monitors, Cron, Events, Backups, MCP, OAuth, Redis ====================
 
 export interface ServiceMonitor {
   id: string;
   name: string;
-  type: 'http' | 'tcp' | 'ping' | string;
+  groupName?: string;
+  type: 'http' | 'https' | 'tcp' | 'dns' | string;
   target: string;
-  intervalSec: number;
+  port?: number;
+  expectedIp?: string;
+  httpMethod?: string;
+  httpKeyword?: string;
+  expectedStatusCodes?: string;
+  ignoreTlsErrors?: boolean;
+  checkTlsCert?: boolean;
+  tlsCertWarningDays?: number;
+  tlsDaysRemaining?: number;
+  tlsCertIssuer?: string;
+  intervalSeconds: number;
+  timeoutMs: number;
+  failureThreshold: number;
   enabled: boolean;
-  status: 'up' | 'down' | 'pending' | string;
-  latencyMs?: number;
+  notifyOnAlert: boolean;
+  notifyOnDown?: boolean;
+  notifyOnRecover?: boolean;
+  notifyChannelIds?: string[];
+  status: 'up' | 'degraded' | 'down' | 'pending' | string;
+  consecutiveFailures?: number;
   lastCheckedAt?: string;
+  lastLatencyMs?: number;
   lastMessage?: string;
+  uptimePercent?: number;
+  history?: Array<{ timestamp: string; status: string; latencyMs: number; message: string }>;
+}
+
+export interface CronIpSyncPolicy {
+  scope: 'all' | 'group' | 'hosts' | string;
+  targetGroups: string[];
+  targetHostIds: string[];
+  action: 'sync_dns_only' | 'swap_ipv4' | 'add_ipv6' | 'swap_all_ipv6' | 'delete_excess_ipv6' | 'rotate_dual_stack' | string;
+  ipv6Count?: number;
+  syncDnsAfter: boolean;
+  notifyOnComplete: boolean;
 }
 
 export interface CronJobItem {
   id: string;
   name: string;
-  schedule: string;
-  actionType: string;
+  type: 'oci_ip_dns_policy' | 'dns_batch_sync' | 'oci_sniper_sweep' | 'cloud_ip_refresh' | 'monitor_sweep' | 'audit_cleanup' | string;
+  expression: string;
+  targetIds: string[];
+  ipPolicy?: CronIpSyncPolicy;
   enabled: boolean;
+  systemProtected?: boolean;
   lastRunAt?: string;
+  nextRunAt?: string;
   lastStatus?: string;
-  lastOutput?: string;
+  lastSummary?: string;
+  runCount?: number;
 }
 
 export interface NotificationChannel {
   id: string;
   name: string;
-  type: string;
+  type: 'email' | 'serverchan' | 'telegram' | 'bark' | 'discord' | 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | string;
   enabled: boolean;
-  endpoint?: string;
+  events: string[];
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  smtpUser?: string;
+  emailFrom?: string;
+  emailTo?: string;
+  serverChanVersion?: string;
+  target?: string;
+  hasSecret?: boolean;
+  secretPreview?: string;
+  lastSentAt?: string;
+  lastStatus?: string;
+  lastMessage?: string;
+}
+
+export interface SystemEventRule {
+  id: string;
+  name: string;
+  event: string;
+  enabled: boolean;
+  channelIds: string[];
+  cooldownSeconds: number;
+  severityFilter?: string[];
+  titleTemplate?: string;
+  bodyTemplate?: string;
+  lastTriggeredAt?: string;
+  triggerCount: number;
+}
+
+export interface SystemEventRecord {
+  id: string;
+  event: string;
+  severity: string;
+  title: string;
+  message: string;
+  source?: string;
+  actor?: string;
+  ip?: string;
+  notifiedChannelIds: string[];
+  notifiedChannelNames: string[];
+  deliveryStatus: string;
+  deliverySummary?: string;
+  acknowledged: boolean;
+  acknowledgedAt?: string;
+  acknowledgedBy?: string;
+  createdAt: string;
 }
 
 export interface BackupArchive {
   id: string;
+  name?: string;
   filename: string;
+  filePath?: string;
   sizeBytes: number;
   scopes: string[];
+  encrypted?: boolean;
+  includeSecrets?: boolean;
+  trigger?: string;
   createdAt: string;
   note?: string;
+}
+
+export interface BackupScheduleItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cronExpression: string;
+  scopes: string[];
+  includeSecrets: boolean;
+  encrypt: boolean;
+  retentionCount: number;
+  lastRunAt?: string;
+  lastStatus?: string;
+  lastMessage?: string;
 }
 
 export interface McpTokenItem {
   id: string;
   name: string;
-  prefix: string;
+  tokenPrefix: string;
+  prefix?: string;
   scopes: string[];
   enabled: boolean;
+  expiresAt?: string;
   lastUsedAt?: string;
+  lastUsedIp?: string;
+  callCount?: number;
   createdAt?: string;
+}
+
+export interface McpAccessLogItem {
+  id: string;
+  tokenId: string;
+  tokenName: string;
+  method: string;
+  toolOrResource?: string;
+  status: string;
+  durationMs: number;
+  ip: string;
+  summary?: string;
+  createdAt: string;
+}
+
+export interface OAuthProviderConfigItem {
+  provider: string;
+  displayName?: string;
+  enabled: boolean;
+  configured?: boolean;
+  envManaged?: boolean;
+  clientId?: string;
+  issuerUrl?: string;
+  redirectUri?: string;
+  callbackUri?: string;
+  callbackUrl?: string;
+  directLogin?: boolean;
+  allowNewUserRegistration?: boolean;
+  adminEmail?: string;
+  restrictToBoundOnly?: boolean;
+  tenantId?: string;
+  teamId?: string;
+  keyId?: string;
+  hasClientSecret?: boolean;
+  hasSecret?: boolean;
+  secretPreview?: string;
+  hasPrivateKey?: boolean;
+  boundCount?: number;
+}
+
+export interface BoundOAuthAccountItem {
+  id: string;
+  userId?: string;
+  linkedUsername?: string;
+  role?: string;
+  provider: string;
+  subject: string;
+  email?: string;
+  displayName?: string;
+  boundAt: string;
+  lastLoginAt?: string;
+}
+
+export interface RedisConfigItem {
+  enabled: boolean;
+  host: string;
+  port: number;
+  db: number;
+  username?: string;
+  tls: boolean;
+  keyPrefix: string;
+  useForSessions: boolean;
+  useForCache: boolean;
+  useForRateLimit: boolean;
+  hasPassword?: boolean;
+  passwordPreview?: string;
+}
+
+export interface QuickCommandItem {
+  id: string;
+  name: string;
+  category: string;
+  command: string;
+  autoEnter?: boolean;
+}
+
+export interface FileBookmarkItem {
+  id: string;
+  label: string;
+  path: string;
 }

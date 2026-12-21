@@ -264,6 +264,22 @@ func ValidateSafeExternalURL(rawURL string) error {
 	if host == "" {
 		return errors.New("missing URL host")
 	}
+	if portStr := parsed.Port(); portStr != "" {
+		p := 0
+		for i := 0; i < len(portStr); i++ {
+			ch := portStr[i]
+			if ch < '0' || ch > '9' {
+				return errors.New("invalid URL port")
+			}
+			p = p*10 + int(ch-'0')
+			if p > 65535 {
+				return errors.New("URL port out of range (1-65535)")
+			}
+		}
+		if p < 1 {
+			return errors.New("URL port out of range (1-65535)")
+		}
+	}
 	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return errors.New("loopback and local hostnames are blocked")
 	}

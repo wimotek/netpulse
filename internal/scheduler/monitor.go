@@ -295,9 +295,19 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 	if err := crypto.ValidateSafeExternalURL(rawURL); err != nil {
 		return probeOutcome{status: "down", latencyMs: time.Since(start).Milliseconds(), message: "Unsafe URL: " + err.Error()}
 	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return probeOutcome{status: "down", latencyMs: time.Since(start).Milliseconds(), message: "Invalid URL: " + err.Error()}
+	}
+	// If target.Port is explicitly set and URL has no port, attach it cleanly
+	if target.Port > 0 && target.Port <= 65535 && parsed.Port() == "" {
+		parsed.Host = net.JoinHostPort(parsed.Hostname(), strconv.Itoa(target.Port))
+		rawURL = parsed.String()
+	}
 
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: -1}
 	tr := &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -315,10 +325,12 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 			return dialer.DialContext(dCtx, network, net.JoinHostPort(ips[0].IP.String(), port))
 		},
 		TLSClientConfig: &tls.Config{
+			ServerName:         parsed.Hostname(),
 			InsecureSkipVerify: target.IgnoreTLSErrors,
 			MinVersion:         tls.VersionTLS12,
 		},
-		TLSHandshakeTimeout: timeout,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
 	}
 	defer tr.CloseIdleConnections()
 
@@ -329,7 +341,12 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 			if len(via) >= 5 {
 				return errors.New("exceeded maximum 5 redirects")
 			}
-			return crypto.ValidateSafeExternalURL(req.URL.String())
+			if err := crypto.ValidateSafeExternalURL(req.URL.String()); err != nil {
+				return err
+			}
+			// Preserve explicit Host header with custom port across redirects when applicable
+			req.Host = req.URL.Host
+			return nil
 		},
 	}
 
@@ -346,13 +363,22 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 		if err != nil {
 			return nil, err
 		}
+		// Explicitly keep Host including custom port (e.g. jp3.wimotek.com:3443)
+		req.Host = parsed.Host
 		req.Header.Set("User-Agent", "NetPulse-Go-Monitor/1.0")
+		req.Header.Set("Accept", "*/*")
 		return client.Do(req)
 	}
 
+	usedMethod := method
+	fallbackFromHead := false
 	resp, err := doReq(method)
 	if err == nil && method == http.MethodHead && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+		// Drain and close cleanly before retrying with GET to avoid premature stream destruction races
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
+		usedMethod = http.MethodGet
+		fallbackFromHead = true
 		resp, err = doReq(http.MethodGet)
 	}
 
@@ -360,7 +386,16 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 	if err != nil {
 		return probeOutcome{status: "down", latencyMs: lat, message: err.Error()}
 	}
-	defer resp.Body.Close()
+
+	var bodySnippet string
+	if kw := strings.TrimSpace(target.HTTPKeyword); kw != "" {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		bodySnippet = string(bodyBytes)
+	} else {
+		// Drain a small slice before closing so HTTP/1.1 & HTTP/2 streams terminate cleanly
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	}
+	_ = resp.Body.Close()
 
 	out := probeOutcome{latencyMs: lat}
 
@@ -375,9 +410,7 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 		out.tlsIssuer = leaf.Issuer.CommonName
 		out.tlsSubject = leaf.Subject.CommonName
 	} else if checkCert && strings.HasPrefix(rawURL, "https://") {
-		if parsed, pErr := url.Parse(rawURL); pErr == nil {
-			m.inspectTLSDirect(parsed, timeout, &out)
-		}
+		m.inspectTLSDirect(ctx, parsed, timeout, &out)
 	}
 
 	// Validate expected HTTP status codes (default 200-399)
@@ -385,38 +418,52 @@ func (m *MonitorService) probeHTTP(ctx context.Context, target store.MonitorTarg
 	if spec == "" {
 		spec = "200-399"
 	}
+	methodTag := usedMethod
+	if fallbackFromHead {
+		methodTag = "HEAD→GET"
+	}
 	if !matchesStatusSpec(resp.StatusCode, spec) {
 		out.status = "down"
-		out.message = fmt.Sprintf("HTTP %d (expected %s)", resp.StatusCode, spec)
+		out.message = fmt.Sprintf("%s HTTP %d (期望 %s)", methodTag, resp.StatusCode, spec)
 		return out
 	}
 
 	if kw := strings.TrimSpace(target.HTTPKeyword); kw != "" {
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-		if !strings.Contains(string(bodyBytes), kw) {
+		if !strings.Contains(bodySnippet, kw) {
 			out.status = "down"
-			out.message = fmt.Sprintf("HTTP %d OK but keyword %q not found", resp.StatusCode, kw)
+			out.message = fmt.Sprintf("%s HTTP %d 但未匹配关键词 %q", methodTag, resp.StatusCode, kw)
 			return out
 		}
 	}
 
 	out.status = "up"
-	out.message = fmt.Sprintf("HTTP %d OK (%dms)", resp.StatusCode, lat)
+	out.message = fmt.Sprintf("%s HTTP %d OK (%dms)", methodTag, resp.StatusCode, lat)
 	return out
 }
 
-func (m *MonitorService) inspectTLSDirect(parsed *url.URL, timeout time.Duration, out *probeOutcome) {
+func (m *MonitorService) inspectTLSDirect(ctx context.Context, parsed *url.URL, timeout time.Duration, out *probeOutcome) {
 	host := parsed.Hostname()
 	port := parsed.Port()
 	if port == "" {
 		port = "443"
 	}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", net.JoinHostPort(host, port), &tls.Config{
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	out.tlsCheckedAt = time.Now().UTC().Format(time.RFC3339)
+	if err != nil || len(ips) == 0 {
+		out.tlsErr = fmt.Sprintf("DNS lookup failed: %v", err)
+		return
+	}
+	for _, ipAddr := range ips {
+		if crypto.IsBlockedIP(ipAddr.IP) {
+			out.tlsErr = "blocked private/loopback IP"
+			return
+		}
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", net.JoinHostPort(ips[0].IP.String(), port), &tls.Config{
 		ServerName:         host,
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS12,
 	})
-	out.tlsCheckedAt = time.Now().UTC().Format(time.RFC3339)
 	if err != nil {
 		out.tlsErr = err.Error()
 		return

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -885,7 +887,198 @@ func (m *Manager) ServiceAction(ctx context.Context, nodeID, serviceName, action
 	return strings.TrimSpace(firstNonEmpty(res.Stdout, "OK")), nil
 }
 
-// GetFirewallStatus detects ufw / firewalld / iptables status and raw rules.
+var (
+	ufwNumberedRe    = regexp.MustCompile(`^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?\s+(.+)$`)
+	fwCommentSafeRe  = regexp.MustCompile(`[^A-Za-z0-9 _./:-]+`)
+	fwRichRulePortRe = regexp.MustCompile(`port="([0-9-]+)"\s+protocol="(tcp|udp)"`)
+	fwRichRuleSrcRe  = regexp.MustCompile(`source\s+address="([^"]+)"`)
+)
+
+func validateFirewallPort(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("端口号不能为空")
+	}
+	s = strings.ReplaceAll(s, "-", ":")
+	if strings.Contains(s, ":") {
+		parts := strings.Split(s, ":")
+		if len(parts) != 2 {
+			return "", errors.New("端口范围格式错误，请使用如 8000:8100")
+		}
+		start, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		end, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 != nil || err2 != nil || start < 1 || end > 65535 || start >= end {
+			return "", errors.New("端口范围必须在 1-65535 之间且起始端口小于结束端口")
+		}
+		return fmt.Sprintf("%d:%d", start, end), nil
+	}
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return "", errors.New("端口号必须是 1-65535 之间的整数")
+	}
+	return strconv.Itoa(p), nil
+}
+
+func validateFirewallProtocol(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" {
+		return "tcp", nil
+	}
+	switch p {
+	case "tcp", "udp", "any":
+		return p, nil
+	default:
+		return "", errors.New("协议仅支持 tcp、udp 或 any")
+	}
+}
+
+func validateFirewallAction(raw string) (string, error) {
+	a := strings.ToLower(strings.TrimSpace(raw))
+	if a == "" {
+		return "allow", nil
+	}
+	switch a {
+	case "allow", "deny", "reject", "limit":
+		return a, nil
+	default:
+		return "", errors.New("策略动作仅支持 allow、deny、reject 或 limit")
+	}
+}
+
+func validateFirewallSource(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "any") || strings.EqualFold(s, "anywhere") {
+		return "", nil
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String(), nil
+	}
+	if _, ipNet, err := net.ParseCIDR(s); err == nil && ipNet != nil {
+		return s, nil
+	}
+	return "", errors.New("来源地址必须是合法的 IP 或 CIDR 网段（如 10.0.0.0/8），或留空表示任意来源")
+}
+
+func sanitizeFirewallComment(raw string) string {
+	s := strings.TrimSpace(fwCommentSafeRe.ReplaceAllString(raw, ""))
+	if len(s) > 64 {
+		s = strings.TrimSpace(s[:64])
+	}
+	return s
+}
+
+func parseUfwRules(raw string) ([]FirewallRuleItem, []string) {
+	parsed := make([]FirewallRuleItem, 0)
+	ruleLines := make([]string, 0)
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "[") {
+			continue
+		}
+		ruleLines = append(ruleLines, trimmed)
+		m := ufwNumberedRe.FindStringSubmatch(trimmed)
+		if len(m) < 6 {
+			continue
+		}
+		num, _ := strconv.Atoi(m[1])
+		toField := strings.TrimSpace(m[2])
+		action := strings.ToLower(strings.TrimSpace(m[3]))
+		dir := strings.TrimSpace(m[4])
+		if dir == "" {
+			dir = "IN"
+		}
+		rest := strings.TrimSpace(m[5])
+		comment := ""
+		if idx := strings.Index(rest, "#"); idx >= 0 {
+			comment = strings.TrimSpace(rest[idx+1:])
+			rest = strings.TrimSpace(rest[:idx])
+		}
+		// Normalize port and protocol from `22/tcp (v6)` or `80`
+		cleanTo := strings.TrimSpace(strings.ReplaceAll(toField, "(v6)", ""))
+		port := cleanTo
+		proto := "any"
+		if slash := strings.LastIndex(cleanTo, "/"); slash > 0 {
+			port = strings.TrimSpace(cleanTo[:slash])
+			proto = strings.ToLower(strings.TrimSpace(cleanTo[slash+1:]))
+		}
+		parsed = append(parsed, FirewallRuleItem{
+			ID:        fmt.Sprintf("ufw-%d", num),
+			Number:    num,
+			Port:      port,
+			Protocol:  proto,
+			Action:    action,
+			Source:    firstNonEmpty(rest, "Anywhere"),
+			Direction: dir,
+			Comment:   comment,
+			Raw:       trimmed,
+		})
+	}
+	return parsed, ruleLines
+}
+
+func parseFirewalldRules(raw string) ([]FirewallRuleItem, []string) {
+	parsed := make([]FirewallRuleItem, 0)
+	ruleLines := make([]string, 0)
+	seq := 1
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "ports:") {
+			list := strings.Fields(strings.TrimSpace(strings.TrimPrefix(trimmed, "ports:")))
+			for _, item := range list {
+				parts := strings.Split(item, "/")
+				if len(parts) != 2 {
+					continue
+				}
+				port := strings.ReplaceAll(parts[0], "-", ":")
+				proto := strings.ToLower(parts[1])
+				ruleLines = append(ruleLines, item)
+				parsed = append(parsed, FirewallRuleItem{
+					ID:        fmt.Sprintf("fwd-port-%d", seq),
+					Number:    seq,
+					Port:      port,
+					Protocol:  proto,
+					Action:    "allow",
+					Source:    "Anywhere",
+					Direction: "IN",
+					Raw:       "port " + item,
+				})
+				seq++
+			}
+		} else if strings.HasPrefix(trimmed, "rule ") {
+			ruleLines = append(ruleLines, trimmed)
+			port := "-"
+			proto := "any"
+			if pm := fwRichRulePortRe.FindStringSubmatch(trimmed); len(pm) == 3 {
+				port = strings.ReplaceAll(pm[1], "-", ":")
+				proto = pm[2]
+			}
+			src := "Anywhere"
+			if sm := fwRichRuleSrcRe.FindStringSubmatch(trimmed); len(sm) == 2 {
+				src = sm[1]
+			}
+			action := "allow"
+			if strings.Contains(trimmed, " drop") {
+				action = "deny"
+			} else if strings.Contains(trimmed, " reject") {
+				action = "reject"
+			}
+			parsed = append(parsed, FirewallRuleItem{
+				ID:        fmt.Sprintf("fwd-rich-%d", seq),
+				Number:    seq,
+				Port:      port,
+				Protocol:  proto,
+				Action:    action,
+				Source:    src,
+				Direction: "IN",
+				Raw:       trimmed,
+			})
+			seq++
+		}
+	}
+	return parsed, ruleLines
+}
+
+// GetFirewallStatus detects ufw / firewalld / iptables status and structured rules.
 func (m *Manager) GetFirewallStatus(ctx context.Context, nodeID string) (FirewallStatus, error) {
 	script := `
 if command -v ufw >/dev/null 2>&1; then
@@ -917,19 +1110,328 @@ fi
 	}
 	lower := strings.ToLower(raw)
 	active := false
+	parsed := make([]FirewallRuleItem, 0)
+	ruleLines := make([]string, 0)
+	defIn := ""
+	defOut := ""
 	switch backend {
 	case "ufw":
 		active = strings.Contains(lower, "status: active")
+		parsed, ruleLines = parseUfwRules(raw)
+		defIn = "deny"
+		defOut = "allow"
 	case "firewalld":
 		active = strings.HasPrefix(lower, "running")
+		parsed, ruleLines = parseFirewalldRules(raw)
+		defIn = "deny"
+		defOut = "allow"
 	case "iptables":
 		active = strings.Contains(lower, "chain input")
 	}
 	return FirewallStatus{
-		Backend:  backend,
-		Active:   active,
-		RawRules: raw,
+		Backend:         backend,
+		Active:          active,
+		DefaultIncoming: defIn,
+		DefaultOutgoing: defOut,
+		Rules:           ruleLines,
+		RawRules:        raw,
+		ParsedRules:     parsed,
 	}, nil
+}
+
+// ToggleFirewall enables or disables the detected host firewall (ufw or firewalld).
+func (m *Manager) ToggleFirewall(ctx context.Context, nodeID string, enable bool) (FirewallStatus, string, error) {
+	status, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+	var out string
+	switch status.Backend {
+	case "ufw":
+		action := "disable"
+		if enable {
+			action = "enable"
+		}
+		res, err := m.RunNodeBin(ctx, nodeID, "ufw", []string{"--force", action}, "", 20*time.Second)
+		if err != nil {
+			return status, "", err
+		}
+		if res.ExitCode != 0 {
+			return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "ufw 切换状态失败")))
+		}
+		out = strings.TrimSpace(firstNonEmpty(res.Stdout, res.Stderr, "OK"))
+	case "firewalld":
+		args := []string{"disable", "--now", "firewalld"}
+		if enable {
+			args = []string{"enable", "--now", "firewalld"}
+		}
+		res, err := m.RunNodeBin(ctx, nodeID, "systemctl", args, "", 25*time.Second)
+		if err != nil {
+			return status, "", err
+		}
+		if res.ExitCode != 0 {
+			return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "firewalld 切换状态失败")))
+		}
+		out = strings.TrimSpace(firstNonEmpty(res.Stdout, res.Stderr, "OK"))
+	default:
+		return status, "", fmt.Errorf("当前防火墙后端 (%s) 不支持自动启停，请安装 ufw 或 firewalld", status.Backend)
+	}
+	updated, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return status, out, nil
+	}
+	return updated, out, nil
+}
+
+// AddFirewallRule validates inputs and adds a firewall rule using direct binary execution (zero shell interpolation).
+func (m *Manager) AddFirewallRule(ctx context.Context, nodeID string, input FirewallRuleInput) (FirewallStatus, string, error) {
+	port, err := validateFirewallPort(input.Port)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+	proto, err := validateFirewallProtocol(input.Protocol)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+	action, err := validateFirewallAction(input.Action)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+	source, err := validateFirewallSource(input.Source)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+	comment := sanitizeFirewallComment(input.Comment)
+
+	status, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+
+	var outputs []string
+	switch status.Backend {
+	case "ufw":
+		protos := []string{proto}
+		if proto == "any" && strings.Contains(port, ":") {
+			// UFW requires explicit protocol for port ranges.
+			protos = []string{"tcp", "udp"}
+		}
+		for _, p := range protos {
+			var args []string
+			if source == "" {
+				target := port
+				if p != "any" {
+					target = port + "/" + p
+				}
+				args = []string{action, target}
+			} else {
+				args = []string{action, "from", source, "to", "any", "port", port}
+				if p != "any" {
+					args = append(args, "proto", p)
+				}
+			}
+			if comment != "" {
+				args = append(args, "comment", comment)
+			}
+			res, err := m.RunNodeBin(ctx, nodeID, "ufw", args, "", 20*time.Second)
+			if err != nil {
+				return status, "", err
+			}
+			if res.ExitCode != 0 {
+				return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "添加 ufw 规则失败")))
+			}
+			outputs = append(outputs, strings.TrimSpace(firstNonEmpty(res.Stdout, "Rule added")))
+		}
+	case "firewalld":
+		fwPort := strings.ReplaceAll(port, ":", "-")
+		protos := []string{proto}
+		if proto == "any" {
+			protos = []string{"tcp", "udp"}
+		}
+		for _, p := range protos {
+			var args []string
+			if action == "allow" && source == "" {
+				args = []string{"--permanent", "--add-port=" + fwPort + "/" + p}
+			} else {
+				family := "ipv4"
+				if strings.Contains(source, ":") {
+					family = "ipv6"
+				}
+				fwAct := "accept"
+				if action == "deny" {
+					fwAct = "drop"
+				} else if action == "reject" {
+					fwAct = "reject"
+				}
+				rich := fmt.Sprintf(`rule family="%s"`, family)
+				if source != "" {
+					rich += fmt.Sprintf(` source address="%s"`, source)
+				}
+				rich += fmt.Sprintf(` port port="%s" protocol="%s" %s`, fwPort, p, fwAct)
+				args = []string{"--permanent", "--add-rich-rule=" + rich}
+			}
+			res, err := m.RunNodeBin(ctx, nodeID, "firewall-cmd", args, "", 20*time.Second)
+			if err != nil {
+				return status, "", err
+			}
+			if res.ExitCode != 0 {
+				return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "添加 firewalld 规则失败")))
+			}
+			outputs = append(outputs, strings.TrimSpace(firstNonEmpty(res.Stdout, "success")))
+		}
+		_, _ = m.RunNodeBin(ctx, nodeID, "firewall-cmd", []string{"--reload"}, "", 20*time.Second)
+	default:
+		return status, "", fmt.Errorf("当前防火墙后端 (%s) 暂不支持在线添加规则，请安装 ufw 或 firewalld", status.Backend)
+	}
+
+	updated, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return status, strings.Join(outputs, "\n"), nil
+	}
+	return updated, strings.Join(outputs, "\n"), nil
+}
+
+// DeleteFirewallRule removes an existing firewall rule by rule number (ufw) or validated port/protocol spec.
+func (m *Manager) DeleteFirewallRule(ctx context.Context, nodeID string, input FirewallDeleteInput) (FirewallStatus, string, error) {
+	status, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+
+	var out string
+	switch status.Backend {
+	case "ufw":
+		if input.Number > 0 {
+			res, err := m.RunNodeBin(ctx, nodeID, "ufw", []string{"--force", "delete", strconv.Itoa(input.Number)}, "", 20*time.Second)
+			if err != nil {
+				return status, "", err
+			}
+			if res.ExitCode != 0 {
+				return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "删除 ufw 规则失败")))
+			}
+			out = strings.TrimSpace(firstNonEmpty(res.Stdout, "Rule deleted"))
+		} else {
+			port, err := validateFirewallPort(input.Port)
+			if err != nil {
+				return status, "", err
+			}
+			proto, err := validateFirewallProtocol(input.Protocol)
+			if err != nil {
+				return status, "", err
+			}
+			action, err := validateFirewallAction(input.Action)
+			if err != nil {
+				return status, "", err
+			}
+			target := port
+			if proto != "any" {
+				target = port + "/" + proto
+			}
+			res, err := m.RunNodeBin(ctx, nodeID, "ufw", []string{"--force", "delete", action, target}, "", 20*time.Second)
+			if err != nil {
+				return status, "", err
+			}
+			if res.ExitCode != 0 {
+				return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "删除 ufw 规则失败")))
+			}
+			out = strings.TrimSpace(firstNonEmpty(res.Stdout, "Rule deleted"))
+		}
+	case "firewalld":
+		port, err := validateFirewallPort(input.Port)
+		if err != nil {
+			return status, "", err
+		}
+		proto, err := validateFirewallProtocol(input.Protocol)
+		if err != nil {
+			return status, "", err
+		}
+		action, _ := validateFirewallAction(input.Action)
+		source, err := validateFirewallSource(input.Source)
+		if err != nil {
+			return status, "", err
+		}
+		fwPort := strings.ReplaceAll(port, ":", "-")
+		protos := []string{proto}
+		if proto == "any" {
+			protos = []string{"tcp", "udp"}
+		}
+		for _, p := range protos {
+			var args []string
+			if action == "allow" && source == "" {
+				args = []string{"--permanent", "--remove-port=" + fwPort + "/" + p}
+			} else {
+				family := "ipv4"
+				if strings.Contains(source, ":") {
+					family = "ipv6"
+				}
+				fwAct := "accept"
+				if action == "deny" {
+					fwAct = "drop"
+				} else if action == "reject" {
+					fwAct = "reject"
+				}
+				rich := fmt.Sprintf(`rule family="%s"`, family)
+				if source != "" {
+					rich += fmt.Sprintf(` source address="%s"`, source)
+				}
+				rich += fmt.Sprintf(` port port="%s" protocol="%s" %s`, fwPort, p, fwAct)
+				args = []string{"--permanent", "--remove-rich-rule=" + rich}
+			}
+			res, err := m.RunNodeBin(ctx, nodeID, "firewall-cmd", args, "", 20*time.Second)
+			if err != nil {
+				return status, "", err
+			}
+			if res.ExitCode != 0 {
+				return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "删除 firewalld 规则失败")))
+			}
+			out = strings.TrimSpace(firstNonEmpty(res.Stdout, "success"))
+		}
+		_, _ = m.RunNodeBin(ctx, nodeID, "firewall-cmd", []string{"--reload"}, "", 20*time.Second)
+	default:
+		return status, "", fmt.Errorf("当前防火墙后端 (%s) 暂不支持在线删除规则", status.Backend)
+	}
+
+	updated, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return status, out, nil
+	}
+	return updated, out, nil
+}
+
+// ReloadFirewall reloads rules on ufw or firewalld.
+func (m *Manager) ReloadFirewall(ctx context.Context, nodeID string) (FirewallStatus, string, error) {
+	status, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return FirewallStatus{}, "", err
+	}
+	var out string
+	switch status.Backend {
+	case "ufw":
+		res, err := m.RunNodeBin(ctx, nodeID, "ufw", []string{"reload"}, "", 20*time.Second)
+		if err != nil {
+			return status, "", err
+		}
+		if res.ExitCode != 0 {
+			return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "ufw 重载失败")))
+		}
+		out = strings.TrimSpace(firstNonEmpty(res.Stdout, "Firewall reloaded"))
+	case "firewalld":
+		res, err := m.RunNodeBin(ctx, nodeID, "firewall-cmd", []string{"--reload"}, "", 20*time.Second)
+		if err != nil {
+			return status, "", err
+		}
+		if res.ExitCode != 0 {
+			return status, "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "firewalld 重载失败")))
+		}
+		out = strings.TrimSpace(firstNonEmpty(res.Stdout, "success"))
+	default:
+		return status, "", fmt.Errorf("当前防火墙后端 (%s) 不支持重载", status.Backend)
+	}
+	updated, err := m.GetFirewallStatus(ctx, nodeID)
+	if err != nil {
+		return status, out, nil
+	}
+	return updated, out, nil
 }
 
 func firstNonEmpty(vals ...string) string {

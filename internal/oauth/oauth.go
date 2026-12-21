@@ -3,14 +3,10 @@ package oauth
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -33,9 +29,9 @@ const (
 	defaultWimotekIssuer  = "https://auth.wimotek.com"
 )
 
-var validProviders = []string{"wimotek", "microsoft", "github", "google", "apple"}
+var validProviders = []string{"wimotek"}
 
-// IsValidProvider returns true if provider is one of the 5 supported OAuth/OIDC providers.
+// IsValidProvider returns true only for Wimotek OAuth/OIDC.
 func IsValidProvider(p string) bool {
 	for _, v := range validProviders {
 		if v == p {
@@ -221,8 +217,7 @@ func (s *Service) resolveCreds(provider string) resolvedCreds {
 		PrivateKey:               strings.TrimSpace(sec.PrivateKey),
 	}
 
-	switch provider {
-	case "wimotek":
+	if provider == "wimotek" {
 		if c.IssuerURL == "" {
 			c.IssuerURL = strings.TrimRight(strings.TrimSpace(os.Getenv("WIMOTEK_OAUTH_ISSUER_URL")), "/")
 		}
@@ -245,67 +240,6 @@ func (s *Service) resolveCreds(provider string) resolvedCreds {
 			c.Enabled = true
 		}
 		c.Configured = c.ClientID != "" && c.IssuerURL != ""
-
-	case "microsoft":
-		if c.TenantID == "" {
-			c.TenantID = strings.TrimSpace(os.Getenv("MICROSOFT_TENANT_ID"))
-		}
-		if c.TenantID == "" {
-			c.TenantID = "common"
-		}
-		if envID := strings.TrimSpace(os.Getenv("MICROSOFT_CLIENT_ID")); envID != "" && c.ClientID == "" {
-			c.ClientID = envID
-			c.EnvManaged = true
-		}
-		if envSec := strings.TrimSpace(os.Getenv("MICROSOFT_CLIENT_SECRET")); envSec != "" && c.ClientSecret == "" {
-			c.ClientSecret = envSec
-			c.SecretPreview = appcrypto.MaskSecret(envSec)
-			c.EnvManaged = true
-		}
-		c.Configured = c.ClientID != "" && c.ClientSecret != ""
-
-	case "github":
-		if envID := strings.TrimSpace(os.Getenv("GITHUB_CLIENT_ID")); envID != "" && c.ClientID == "" {
-			c.ClientID = envID
-			c.EnvManaged = true
-		}
-		if envSec := strings.TrimSpace(os.Getenv("GITHUB_CLIENT_SECRET")); envSec != "" && c.ClientSecret == "" {
-			c.ClientSecret = envSec
-			c.SecretPreview = appcrypto.MaskSecret(envSec)
-			c.EnvManaged = true
-		}
-		c.Configured = c.ClientID != "" && c.ClientSecret != ""
-
-	case "google":
-		if envID := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")); envID != "" && c.ClientID == "" {
-			c.ClientID = envID
-			c.EnvManaged = true
-		}
-		if envSec := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")); envSec != "" && c.ClientSecret == "" {
-			c.ClientSecret = envSec
-			c.SecretPreview = appcrypto.MaskSecret(envSec)
-			c.EnvManaged = true
-		}
-		c.Configured = c.ClientID != "" && c.ClientSecret != ""
-
-	case "apple":
-		if envID := strings.TrimSpace(os.Getenv("APPLE_CLIENT_ID")); envID != "" && c.ClientID == "" {
-			c.ClientID = envID
-			c.EnvManaged = true
-		}
-		if envTeam := strings.TrimSpace(os.Getenv("APPLE_TEAM_ID")); envTeam != "" && c.TeamID == "" {
-			c.TeamID = envTeam
-			c.EnvManaged = true
-		}
-		if envKey := strings.TrimSpace(os.Getenv("APPLE_KEY_ID")); envKey != "" && c.KeyID == "" {
-			c.KeyID = envKey
-			c.EnvManaged = true
-		}
-		if envPK := strings.TrimSpace(os.Getenv("APPLE_PRIVATE_KEY")); envPK != "" && c.PrivateKey == "" {
-			c.PrivateKey = envPK
-			c.EnvManaged = true
-		}
-		c.Configured = c.ClientID != "" && c.TeamID != "" && c.KeyID != "" && c.PrivateKey != ""
 	}
 	return c
 }
@@ -413,27 +347,20 @@ func (s *Service) WimotekStatus() WimotekPublicStatus {
 	}
 }
 
-// VerifyProviderConfig validates provider credentials and (for wimotek) OIDC discovery reachability.
+// VerifyProviderConfig validates Wimotek OIDC discovery reachability.
 func (s *Service) VerifyProviderConfig(ctx context.Context, provider string) (string, error) {
+	if !IsValidProvider(provider) {
+		return "", errors.New("仅支持 Wimotek OAuth/OIDC")
+	}
 	c := s.resolveCreds(provider)
 	if !c.Configured {
-		return "", fmt.Errorf("%s OAuth 凭据未配置完整", strings.ToUpper(provider))
+		return "", errors.New("Wimotek OAuth 凭据未配置完整")
 	}
-	switch provider {
-	case "wimotek":
-		doc, err := s.fetchOIDCDiscovery(ctx, c.IssuerURL)
-		if err != nil {
-			return "", fmt.Errorf("OIDC Discovery 探测失败: %w", err)
-		}
-		return fmt.Sprintf("OIDC Discovery 校验成功 (issuer=%s)", doc.Issuer), nil
-	case "apple":
-		if _, err := s.buildAppleClientSecret(c); err != nil {
-			return "", fmt.Errorf("Apple .p8 私钥或配置无效: %w", err)
-		}
-		return fmt.Sprintf("Apple ES256 Client Secret 签名验证成功 (Team=%s, Key=%s)", c.TeamID, c.KeyID), nil
-	default:
-		return fmt.Sprintf("%s 客户端配置已校验就绪", strings.ToUpper(provider)), nil
+	doc, err := s.fetchOIDCDiscovery(ctx, c.IssuerURL)
+	if err != nil {
+		return "", fmt.Errorf("OIDC Discovery 探测失败: %w", err)
 	}
+	return fmt.Sprintf("OIDC Discovery 校验成功 (issuer=%s)", doc.Issuer), nil
 }
 
 // SanitizeReturnTo rejects external/protocol-relative redirect targets.
@@ -483,71 +410,27 @@ func (s *Service) CreateAuthorizationURL(
 	q := url.Values{}
 	var baseAuthURL string
 
-	switch provider {
-	case "wimotek":
-		doc, dErr := s.fetchOIDCDiscovery(ctx, c.IssuerURL)
-		if dErr != nil {
-			return "", callbackURI, fmt.Errorf("Wimotek OIDC discovery 失败: %w", dErr)
-		}
-		baseAuthURL = doc.AuthorizationEndpoint
-		q.Set("response_type", "code")
-		q.Set("client_id", c.ClientID)
-		q.Set("redirect_uri", callbackURI)
-		q.Set("scope", "openid profile email")
-		q.Set("state", state)
-		q.Set("nonce", nonce)
-		q.Set("code_challenge", codeChallenge)
-		q.Set("code_challenge_method", "S256")
-		if prompt != "" {
-			q.Set("prompt", prompt)
-		}
-		if maxAge != "" {
-			q.Set("max_age", maxAge)
-		}
-	case "microsoft":
-		tenant := c.TenantID
-		if tenant == "" {
-			tenant = "common"
-		}
-		baseAuthURL = fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/authorize", url.PathEscape(tenant))
-		q.Set("client_id", c.ClientID)
-		q.Set("response_type", "code")
-		q.Set("redirect_uri", callbackURI)
-		q.Set("response_mode", "query")
-		q.Set("scope", "openid profile email User.Read")
-		q.Set("state", state)
-		q.Set("nonce", nonce)
-		q.Set("code_challenge", codeChallenge)
-		q.Set("code_challenge_method", "S256")
-	case "github":
-		baseAuthURL = "https://github.com/login/oauth/authorize"
-		q.Set("client_id", c.ClientID)
-		q.Set("redirect_uri", callbackURI)
-		q.Set("scope", "read:user user:email")
-		q.Set("state", state)
-	case "google":
-		baseAuthURL = "https://accounts.google.com/o/oauth2/v2/auth"
-		q.Set("client_id", c.ClientID)
-		q.Set("redirect_uri", callbackURI)
-		q.Set("response_type", "code")
-		q.Set("scope", "openid email profile")
-		q.Set("state", state)
-		q.Set("nonce", nonce)
-		q.Set("code_challenge", codeChallenge)
-		q.Set("code_challenge_method", "S256")
-		q.Set("access_type", "online")
-		q.Set("prompt", "select_account")
-	case "apple":
-		baseAuthURL = "https://appleid.apple.com/auth/authorize"
-		q.Set("client_id", c.ClientID)
-		q.Set("redirect_uri", callbackURI)
-		q.Set("response_type", "code")
-		q.Set("response_mode", "form_post")
-		q.Set("scope", "name email")
-		q.Set("state", state)
-		q.Set("nonce", nonce)
-	default:
+	if provider != "wimotek" {
 		return "", callbackURI, errors.New("unsupported OAuth provider")
+	}
+	doc, dErr := s.fetchOIDCDiscovery(ctx, c.IssuerURL)
+	if dErr != nil {
+		return "", callbackURI, fmt.Errorf("Wimotek OIDC discovery 失败: %w", dErr)
+	}
+	baseAuthURL = doc.AuthorizationEndpoint
+	q.Set("response_type", "code")
+	q.Set("client_id", c.ClientID)
+	q.Set("redirect_uri", callbackURI)
+	q.Set("scope", "openid profile email")
+	q.Set("state", state)
+	q.Set("nonce", nonce)
+	q.Set("code_challenge", codeChallenge)
+	q.Set("code_challenge_method", "S256")
+	if prompt != "" {
+		q.Set("prompt", prompt)
+	}
+	if maxAge != "" {
+		q.Set("max_age", maxAge)
 	}
 
 	// Persist tx in both encrypted cookie and short-lived server memory map
@@ -601,24 +484,12 @@ func (s *Service) CompleteCallback(ctx context.Context, r *http.Request, w http.
 	}
 
 	s.mu.Lock()
-	memTx, memOk := s.txMem[state]
 	delete(s.txMem, state)
 	s.mu.Unlock()
 
-	if !txFound && memOk {
-		// Allow fallback only for Apple form_post cross-site POST when browser strips cookie,
-		// otherwise require cookie match for strict browser-bound CSRF protection.
-		if provider == "apple" {
-			tx = memTx
-			txFound = true
-		}
-	}
-
-	flow := "popup"
+	flow := "redirect"
 	if txFound && tx.Flow != "" {
 		flow = tx.Flow
-	} else if provider == "wimotek" {
-		flow = "redirect"
 	}
 
 	if !txFound {
@@ -633,23 +504,14 @@ func (s *Service) CompleteCallback(ctx context.Context, r *http.Request, w http.
 
 	creds := s.resolveCreds(provider)
 	if !creds.Configured {
-		return CallbackResult{OK: false, Flow: flow, Provider: provider, Error: "OAuth 提供商凭据未配置"}
+		return CallbackResult{OK: false, Flow: flow, Provider: provider, Error: "Wimotek OAuth 凭据未配置"}
 	}
 
 	var id Identity
 	var exErr error
-	switch provider {
-	case "wimotek":
+	if provider == "wimotek" {
 		id, exErr = s.exchangeWimotek(ctx, creds, tx, code)
-	case "microsoft":
-		id, exErr = s.exchangeMicrosoft(ctx, creds, tx, code)
-	case "github":
-		id, exErr = s.exchangeGitHub(ctx, creds, tx, code)
-	case "google":
-		id, exErr = s.exchangeGoogle(ctx, creds, tx, code)
-	case "apple":
-		id, exErr = s.exchangeApple(ctx, creds, tx, code, appleUserJSON)
-	default:
+	} else {
 		exErr = errors.New("unsupported provider")
 	}
 
@@ -802,246 +664,6 @@ func (s *Service) exchangeWimotek(ctx context.Context, c resolvedCreds, tx oauth
 		PreferredUsername: strClaim(claims, "preferred_username"),
 		AvatarURL:         strClaim(claims, "picture"),
 	}, nil
-}
-
-func (s *Service) exchangeMicrosoft(ctx context.Context, c resolvedCreds, tx oauthTx, code string) (Identity, error) {
-	tenant := c.TenantID
-	if tenant == "" {
-		tenant = "common"
-	}
-	tokenURL := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", url.PathEscape(tenant))
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"client_id":     {c.ClientID},
-		"client_secret": {c.ClientSecret},
-		"code":          {code},
-		"redirect_uri":  {tx.CallbackURI},
-		"code_verifier": {tx.CodeVerifier},
-		"scope":         {"openid profile email User.Read"},
-	}
-	tokResp, err := s.postFormJSON(ctx, tokenURL, form, nil)
-	if err != nil {
-		return Identity{}, fmt.Errorf("Microsoft token exchange failed: %w", err)
-	}
-	accessToken, _ := tokResp["access_token"].(string)
-	if accessToken == "" {
-		return Identity{}, errors.New("Microsoft did not return access_token")
-	}
-	me, err := s.getJSONWithBearer(ctx, "https://graph.microsoft.com/v1.0/me", accessToken)
-	if err != nil {
-		return Identity{}, fmt.Errorf("Microsoft Graph /me failed: %w", err)
-	}
-	email := strings.ToLower(firstNonEmpty(strClaim(me, "mail"), strClaim(me, "userPrincipalName")))
-	return Identity{
-		Provider:          "microsoft",
-		Subject:           strClaim(me, "id"),
-		Email:             email,
-		EmailVerified:     email != "",
-		DisplayName:       firstNonEmpty(strClaim(me, "displayName"), email),
-		PreferredUsername: strings.Split(email, "@")[0],
-	}, nil
-}
-
-func (s *Service) exchangeGitHub(ctx context.Context, c resolvedCreds, tx oauthTx, code string) (Identity, error) {
-	form := url.Values{
-		"client_id":     {c.ClientID},
-		"client_secret": {c.ClientSecret},
-		"code":          {code},
-		"redirect_uri":  {tx.CallbackURI},
-	}
-	tokResp, err := s.postFormJSON(ctx, "https://github.com/login/oauth/access_token", form, map[string]string{"Accept": "application/json"})
-	if err != nil {
-		return Identity{}, fmt.Errorf("GitHub token exchange failed: %w", err)
-	}
-	accessToken, _ := tokResp["access_token"].(string)
-	if accessToken == "" {
-		return Identity{}, errors.New("GitHub did not return access_token")
-	}
-	user, err := s.getJSONWithBearer(ctx, "https://api.github.com/user", accessToken)
-	if err != nil {
-		return Identity{}, fmt.Errorf("GitHub /user failed: %w", err)
-	}
-	sub := ""
-	switch v := user["id"].(type) {
-	case float64:
-		sub = strconv.FormatInt(int64(v), 10)
-	case string:
-		sub = v
-	}
-	email := strings.ToLower(strClaim(user, "email"))
-	verified := false
-	if email == "" {
-		if req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user/emails", nil); rErr == nil {
-			req.Header.Set("Authorization", "Bearer "+accessToken)
-			req.Header.Set("Accept", "application/vnd.github+json")
-			req.Header.Set("User-Agent", "NetPulse-Go-OAuth/1.0")
-			if resp, gErr := s.httpClient.Do(req); gErr == nil {
-				defer resp.Body.Close()
-				var emails []struct {
-					Email    string `json:"email"`
-					Primary  bool   `json:"primary"`
-					Verified bool   `json:"verified"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&emails) == nil {
-					for _, em := range emails {
-						if em.Primary && em.Verified {
-							email = strings.ToLower(em.Email)
-							verified = true
-							break
-						}
-					}
-					if email == "" {
-						for _, em := range emails {
-							if em.Verified {
-								email = strings.ToLower(em.Email)
-								verified = true
-								break
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	login := strClaim(user, "login")
-	return Identity{
-		Provider:          "github",
-		Subject:           sub,
-		Email:             email,
-		EmailVerified:     verified,
-		DisplayName:       firstNonEmpty(strClaim(user, "name"), login),
-		PreferredUsername: login,
-		AvatarURL:         strClaim(user, "avatar_url"),
-	}, nil
-}
-
-func (s *Service) exchangeGoogle(ctx context.Context, c resolvedCreds, tx oauthTx, code string) (Identity, error) {
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"client_id":     {c.ClientID},
-		"client_secret": {c.ClientSecret},
-		"code":          {code},
-		"redirect_uri":  {tx.CallbackURI},
-		"code_verifier": {tx.CodeVerifier},
-	}
-	tokResp, err := s.postFormJSON(ctx, "https://oauth2.googleapis.com/token", form, nil)
-	if err != nil {
-		return Identity{}, fmt.Errorf("Google token exchange failed: %w", err)
-	}
-	accessToken, _ := tokResp["access_token"].(string)
-	if accessToken == "" {
-		return Identity{}, errors.New("Google did not return access_token")
-	}
-	ui, err := s.getJSONWithBearer(ctx, "https://openidconnect.googleapis.com/v1/userinfo", accessToken)
-	if err != nil {
-		return Identity{}, fmt.Errorf("Google userinfo failed: %w", err)
-	}
-	email := strings.ToLower(strClaim(ui, "email"))
-	return Identity{
-		Provider:          "google",
-		Subject:           strClaim(ui, "sub"),
-		Email:             email,
-		EmailVerified:     boolClaim(ui, "email_verified"),
-		DisplayName:       firstNonEmpty(strClaim(ui, "name"), email),
-		PreferredUsername: strings.Split(email, "@")[0],
-		AvatarURL:         strClaim(ui, "picture"),
-	}, nil
-}
-
-func (s *Service) exchangeApple(ctx context.Context, c resolvedCreds, tx oauthTx, code, appleUserJSON string) (Identity, error) {
-	clientSecret, err := s.buildAppleClientSecret(c)
-	if err != nil {
-		return Identity{}, err
-	}
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"client_id":     {c.ClientID},
-		"client_secret": {clientSecret},
-		"code":          {code},
-		"redirect_uri":  {tx.CallbackURI},
-	}
-	tokResp, err := s.postFormJSON(ctx, "https://appleid.apple.com/auth/token", form, nil)
-	if err != nil {
-		return Identity{}, fmt.Errorf("Apple token exchange failed: %w", err)
-	}
-	idToken, _ := tokResp["id_token"].(string)
-	if idToken == "" {
-		return Identity{}, errors.New("Apple did not return id_token")
-	}
-	claims, err := s.verifyRS256IDToken(ctx, idToken, "https://appleid.apple.com/auth/keys", "https://appleid.apple.com", c.ClientID, tx.Nonce)
-	if err != nil {
-		return Identity{}, fmt.Errorf("Apple ID Token verification failed: %w", err)
-	}
-
-	displayName := ""
-	if appleUserJSON != "" {
-		var u struct {
-			Name struct {
-				FirstName string `json:"firstName"`
-				LastName  string `json:"lastName"`
-			} `json:"name"`
-		}
-		if json.Unmarshal([]byte(appleUserJSON), &u) == nil {
-			displayName = strings.TrimSpace(u.Name.FirstName + " " + u.Name.LastName)
-		}
-	}
-	email := strings.ToLower(strClaim(claims, "email"))
-	if displayName == "" {
-		displayName = email
-	}
-	return Identity{
-		Provider:          "apple",
-		Subject:           strClaim(claims, "sub"),
-		Email:             email,
-		EmailVerified:     boolClaim(claims, "email_verified") || strClaim(claims, "email_verified") == "true",
-		DisplayName:       displayName,
-		PreferredUsername: strings.Split(email, "@")[0],
-	}, nil
-}
-
-// buildAppleClientSecret creates a short-lived ES256 JWT signed with Apple's .p8 private key.
-func (s *Service) buildAppleClientSecret(c resolvedCreds) (string, error) {
-	if c.TeamID == "" || c.KeyID == "" || c.ClientID == "" || c.PrivateKey == "" {
-		return "", errors.New("Apple OAuth requires clientId, teamId, keyId, and .p8 privateKey")
-	}
-	pemText := strings.ReplaceAll(c.PrivateKey, `\n`, "\n")
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return "", errors.New("invalid Apple .p8 PEM private key")
-	}
-	var ecKey *ecdsa.PrivateKey
-	if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
-		if e, ok := k.(*ecdsa.PrivateKey); ok {
-			ecKey = e
-		}
-	} else if e, err2 := x509.ParseECPrivateKey(block.Bytes); err2 == nil {
-		ecKey = e
-	}
-	if ecKey == nil {
-		return "", errors.New("Apple .p8 key is not a valid ECDSA P-256 private key")
-	}
-
-	now := time.Now().Unix()
-	hdrJSON, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": c.KeyID})
-	pldJSON, _ := json.Marshal(map[string]any{
-		"iss": c.TeamID,
-		"iat": now,
-		"exp": now + 300,
-		"aud": "https://appleid.apple.com",
-		"sub": c.ClientID,
-	})
-	signingInput := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(pldJSON)
-	hash := sha256.Sum256([]byte(signingInput))
-	rVal, sVal, err := ecdsa.Sign(rand.Reader, ecKey, hash[:])
-	if err != nil {
-		return "", err
-	}
-	sig := make([]byte, 64)
-	rBytes := rVal.Bytes()
-	sBytes := sVal.Bytes()
-	copy(sig[32-len(rBytes):32], rBytes)
-	copy(sig[64-len(sBytes):64], sBytes)
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
 // ---- OIDC Discovery & RS256 JWKS Verification ----
