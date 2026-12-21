@@ -17,6 +17,8 @@ import {
   Sun,
   Moon,
   CornerDownLeft,
+  Store,
+  Layers,
 } from 'lucide-react';
 import type { NavSection, PanelNode } from '../types';
 
@@ -98,10 +100,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       })),
 
       { id: 'nav-overview', group: '页面导航', label: '运行总览', hint: '仪表盘与快捷入口', icon: LayoutDashboard, onSelect: () => onNavigate('overview') },
-      { id: 'nav-websites', group: '页面导航', label: '网站与 OpenResty', hint: '单目录 OpenResty 反代站点与 Nginx 配置', icon: Server, onSelect: () => onNavigate('websites') },
+      { id: 'nav-appstore', group: '页面导航', label: '应用商店', hint: '1Panel 风格一键部署 / MCP API / AI 提示词自动管理', icon: Store, onSelect: () => onNavigate('appstore') },
+      { id: 'nav-websites', group: '页面导航', label: '网站 · OpenResty 与共用443端口', hint: '站点反代、共用443端口与 nginx.conf 优化', icon: Server, onSelect: () => onNavigate('websites') },
+      { id: 'nav-ssl', group: '页面导航', label: '网站 · 证书 (SSL / ACME)', hint: 'ACME 自动签发、自签名与一键部署', icon: ShieldCheck, onSelect: () => onNavigate('ssl') },
+      { id: 'nav-runtimes', group: '页面导航', label: '网站 · 运行环境', hint: 'PHP / Java / Node.js / Go / Python / .NET 环境管理', icon: Layers, onSelect: () => onNavigate('runtimes') },
       { id: 'nav-databases', group: '页面导航', label: '数据库管理', hint: 'MySQL / PostgreSQL / Redis 纳管与 SQL 查询', icon: Database, onSelect: () => onNavigate('databases') },
-      { id: 'nav-ssl', group: '页面导航', label: 'SSL / ACME 证书', hint: 'ACME 自动签发、自签名与一键部署', icon: ShieldCheck, onSelect: () => onNavigate('ssl') },
-      { id: 'nav-containers', group: '页面导航', label: '容器管理 (Docker)', hint: '容器 / Compose / 镜像 / 卷 / 应用商店', icon: Box, onSelect: () => onNavigate('containers') },
+      { id: 'nav-containers', group: '页面导航', label: '容器管理 (Docker)', hint: '容器 / Compose / 镜像 / 卷', icon: Box, onSelect: () => onNavigate('containers') },
       { id: 'nav-files', group: '页面导航', label: '文件管理', hint: '宿主机目录、书签与在线编辑器', icon: FolderOpen, onSelect: () => onNavigate('files') },
       { id: 'nav-services', group: '页面导航', label: '系统服务与防火墙', hint: '主机指标、Systemd、监听端口、防火墙管理', icon: Cpu, onSelect: () => onNavigate('services') },
       { id: 'nav-terminal', group: '页面导航', label: '终端与快捷命令', hint: 'WebSSH、本机 Shell、容器 Exec、命令片段', icon: TerminalIcon, onSelect: () => onNavigate('terminal') },

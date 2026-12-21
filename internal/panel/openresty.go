@@ -25,14 +25,19 @@ func BuildOpenRestyPaths(baseDir string) OpenRestyPaths {
 		clean = defaultOpenRestyBaseDir
 	}
 	return OpenRestyPaths{
-		BaseDir:      clean,
-		ConfDir:      path.Join(clean, "conf"),
-		SitesConfDir: path.Join(clean, "conf", "sites"),
-		SitesRootDir: path.Join(clean, "sites"),
-		CertsDir:     path.Join(clean, "certs"),
-		LogsDir:      path.Join(clean, "logs"),
-		ComposeFile:  path.Join(clean, "docker-compose.yml"),
-		MainConfFile: path.Join(clean, "conf", "nginx.conf"),
+		BaseDir:        clean,
+		ConfDir:        path.Join(clean, "conf"),
+		HttpConfDir:    path.Join(clean, "conf", "http.d"),
+		ConfDDir:       path.Join(clean, "conf", "conf.d"),
+		DefaultConfDir: path.Join(clean, "conf", "default"),
+		SitesConfDir:   path.Join(clean, "conf", "sites"),
+		SitesRootDir:   path.Join(clean, "sites"),
+		StreamConfDir:  path.Join(clean, "conf", "stream.d"),
+		StreamSniFile:  path.Join(clean, "conf", "stream.d", "443-sni.conf"),
+		CertsDir:       path.Join(clean, "certs"),
+		LogsDir:        path.Join(clean, "logs"),
+		ComposeFile:    path.Join(clean, "docker-compose.yml"),
+		MainConfFile:   path.Join(clean, "conf", "nginx.conf"),
 	}
 }
 
@@ -152,7 +157,7 @@ func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOp
 	}
 
 	paths := BuildOpenRestyPaths(cleanBase)
-	for _, dir := range []string{paths.BaseDir, paths.ConfDir, paths.SitesConfDir, paths.SitesRootDir, paths.CertsDir, paths.LogsDir} {
+	for _, dir := range []string{paths.BaseDir, paths.ConfDir, paths.HttpConfDir, paths.ConfDDir, paths.DefaultConfDir, paths.SitesConfDir, paths.SitesRootDir, paths.StreamConfDir, paths.CertsDir, paths.LogsDir} {
 		if err := m.MakeDirectory(ctx, nodeID, dir); err != nil {
 			return OpenRestyStatus{}, "", err
 		}
@@ -464,34 +469,67 @@ func validateNginxURL(raw string) error {
 }
 
 func buildMainNginxConf() string {
-	return `worker_processes auto;
-error_log /data/openresty/logs/error.log warn;
-pid /tmp/nginx.pid;
+	return `user  root;
+worker_processes  auto;
+error_log  /data/openresty/logs/error.log notice;
+error_log  /dev/stdout notice;
+pid        /var/run/nginx.pid;
+worker_rlimit_nofile 51200;
+
+include /usr/local/openresty/nginx/conf/modules-enabled/*.conf;
 
 events {
-    worker_connections 2048;
+    use epoll;
+    worker_connections 5120;
+    multi_accept on;
 }
 
 http {
     include       /usr/local/openresty/nginx/conf/mime.types;
     default_type  application/octet-stream;
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+    access_log  /data/openresty/logs/access.log  main;
+    access_log  /dev/stdout main;
 
-    log_format main '$remote_addr - $remote_user [$time_local] "$request" '
-                    '$status $body_bytes_sent "$http_referer" '
-                    '"$http_user_agent" "$http_x_forwarded_for"';
-
-    access_log /data/openresty/logs/access.log main;
-    sendfile on;
-    tcp_nopush on;
-    keepalive_timeout 65;
     server_tokens off;
-    client_max_body_size 100m;
+    sendfile   on;
+    tcp_nopush on;
+    tcp_nodelay on;
+
+    server_names_hash_bucket_size 512;
+    client_header_buffer_size 32k;
+    client_max_body_size 50m;
+    keepalive_timeout 60;
+    keepalive_requests 5000;
 
     gzip on;
-    gzip_min_length 1024;
-    gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript image/svg+xml;
+    gzip_min_length  1k;
+    gzip_buffers     4 16k;
+    gzip_http_version 1.1;
+    gzip_comp_level 5;
+    gzip_types     text/plain text/css text/xml text/javascript application/json application/ld+json application/javascript application/x-javascript application/xml application/xhtml+xml application/rss+xml application/atom+xml application/wasm image/svg+xml font/ttf font/otf;
+    gzip_vary on;
+    gzip_proxied   any;
 
+    limit_conn_zone $binary_remote_addr zone=perip:10m;
+    limit_conn_zone $server_name zone=perserver:10m;
+
+    include /data/openresty/conf/http.d/*.conf;
+    include /data/openresty/conf/conf.d/*.conf;
     include /data/openresty/conf/sites/*.conf;
+    include /data/openresty/conf/default/*.conf;
+}
+
+stream {
+    log_format streamlog '$remote_addr[$time_local] '
+                         '$protocol $status $bytes_sent $bytes_received '
+                         '$session_time';
+    access_log /data/openresty/logs/stream-access.log streamlog;
+    access_log /dev/stdout streamlog;
+
+    include /data/openresty/conf/stream.d/*.conf;
 }
 `
 }

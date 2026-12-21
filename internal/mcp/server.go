@@ -148,15 +148,23 @@ func (s *Server) Tools() []ToolDefinition {
 		{Name: "run_cron_job", Description: "Run a configured cron job immediately", RequiredScope: "ops", InputSchema: map[string]any{"type": "object", "required": []string{"jobId"}, "properties": map[string]any{"jobId": map[string]any{"type": "string"}}}},
 		{Name: "create_backup", Description: "Create a NetPulse system backup archive (secrets excluded by default)", RequiredScope: "backup", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"label": map[string]any{"type": "string"}, "scopes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "includeSecrets": map[string]any{"type": "boolean"}}}},
 		{Name: "emit_event", Description: "Emit a custom alert or operational event through the Event Notification Center", RequiredScope: "events", InputSchema: map[string]any{"type": "object", "required": []string{"event", "title", "message"}, "properties": map[string]any{"event": map[string]any{"type": "string"}, "severity": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}}}},
+		{Name: "list_appstore_apps", Description: "List 1Panel-style App Store catalog and installed status (filter by category, query, installedOnly)", RequiredScope: "read", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"category": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}, "installedOnly": map[string]any{"type": "boolean"}}}},
+		{Name: "install_appstore_app", Description: "Install and deploy an app from the App Store using single-mount Docker Compose", RequiredScope: "ops", InputSchema: map[string]any{"type": "object", "required": []string{"appId"}, "properties": map[string]any{"nodeId": map[string]any{"type": "string"}, "appId": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "port": map[string]any{"type": "string"}, "composeYaml": map[string]any{"type": "string"}}}},
+		{Name: "sync_appstore", Description: "Synchronize App Store catalog templates", RequiredScope: "ops", InputSchema: emptyObj},
+		{Name: "get_stream_sni_config", Description: "Inspect stream.d/443-sni.conf SNI routing rules, nginx.conf include status, and 443 port conflicts", RequiredScope: "read", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"nodeId": map[string]any{"type": "string"}}}},
+		{Name: "update_stream_sni_config", Description: "Update stream.d/443-sni.conf SNI routing rules with optional automatic 443->defaultPort migration", RequiredScope: "ops", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"nodeId": map[string]any{"type": "string"}, "enabled": map[string]any{"type": "boolean"}, "defaultPort": map[string]any{"type": "integer"}, "autoMigrate443": map[string]any{"type": "boolean"}, "rules": map[string]any{"type": "array"}}}},
+		{Name: "save_website", Description: "Create or update an OpenResty reverse proxy, static, or redirect website", RequiredScope: "ops", InputSchema: map[string]any{"type": "object", "required": []string{"primaryDomain"}, "properties": map[string]any{"nodeId": map[string]any{"type": "string"}, "primaryDomain": map[string]any{"type": "string"}, "type": map[string]any{"type": "string"}, "proxyPass": map[string]any{"type": "string"}, "httpsEnabled": map[string]any{"type": "boolean"}, "httpsPort": map[string]any{"type": "integer"}}}},
 	}
 }
 
-// Resources returns all 5 readable MCP resources.
+// Resources returns all readable MCP resources.
 func (s *Server) Resources() []ResourceDefinition {
 	return []ResourceDefinition{
 		{URI: "netpulse://overview", Name: "System Overview", Description: "Live infrastructure counts and runtime summary", MimeType: "application/json", RequiredScope: "read"},
 		{URI: "netpulse://hosts", Name: "Managed Cloud Hosts", Description: "All cloud hosts and IPv4/IPv6 inventory", MimeType: "application/json", RequiredScope: "read"},
 		{URI: "netpulse://monitors", Name: "Availability Monitors", Description: "Monitor targets, status, latency, and TLS expiry", MimeType: "application/json", RequiredScope: "read"},
+		{URI: "netpulse://appstore", Name: "App Store Catalog", Description: "Curated single-mount Docker Compose App Store templates", MimeType: "application/json", RequiredScope: "read"},
+		{URI: "netpulse://stream-sni", Name: "Stream 443 SNI Config", Description: "stream.d/443-sni.conf rules, port conflicts, and rendered config", MimeType: "application/json", RequiredScope: "read"},
 		{URI: "netpulse://events", Name: "Recent System Events", Description: "Latest 50 event notification center records", MimeType: "application/json", RequiredScope: "read"},
 		{URI: "netpulse://audit", Name: "Recent Audit Logs", Description: "Latest 50 security and operations audit logs", MimeType: "application/json", RequiredScope: "read"},
 	}
@@ -403,6 +411,64 @@ func (s *Server) execTool(ctx context.Context, name string, args map[string]any,
 			Actor:    "mcp:" + actor,
 			IP:       ip,
 		}), nil
+	case "list_appstore_apps":
+		cat := strings.ToLower(strArg(args, "category", ""))
+		q := strings.ToLower(strArg(args, "query", ""))
+		all := panel.AppStoreTemplates()
+		out := make([]panel.AppTemplate, 0, len(all))
+		for _, a := range all {
+			if cat != "" && !strings.Contains(strings.ToLower(a.Category), cat) {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(a.Name+" "+a.Description+" "+a.Image), q) {
+				continue
+			}
+			out = append(out, a)
+		}
+		return out, nil
+	case "sync_appstore":
+		return map[string]any{"ok": true, "total": len(panel.AppStoreTemplates()), "syncedAt": time.Now().UTC().Format(time.RFC3339)}, nil
+	case "install_appstore_app":
+		nodeID := strArg(args, "nodeId", "local")
+		appID := strArg(args, "appId", "")
+		var tpl *panel.AppTemplate
+		for _, item := range panel.AppStoreTemplates() {
+			if item.ID == appID {
+				cp := item
+				tpl = &cp
+				break
+			}
+		}
+		if tpl == nil {
+			return nil, errors.New("appId not found in store catalog")
+		}
+		name := strArg(args, "name", tpl.DefaultName)
+		yaml := strArg(args, "composeYaml", tpl.ComposeTemplate)
+		workDir := "/opt/netpulse/apps/" + name
+		stk, out, err := s.panel.SaveComposeStack(ctx, "", nodeID, name, workDir, yaml, true)
+		return map[string]any{"stack": stk, "output": out}, err
+	case "get_stream_sni_config":
+		nodeID := strArg(args, "nodeId", "local")
+		return s.panel.GetStreamSniConfig(ctx, nodeID), nil
+	case "update_stream_sni_config":
+		raw, _ := json.Marshal(args)
+		var inp panel.SaveStreamSniInput
+		if err := json.Unmarshal(raw, &inp); err != nil {
+			return nil, err
+		}
+		if inp.NodeID == "" {
+			inp.NodeID = "local"
+		}
+		cfg, migrated, msg, err := s.panel.SaveStreamSniConfig(ctx, inp)
+		return map[string]any{"config": cfg, "migratedCount": migrated, "message": msg}, err
+	case "save_website":
+		raw, _ := json.Marshal(args)
+		var inp panel.SaveWebsiteInput
+		if err := json.Unmarshal(raw, &inp); err != nil {
+			return nil, err
+		}
+		site, msg, err := s.panel.SaveWebsite(ctx, inp)
+		return map[string]any{"website": site, "message": msg}, err
 	default:
 		return nil, errors.New("unsupported tool: " + name)
 	}
@@ -416,6 +482,10 @@ func (s *Server) readResource(uri string) (any, error) {
 		return s.store.ListCloudHosts(), nil
 	case "netpulse://monitors":
 		return s.store.ListMonitors(), nil
+	case "netpulse://appstore":
+		return panel.AppStoreTemplates(), nil
+	case "netpulse://stream-sni":
+		return s.panel.GetStreamSniConfig(context.Background(), "local"), nil
 	case "netpulse://events":
 		all := s.store.ListEventHistory()
 		if len(all) > 50 {

@@ -1,8 +1,10 @@
 export type NavSection =
   | 'overview'
+  | 'appstore'
   | 'websites'
   | 'databases'
   | 'ssl'
+  | 'runtimes'
   | 'containers'
   | 'files'
   | 'services'
@@ -499,8 +501,13 @@ export interface PanelSystemMetrics {
 export interface OpenRestyPaths {
   baseDir: string;
   confDir: string;
+  httpConfDir?: string;
+  confDDir?: string;
+  defaultConfDir?: string;
   sitesConfDir: string;
   sitesRootDir: string;
+  streamConfDir?: string;
+  streamSniFile?: string;
   certsDir: string;
   logsDir: string;
   composeFile: string;
@@ -742,9 +749,101 @@ export interface AppStoreTemplate {
   description: string;
   image: string;
   defaultPort: string;
+  port?: number;
   singleMountSummary: string;
   defaultName: string;
   composeTemplate: string;
+  version?: string;
+  latestVersion?: string;
+  versions?: string[];
+  architectures?: string[];
+  installed?: boolean;
+  installedName?: string;
+  installedVersion?: string;
+  installedStatus?: string;
+  installedAt?: string;
+  hasUpdate?: boolean;
+  localApp?: boolean;
+  websiteUrl?: string;
+  iconText?: string;
+  iconColor?: string;
+  remark?: string;
+}
+
+export interface AppStoreSettings {
+  repoUrl: string;
+  localDir: string;
+  autoSync: boolean;
+  syncIntervalHours: number;
+  lastSyncAt?: string;
+  totalApps?: number;
+  mcpAutoEnabled?: boolean;
+}
+
+export interface StreamSniRule {
+  id: string;
+  domain: string;
+  target: string;
+  remark?: string;
+  enabled: boolean;
+}
+
+export interface StreamSniConflictSite {
+  id: string;
+  primaryDomain: string;
+  httpsPort: number;
+  httpPort: number;
+  httpsEnabled: boolean;
+}
+
+export interface StreamSniConfig {
+  nodeId?: string;
+  enabled: boolean;
+  listenPort: number;
+  ipv6: boolean;
+  reuseport: boolean;
+  rejectEmptySni: boolean;
+  emptyTarget: string;
+  defaultPort: number;
+  defaultTarget: string;
+  proxyTimeout: string;
+  proxyConnectTimeout: string;
+  rules: StreamSniRule[];
+  confPath: string;
+  mainConfPath: string;
+  nginxStreamIncludeOk: boolean;
+  openrestyHttpsPort: number;
+  conflictingWebsites: StreamSniConflictSite[];
+  renderedConf: string;
+  updatedAt?: string;
+}
+
+export type RuntimeLanguage = 'php' | 'java' | 'node' | 'go' | 'python' | 'dotnet';
+
+export interface RuntimeEnvironmentItem {
+  id: string;
+  nodeId: string;
+  language: RuntimeLanguage;
+  name: string;
+  directory: string;
+  source: 'appstore' | 'local' | 'build' | string;
+  version: string;
+  image: string;
+  port: string;
+  status: 'running' | 'stopped' | 'building' | 'error' | string;
+  extensions?: string[];
+  logs?: string;
+  remark?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface RuntimeExtensionTemplate {
+  id: string;
+  language: RuntimeLanguage;
+  name: string;
+  extensions: string[];
+  description: string;
 }
 
 // ==================== Terminal ====================

@@ -4,16 +4,16 @@ import {
   FolderOpen,
   Server,
   Database,
-  Terminal as TerminalIcon,
   Globe,
   Cloud,
   Activity,
-  Cpu,
   ShieldCheck,
   RefreshCw,
   Lock,
   ArrowUpRight,
   Command,
+  Store,
+  Layers,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { NavSection, OverviewData, PanelSystemMetrics } from '../types';
@@ -89,14 +89,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     icon: React.ComponentType<{ className?: string }>;
     action: () => void;
   }> = [
-    { title: '网站与 OpenResty', desc: '单目录反代与 Nginx 配置', icon: Server, action: () => onNavigate('websites') },
-    { title: '数据库管理', desc: 'MySQL / PG / Redis 控制台', icon: Database, action: () => onNavigate('databases') },
+    { title: '应用商店', desc: '一键部署 / MCP & AI 自动管理', icon: Store, action: () => onNavigate('appstore') },
+    { title: '网站与共用443端口', desc: '反代、共用443端口与 nginx.conf', icon: Server, action: () => onNavigate('websites') },
     { title: 'SSL / ACME 证书', desc: '自动签发续签与一键部署', icon: ShieldCheck, action: () => onNavigate('ssl') },
-    { title: '容器管理', desc: '容器 / Compose / 镜像 / 应用商店', icon: Box, action: () => onNavigate('containers') },
+    { title: '运行环境', desc: 'PHP / Java / Node.js / Go / Python', icon: Layers, action: () => onNavigate('runtimes') },
+    { title: '数据库管理', desc: 'MySQL / PG / Redis 控制台', icon: Database, action: () => onNavigate('databases') },
+    { title: '容器管理', desc: '容器 / Compose / 镜像 / 卷', icon: Box, action: () => onNavigate('containers') },
     { title: '文件管理', desc: '浏览、书签与在线编辑', icon: FolderOpen, action: () => onNavigate('files') },
-    { title: '系统服务与防火墙', desc: 'Systemd / 监听端口 / 防火墙规则', icon: Cpu, action: () => onNavigate('services') },
     { title: 'DNS 解析同步', desc: '多服务商 IPv4 / IPv6 与记录管理', icon: Globe, action: () => onNavigate('dns') },
-    { title: '终端与快捷命令', desc: 'WebSSH 与一键运维命令', icon: TerminalIcon, action: () => onNavigate('terminal') },
   ];
 
   if (loading && !data) {

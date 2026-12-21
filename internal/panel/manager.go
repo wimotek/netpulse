@@ -220,14 +220,19 @@ type FirewallStatus struct {
 
 // OpenRestyPaths matches frontend PanelOpenRestyPaths.
 type OpenRestyPaths struct {
-	BaseDir      string `json:"baseDir"`
-	ConfDir      string `json:"confDir"`
-	SitesConfDir string `json:"sitesConfDir"`
-	SitesRootDir string `json:"sitesRootDir"`
-	CertsDir     string `json:"certsDir"`
-	LogsDir      string `json:"logsDir"`
-	ComposeFile  string `json:"composeFile"`
-	MainConfFile string `json:"mainConfFile"`
+	BaseDir        string `json:"baseDir"`
+	ConfDir        string `json:"confDir"`
+	HttpConfDir    string `json:"httpConfDir,omitempty"`
+	ConfDDir       string `json:"confDDir,omitempty"`
+	DefaultConfDir string `json:"defaultConfDir,omitempty"`
+	SitesConfDir   string `json:"sitesConfDir"`
+	SitesRootDir   string `json:"sitesRootDir"`
+	StreamConfDir  string `json:"streamConfDir,omitempty"`
+	StreamSniFile  string `json:"streamSniFile,omitempty"`
+	CertsDir       string `json:"certsDir"`
+	LogsDir        string `json:"logsDir"`
+	ComposeFile    string `json:"composeFile"`
+	MainConfFile   string `json:"mainConfFile"`
 }
 
 // OpenRestyStatus matches frontend OpenRestyStatus (both flat and nested config/paths fields).

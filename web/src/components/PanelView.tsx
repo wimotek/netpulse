@@ -31,12 +31,14 @@ import { apiRequest } from '../lib/api';
 import type {
   AcmeAccountItem,
   DnsProvider,
+  NavSection,
   OpenRestyStatus,
   PanelDatabaseItem,
   PanelNode,
   PanelWebsite,
   SslCertificateItem,
 } from '../types';
+import { StreamSniPanel, NginxTunerPanel } from './StreamSniPanel';
 
 type WebsiteTab = 'openresty' | 'ssl' | 'databases';
 
@@ -45,6 +47,7 @@ interface PanelViewProps {
   nodeId: string;
   nodes: PanelNode[];
   onChangeNode: (id: string) => void;
+  onNavigate?: (section: NavSection) => void;
   onOpenPathInFiles: (dirPath: string) => void;
   onOpenFloatingFiles?: (dirPath: string, filePath?: string) => void;
 }
@@ -68,6 +71,8 @@ export const PanelView: React.FC<PanelViewProps> = ({
   onOpenFloatingFiles,
 }) => {
   const [tab, setTab] = useState<WebsiteTab>(mode || 'openresty');
+  const [nginxTunerModal, setNginxTunerModal] = useState(false);
+  const [sharedPort443Modal, setSharedPort443Modal] = useState(false);
 
   useEffect(() => {
     if (mode) setTab(mode);
@@ -1013,7 +1018,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                单目录收口：conf/ · sites/ · certs/ · logs/ 与 docker-compose.yml 统一位于宿主机根目录，点右侧可直接弹出独立窗口操作目录与 Nginx 配置
+                单目录收口：conf/ · http.d/ · sites/ · stream.d/ · certs/ · logs/ 与 docker-compose.yml 统一位于宿主机根目录，支持共用443端口 SNI 分流
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1026,13 +1031,17 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
-                  openPopupFiles(`${base}/conf`, `${base}/conf/nginx.conf`);
-                }}
+                onClick={() => setNginxTunerModal(true)}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
-                <FileCode2 className="w-3.5 h-3.5" /> 编辑 nginx.conf
+                <FileCode2 className="w-3.5 h-3.5" /> 优化 nginx.conf
+              </button>
+              <button
+                type="button"
+                onClick={() => setSharedPort443Modal(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+              >
+                <Layers className="w-3.5 h-3.5" /> 共用443端口
               </button>
               <button
                 onClick={handleReloadOpenResty}
@@ -2579,6 +2588,66 @@ export const PanelView: React.FC<PanelViewProps> = ({
                   )}
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: 共用443端口 */}
+      {sharedPort443Modal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">共用443端口</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSharedPort443Modal(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto flex-1">
+              <StreamSniPanel
+                nodeId={nodeId}
+                websites={websites}
+                openresty={openresty}
+                onChanged={loadData}
+                onOpenFloatingFiles={onOpenFloatingFiles}
+                onNotify={notify}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: 优化 nginx.conf */}
+      {nginxTunerModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <FileCode2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">优化 nginx.conf</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNginxTunerModal(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto flex-1">
+              <NginxTunerPanel
+                nodeId={nodeId}
+                openresty={openresty}
+                onNotify={notify}
+                onChanged={loadData}
+              />
             </div>
           </div>
         </div>

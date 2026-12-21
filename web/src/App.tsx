@@ -19,6 +19,10 @@ import {
   Menu,
   X,
   Search,
+  Store,
+  ChevronDown,
+  ChevronRight,
+  Layers,
 } from 'lucide-react';
 import { apiRequest, setStoredToken } from './lib/api';
 import {
@@ -39,12 +43,21 @@ import { DnsView } from './components/DnsView';
 import { CloudView } from './components/CloudView';
 import { OpsView } from './components/OpsView';
 import { SecurityView } from './components/SecurityView';
+import { AppStoreView } from './components/AppStoreView';
+import { RuntimesView } from './components/RuntimesView';
 import { CommandPalette } from './components/CommandPalette';
 import { FloatingWindow } from './components/FloatingWindow';
 
+interface NavItemDef {
+  id: NavSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  children?: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }>;
+}
+
 interface NavGroup {
   label: string;
-  items: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }>;
+  items: NavItemDef[];
 }
 
 const NAV_GROUPS: NavGroup[] = [
@@ -52,9 +65,18 @@ const NAV_GROUPS: NavGroup[] = [
     label: '工作台',
     items: [
       { id: 'overview', label: '运行总览', icon: LayoutDashboard },
-      { id: 'websites', label: '网站与 OpenResty', icon: Server },
+      { id: 'appstore', label: '应用商店', icon: Store },
+      {
+        id: 'websites',
+        label: '网站',
+        icon: Server,
+        children: [
+          { id: 'websites', label: '网站', icon: Globe },
+          { id: 'ssl', label: '证书', icon: ShieldCheck },
+          { id: 'runtimes', label: '环境', icon: Layers },
+        ],
+      },
       { id: 'databases', label: '数据库管理', icon: Database },
-      { id: 'ssl', label: 'SSL / ACME 证书', icon: ShieldCheck },
       { id: 'containers', label: '容器管理', icon: Box },
       { id: 'files', label: '文件管理', icon: FolderOpen },
       { id: 'services', label: '系统服务与防火墙', icon: Cpu },
@@ -72,11 +94,18 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+const ALL_NAV_ITEMS: Array<{ id: NavSection; label: string; parentLabel?: string }> = NAV_GROUPS.flatMap((g) =>
+  g.items.flatMap((item) =>
+    item.children
+      ? item.children.map((ch) => ({ id: ch.id, label: ch.label, parentLabel: item.label }))
+      : [{ id: item.id, label: item.label }]
+  )
+);
 
 export const App: React.FC = () => {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [section, setSection] = useState<NavSection>('overview');
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({ websites: true });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [themePref, setThemePref] = useState<ThemePreference>(() => getSavedTheme());
@@ -275,14 +304,73 @@ export const App: React.FC = () => {
             <div className="px-3 pb-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
               {group.label}
             </div>
-            {group.items.map(({ id, label, icon: Icon }) => {
-              const active = section === id;
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              if (item.children && item.children.length > 0) {
+                const hasActiveChild = item.children.some((c) => c.id === section);
+                const isExpanded = expandedMenus[item.id] ?? hasActiveChild;
+                return (
+                  <div key={item.id} className="space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedMenus((prev) => ({
+                          ...prev,
+                          [item.id]: !isExpanded,
+                        }))
+                      }
+                      className={`w-full h-9 px-3 rounded-md text-xs font-medium flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+                        hasActiveChild
+                          ? 'text-blue-700 dark:text-blue-300 bg-blue-50/60 dark:bg-blue-950/30'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {isExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                      )}
+                    </button>
+                    {isExpanded && (
+                      <div className="ml-4 pl-3 border-l border-slate-200 dark:border-slate-800 space-y-0.5">
+                        {item.children.map((ch) => {
+                          const ChildIcon = ch.icon;
+                          const active = section === ch.id;
+                          return (
+                            <button
+                              key={ch.id}
+                              type="button"
+                              onClick={() => {
+                                setSection(ch.id);
+                                setMobileMenuOpen(false);
+                              }}
+                              className={`w-full h-8 px-2.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+                                active
+                                  ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                              }`}
+                            >
+                              <ChildIcon className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{ch.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              const active = section === item.id;
               return (
                 <button
-                  key={id}
+                  key={item.id}
                   type="button"
                   onClick={() => {
-                    setSection(id);
+                    setSection(item.id);
                     setMobileMenuOpen(false);
                   }}
                   className={`w-full h-9 px-3 rounded-md text-xs font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
@@ -292,7 +380,7 @@ export const App: React.FC = () => {
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{label}</span>
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
@@ -351,6 +439,12 @@ export const App: React.FC = () => {
             </button>
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
               <span>NetPulse</span>
+              {currentNav.parentLabel && (
+                <>
+                  <span>/</span>
+                  <span>{currentNav.parentLabel}</span>
+                </>
+              )}
               <span>/</span>
               <span className="font-semibold text-slate-900 dark:text-slate-100">{currentNav.label}</span>
             </div>
@@ -471,12 +565,31 @@ export const App: React.FC = () => {
               initialPath={fileManagerPath}
             />
           )}
+          {section === 'appstore' && (
+            <AppStoreView
+              nodeId={nodeId}
+              nodes={nodes}
+              onChangeNode={setNodeId}
+              onNavigate={setSection}
+              onOpenFloatingFiles={handleOpenFloatingFiles}
+            />
+          )}
+          {section === 'runtimes' && (
+            <RuntimesView
+              nodeId={nodeId}
+              nodes={nodes}
+              onChangeNode={setNodeId}
+              onOpenPathInFiles={handleOpenPathInFiles}
+              onOpenFloatingFiles={handleOpenFloatingFiles}
+            />
+          )}
           {(section === 'websites' || section === 'databases' || section === 'ssl') && (
             <PanelView
               mode={section === 'websites' ? 'openresty' : section}
               nodeId={nodeId}
               nodes={nodes}
               onChangeNode={setNodeId}
+              onNavigate={setSection}
               onOpenPathInFiles={handleOpenPathInFiles}
               onOpenFloatingFiles={handleOpenFloatingFiles}
             />

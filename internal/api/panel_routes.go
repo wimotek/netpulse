@@ -63,6 +63,8 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Get("/api/panel/openresty", s.handlePanelGetOpenResty)
 	r.Post("/api/panel/openresty/init", s.handlePanelInitOpenResty)
 	r.Post("/api/panel/openresty/reload", s.handlePanelReloadOpenResty)
+	r.Get("/api/panel/openresty/stream", s.handlePanelGetStreamSni)
+	r.Put("/api/panel/openresty/stream", s.handlePanelSaveStreamSni)
 	r.Get("/api/panel/websites", s.handlePanelListWebsites)
 	r.Get("/api/panel/websites/all", s.handlePanelListAllWebsites)
 	r.Post("/api/panel/websites", s.handlePanelSaveWebsite)
@@ -874,6 +876,40 @@ func (s *Server) handlePanelDeleteWebsite(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handlePanelAppStore(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"templates": panel.AppStoreTemplates()})
+}
+
+func (s *Server) handlePanelGetStreamSni(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
+	cfg := s.panel.GetStreamSniConfig(r.Context(), nodeID)
+	writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
+}
+
+func (s *Server) handlePanelSaveStreamSni(w http.ResponseWriter, r *http.Request) {
+	var body panel.SaveStreamSniInput
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	body.NodeID = resolveNodeID(r, body.NodeID)
+	cfg, migrated, msg, err := s.panel.SaveStreamSniConfig(r.Context(), body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "OPENRESTY_STREAM_SNI_UPDATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s:%d->%d", cfg.NodeID, cfg.ListenPort, cfg.DefaultPort),
+		Details:  fmt.Sprintf("enabled=%v rules=%d migrated=%d autoMigrate=%v", cfg.Enabled, len(cfg.Rules), migrated, body.AutoMigrate443),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":        cfg,
+		"migratedCount": migrated,
+		"message":       msg,
+	})
 }
 
 // =========================================================================
