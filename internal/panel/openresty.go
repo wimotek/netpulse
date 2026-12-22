@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,16 +15,199 @@ import (
 )
 
 const (
-	defaultOpenRestyBaseDir   = "/opt/netpulse-openresty"
+	defaultOpenRestyBaseDir   = "/data/openresty"
 	defaultOpenRestyImage     = "openresty/openresty:alpine"
 	defaultOpenRestyContainer = "netpulse-openresty"
 )
+
+var reHexContainerID = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
+
+func configuredDataDir() string {
+	d := strings.TrimSpace(os.Getenv("DATA_DIR"))
+	if d == "" {
+		return "/data"
+	}
+	clean, err := SanitizePosixPath(d)
+	if err != nil || clean == "/" {
+		return "/data"
+	}
+	return clean
+}
+
+func resolveDefaultOpenRestyBaseDir() string {
+	if env := strings.TrimSpace(os.Getenv("OPENRESTY_BASE_DIR")); env != "" {
+		if clean, err := SanitizePosixPath(env); err == nil && clean != "/" && !isProtectedSystemPath(clean) {
+			return clean
+		}
+	}
+	return path.Join(configuredDataDir(), "openresty")
+}
+
+func isRunningInContainer() bool {
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/run/.containerenv"); err == nil {
+		return true
+	}
+	return false
+}
+
+func selfContainerID() string {
+	if h, err := os.Hostname(); err == nil {
+		h = strings.TrimSpace(h)
+		if reHexContainerID.MatchString(h) {
+			return h
+		}
+	}
+	if raw, err := os.ReadFile("/proc/self/cgroup"); err == nil {
+		re := regexp.MustCompile(`([a-f0-9]{64})`)
+		if m := re.FindStringSubmatch(string(raw)); len(m) == 2 {
+			return m[1]
+		}
+	}
+	if h, err := os.Hostname(); err == nil {
+		if _, err := ValidateContainerID(h); err == nil {
+			return strings.TrimSpace(h)
+		}
+	}
+	return ""
+}
+
+type dockerAccessCheck struct {
+	available    bool
+	permissionOk bool
+	version      string
+	errMsg       string
+	fixSteps     []string
+}
+
+func (m *Manager) checkDockerAccess(ctx context.Context, nodeID string) dockerAccessCheck {
+	res, err := m.RunNodeBin(ctx, nodeID, "docker", []string{"info", "--format", "{{.ServerVersion}}"}, "", 8*time.Second)
+	combined := strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout))
+	if err != nil && combined == "" {
+		combined = err.Error()
+	}
+	if err == nil && res.ExitCode == 0 && combined != "" && !strings.Contains(strings.ToLower(combined), "permission denied") {
+		return dockerAccessCheck{
+			available:    true,
+			permissionOk: true,
+			version:      combined,
+		}
+	}
+
+	low := strings.ToLower(combined)
+	isLocal := IsLocalNode(nodeID)
+	inContainer := isLocal && isRunningInContainer()
+
+	check := dockerAccessCheck{
+		available:    !strings.Contains(low, "not found") && !strings.Contains(low, "executable file not found"),
+		permissionOk: false,
+		errMsg:       firstNonEmpty(combined, "无法连接到 Docker 守护进程"),
+	}
+
+	if !check.available {
+		check.fixSteps = []string{
+			"当前运行环境未检测到 docker 客户端命令。",
+			"如为 Docker 部署，请确认使用官方镜像（已内置 docker-cli 与 docker-cli-compose）。",
+			"如为宿主机原生部署，请先安装 Docker Engine 与 Docker Compose 插件后再试。",
+		}
+		return check
+	}
+
+	if strings.Contains(low, "permission denied") {
+		if inContainer {
+			check.fixSteps = []string{
+				"确认 docker-compose.yml 已挂载 /var/run/docker.sock:/var/run/docker.sock。",
+				"在宿主机执行 stat -c '%g' /var/run/docker.sock 查看 socket 的 GID，并在环境变量或 compose 中配置对应用户组（如 group_add: [\"<GID>\"] 或重启 NetPulse 让其自动加入附加组）。",
+				"不要直接挂载只读 :ro 的 docker.sock，Docker Compose 需要写入权限。",
+			}
+		} else {
+			check.fixSteps = []string{
+				"在宿主机执行：sudo usermod -aG docker <运行用户>（默认用户为 netpulse）。",
+				"执行 sudo systemctl restart netpulse 使新的 docker 用户组生效。",
+				"也可临时验证：sudo -u netpulse docker info。",
+			}
+		}
+		return check
+	}
+
+	if strings.Contains(low, "no such file or directory") || strings.Contains(low, "cannot connect to the docker daemon") || strings.Contains(low, "connection refused") {
+		if inContainer {
+			check.fixSteps = []string{
+				"在 NetPulse 的 docker-compose.yml volumes 中添加：- /var/run/docker.sock:/var/run/docker.sock。",
+				"确认宿主机 Docker 服务正常运行：sudo systemctl status docker。",
+				"修改后执行 docker compose up -d 重建 NetPulse 容器，然后点击「重新检测」。",
+			}
+		} else {
+			check.fixSteps = []string{
+				"请确认宿主机已安装并启动 Docker：sudo systemctl enable --now docker。",
+				"确认 /var/run/docker.sock 存在且当前运行用户已加入 docker 组。",
+			}
+		}
+		return check
+	}
+
+	check.fixSteps = []string{
+		"检查目标节点 Docker 服务状态：docker info。",
+		"若通过 SSH 管理远程节点，请确认 SSH 用户具备 docker 执行权限。",
+	}
+	return check
+}
+
+func (m *Manager) detectLocalHostDataDir(ctx context.Context, dataDir string, dockerOk bool) string {
+	if override := strings.TrimSpace(os.Getenv("HOST_DATA_DIR")); override != "" {
+		if clean, err := SanitizePosixPath(override); err == nil && clean != "/" && !isProtectedSystemPath(clean) {
+			return clean
+		}
+	}
+	if !isRunningInContainer() {
+		return dataDir
+	}
+	if !dockerOk {
+		return ""
+	}
+	cid := selfContainerID()
+	if cid == "" {
+		return ""
+	}
+	tmpl := fmt.Sprintf(`{{range .Mounts}}{{if eq .Destination "%s"}}{{.Source}}{{end}}{{end}}`, dataDir)
+	res, err := m.RunLocalBin(ctx, "docker", []string{"inspect", "--format", tmpl, cid}, "", nil, 6*time.Second)
+	if err != nil || res.ExitCode != 0 {
+		return ""
+	}
+	src := strings.TrimSpace(res.Stdout)
+	if src == "" {
+		return ""
+	}
+	if clean, err := SanitizePosixPath(src); err == nil && clean != "/" && !isProtectedSystemPath(clean) {
+		return clean
+	}
+	return ""
+}
+
+func resolveOpenRestyHostMountDir(cleanBase, dataDir, hostDataDir string) string {
+	if hostDataDir == "" || hostDataDir == dataDir {
+		return ""
+	}
+	prefix := strings.TrimSuffix(dataDir, "/") + "/"
+	if cleanBase == dataDir {
+		return hostDataDir
+	}
+	if strings.HasPrefix(cleanBase, prefix) {
+		rel := strings.TrimPrefix(cleanBase, prefix)
+		if rel != "" && !strings.Contains(rel, "..") {
+			return path.Join(hostDataDir, rel)
+		}
+	}
+	return ""
+}
 
 // BuildOpenRestyPaths computes the unified single-directory layout under baseDir.
 func BuildOpenRestyPaths(baseDir string) OpenRestyPaths {
 	clean, err := SanitizePosixPath(baseDir)
 	if err != nil || clean == "/" {
-		clean = defaultOpenRestyBaseDir
+		clean = resolveDefaultOpenRestyBaseDir()
 	}
 	return OpenRestyPaths{
 		BaseDir:        clean,
@@ -47,7 +232,7 @@ func (m *Manager) resolveOpenRestyConfig(nodeID string) store.PanelOpenRestyConf
 	}
 	return store.PanelOpenRestyConfig{
 		NodeID:        nodeID,
-		BaseDir:       defaultOpenRestyBaseDir,
+		BaseDir:       resolveDefaultOpenRestyBaseDir(),
 		HTTPPort:      80,
 		HTTPSPort:     443,
 		Image:         defaultOpenRestyImage,
@@ -56,25 +241,51 @@ func (m *Manager) resolveOpenRestyConfig(nodeID string) store.PanelOpenRestyConf
 	}
 }
 
-// GetOpenRestyStatus checks unified OpenResty initialization, Docker container or native binary state, and site count.
+// GetOpenRestyStatus checks unified OpenResty initialization, Docker permission/daemon state, host mount path, and site count.
 func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRestyStatus, error) {
 	cfg := m.resolveOpenRestyConfig(nodeID)
 	paths := BuildOpenRestyPaths(cfg.BaseDir)
 	sites := m.store.ListPanelWebsites(nodeID)
+	isLocal := IsLocalNode(nodeID)
+	inContainer := isLocal && isRunningInContainer()
+	dataDir := configuredDataDir()
+	suggestedBaseDir := resolveDefaultOpenRestyBaseDir()
+	dockerCheck := m.checkDockerAccess(ctx, nodeID)
+
+	hostDataDir := ""
+	hostMountDir := ""
+	if isLocal {
+		hostDataDir = m.detectLocalHostDataDir(ctx, dataDir, dockerCheck.permissionOk)
+		hostMountDir = resolveOpenRestyHostMountDir(paths.BaseDir, dataDir, hostDataDir)
+	}
+	mountSpec := ".:/data/openresty"
+	if hostMountDir != "" {
+		mountSpec = hostMountDir + ":/data/openresty"
+	}
 
 	status := OpenRestyStatus{
-		Config:        cfg,
-		Mode:          "uninitialized",
-		NetworkMode:   "host",
-		ContainerName: cfg.ContainerName,
-		BaseDir:       paths.BaseDir,
-		HTTPPort:      cfg.HTTPPort,
-		HTTPSPort:     cfg.HTTPSPort,
-		Image:         cfg.Image,
-		MountSpec:     ".:/data/openresty",
-		Paths:         paths,
-		SiteCount:     len(sites),
-		WebsiteCount:  len(sites),
+		Config:             cfg,
+		Mode:               "uninitialized",
+		NetworkMode:        "host",
+		ContainerName:      cfg.ContainerName,
+		BaseDir:            paths.BaseDir,
+		DataDir:            dataDir,
+		HostDataDir:        hostDataDir,
+		HostMountDir:       hostMountDir,
+		SuggestedBaseDir:   suggestedBaseDir,
+		IsLocalContainer:   inContainer,
+		DockerAvailable:    dockerCheck.available,
+		DockerPermissionOk: dockerCheck.permissionOk,
+		DockerVersion:      dockerCheck.version,
+		DockerError:        dockerCheck.errMsg,
+		DockerFixSteps:     dockerCheck.fixSteps,
+		HTTPPort:           cfg.HTTPPort,
+		HTTPSPort:          cfg.HTTPSPort,
+		Image:              cfg.Image,
+		MountSpec:          mountSpec,
+		Paths:              paths,
+		SiteCount:          len(sites),
+		WebsiteCount:       len(sites),
 	}
 
 	// Check if mainConfFile exists
@@ -83,20 +294,22 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 		status.Installed = true
 	}
 
-	// Check Docker container status
-	inspectRes, _ := m.RunNodeBin(ctx, nodeID, "docker", []string{"inspect", "--format", "{{.State.Status}}", cfg.ContainerName}, "", 10*time.Second)
-	if inspectRes.ExitCode == 0 && strings.TrimSpace(inspectRes.Stdout) != "" {
-		cs := strings.TrimSpace(inspectRes.Stdout)
-		status.ContainerStatus = cs
-		status.Mode = "docker"
-		status.Installed = true
-		status.Running = cs == "running"
-		if status.Running {
-			if verRes, _ := m.RunNodeBin(ctx, nodeID, "docker", []string{"exec", cfg.ContainerName, "openresty", "-v"}, "", 8*time.Second); verRes.ExitCode == 0 {
-				status.Version = strings.TrimSpace(firstNonEmpty(verRes.Stderr, verRes.Stdout))
+	// Check Docker container status (only if Docker is accessible)
+	if dockerCheck.permissionOk {
+		inspectRes, _ := m.RunNodeBin(ctx, nodeID, "docker", []string{"inspect", "--format", "{{.State.Status}}", cfg.ContainerName}, "", 10*time.Second)
+		if inspectRes.ExitCode == 0 && strings.TrimSpace(inspectRes.Stdout) != "" {
+			cs := strings.TrimSpace(inspectRes.Stdout)
+			status.ContainerStatus = cs
+			status.Mode = "docker"
+			status.Installed = true
+			status.Running = cs == "running"
+			if status.Running {
+				if verRes, _ := m.RunNodeBin(ctx, nodeID, "docker", []string{"exec", cfg.ContainerName, "openresty", "-v"}, "", 8*time.Second); verRes.ExitCode == 0 {
+					status.Version = strings.TrimSpace(firstNonEmpty(verRes.Stderr, verRes.Stdout))
+				}
 			}
+			return status, nil
 		}
-		return status, nil
 	}
 
 	// Check native openresty / nginx
@@ -116,6 +329,7 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 // InitOpenRestyInput configures OpenResty unified directory bootstrap.
 type InitOpenRestyInput struct {
 	BaseDir       string `json:"baseDir"`
+	HostMountDir  string `json:"hostMountDir"`
 	HTTPPort      int    `json:"httpPort"`
 	HTTPSPort     int    `json:"httpsPort"`
 	Image         string `json:"image"`
@@ -127,11 +341,11 @@ type InitOpenRestyInput struct {
 func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOpenRestyInput) (OpenRestyStatus, string, error) {
 	baseDir := strings.TrimSpace(input.BaseDir)
 	if baseDir == "" {
-		baseDir = defaultOpenRestyBaseDir
+		baseDir = resolveDefaultOpenRestyBaseDir()
 	}
 	cleanBase, err := SanitizePosixPath(baseDir)
 	if err != nil || isProtectedSystemPath(cleanBase) {
-		return OpenRestyStatus{}, "", errors.New("无效的 OpenResty 根目录")
+		return OpenRestyStatus{}, "", errors.New("无效的 OpenResty 数据目录")
 	}
 	httpPort := input.HTTPPort
 	if httpPort <= 0 || httpPort > 65535 {
@@ -156,6 +370,32 @@ func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOp
 		return OpenRestyStatus{}, "", errors.New("无效的 OpenResty 容器名称")
 	}
 
+	startNow := input.StartNow == nil || *input.StartNow
+	dockerCheck := m.checkDockerAccess(ctx, nodeID)
+	if startNow && !dockerCheck.permissionOk {
+		detail := dockerCheck.errMsg
+		if len(dockerCheck.fixSteps) > 0 {
+			detail = detail + "；处理建议：" + strings.Join(dockerCheck.fixSteps, " ")
+		}
+		return OpenRestyStatus{}, detail, errors.New("宿主机 Docker 权限检测未通过：" + firstNonEmpty(dockerCheck.errMsg, "无法访问 Docker"))
+	}
+
+	hostMountDir := ""
+	if rawHost := strings.TrimSpace(input.HostMountDir); rawHost != "" {
+		cleanHost, hErr := SanitizePosixPath(rawHost)
+		if hErr != nil || isProtectedSystemPath(cleanHost) {
+			return OpenRestyStatus{}, "", errors.New("无效的宿主机挂载路径")
+		}
+		hostMountDir = cleanHost
+	} else if IsLocalNode(nodeID) && isRunningInContainer() {
+		dataDir := configuredDataDir()
+		hostDataDir := m.detectLocalHostDataDir(ctx, dataDir, dockerCheck.permissionOk)
+		hostMountDir = resolveOpenRestyHostMountDir(cleanBase, dataDir, hostDataDir)
+		if hostMountDir == "" && strings.HasPrefix(cleanBase, strings.TrimSuffix(dataDir, "/")+"/") {
+			return OpenRestyStatus{}, "", errors.New("未能自动识别宿主机 ./data 的绝对路径，请在「宿主机挂载路径」中填写（如 /opt/netpulse/data/openresty），或设置环境变量 HOST_DATA_DIR")
+		}
+	}
+
 	paths := BuildOpenRestyPaths(cleanBase)
 	for _, dir := range []string{paths.BaseDir, paths.ConfDir, paths.HttpConfDir, paths.ConfDDir, paths.DefaultConfDir, paths.SitesConfDir, paths.SitesRootDir, paths.StreamConfDir, paths.CertsDir, paths.LogsDir} {
 		if err := m.MakeDirectory(ctx, nodeID, dir); err != nil {
@@ -167,7 +407,7 @@ func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOp
 	if err := m.WriteFile(ctx, nodeID, paths.MainConfFile, mainConf); err != nil {
 		return OpenRestyStatus{}, "", err
 	}
-	composeYaml := buildOpenRestyComposeYaml(containerName, image, httpPort, httpsPort)
+	composeYaml := buildOpenRestyComposeYaml(containerName, image, httpPort, httpsPort, hostMountDir)
 	if err := m.WriteFile(ctx, nodeID, paths.ComposeFile, composeYaml); err != nil {
 		return OpenRestyStatus{}, "", err
 	}
@@ -186,7 +426,6 @@ func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOp
 	}
 
 	var output string
-	startNow := input.StartNow == nil || *input.StartNow
 	if startNow {
 		res, err := m.RunNodeBin(ctx, nodeID, "docker", []string{"compose", "-f", paths.ComposeFile, "up", "-d"}, paths.BaseDir, 3*time.Minute)
 		if err != nil {
@@ -534,9 +773,14 @@ stream {
 `
 }
 
-func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort int) string {
-	// Single-directory OpenResty mount (.:/data/openresty) consolidating conf/, sites/, certs/, logs/, and docker-compose.yml.
-	// Host networking preserves real client IPs and enables direct proxying to 127.0.0.1 host services.
+func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort int, hostMountDir string) string {
+	// Single-directory OpenResty mount consolidating conf/, sites/, certs/, logs/, and docker-compose.yml.
+	// When NetPulse runs inside a container (./data:/data) and spawns OpenResty via host Docker socket,
+	// hostMountDir points to the real host path (e.g., /path/to/data/openresty) so the host daemon mounts correctly.
+	volumeSrc := "."
+	if strings.TrimSpace(hostMountDir) != "" {
+		volumeSrc = strings.ReplaceAll(strings.TrimSpace(hostMountDir), "'", "''")
+	}
 	return fmt.Sprintf(`services:
   openresty:
     image: %s
@@ -545,9 +789,9 @@ func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort 
     network_mode: host
     # Default site listen ports: HTTP %d / HTTPS %d (configured in /data/openresty/conf/sites/*.conf)
     volumes:
-      - .:/data/openresty
+      - '%s:/data/openresty'
     command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
-`, image, containerName, httpPort, httpsPort)
+`, image, containerName, httpPort, httpsPort, volumeSrc)
 }
 
 func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Activity,
   Bell,
@@ -110,8 +110,10 @@ export const OpsView: React.FC = () => {
   const [mcpTokens, setMcpTokens] = useState<McpTokenItem[]>([]);
   const [mcpLogs, setMcpLogs] = useState<McpAccessLogItem[]>([]);
 
-  // Monitor selection & modal
+  // Monitor selection, help popover & modal
   const [selectedMonId, setSelectedMonId] = useState<string | null>(null);
+  const [showProbeHelp, setShowProbeHelp] = useState(false);
+  const probeHelpRef = useRef<HTMLDivElement | null>(null);
   const [monModalOpen, setMonModalOpen] = useState(false);
   const [editingMon, setEditingMon] = useState<ServiceMonitor | null>(null);
   const [monForm, setMonForm] = useState({
@@ -340,6 +342,62 @@ export const OpsView: React.FC = () => {
     }
     return monitors[0];
   }, [monitors, selectedMonId]);
+
+  const monitorStats = useMemo(() => {
+    const total = monitors.length;
+    const up = monitors.filter((m) => m.status === 'up').length;
+    const issues = monitors.filter((m) => m.status === 'down' || m.status === 'degraded').length;
+    const paused = monitors.filter((m) => !m.enabled).length;
+    const latencies = monitors.filter((m) => typeof m.lastLatencyMs === 'number' && m.lastLatencyMs > 0).map((m) => m.lastLatencyMs as number);
+    const avgLatency = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
+    return { total, up, issues, paused, avgLatency };
+  }, [monitors]);
+
+  useEffect(() => {
+    if (!showProbeHelp) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (probeHelpRef.current && !probeHelpRef.current.contains(e.target as Node)) {
+        setShowProbeHelp(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowProbeHelp(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showProbeHelp]);
+
+  const monitorStats = useMemo(() => {
+    const total = monitors.length;
+    const up = monitors.filter((m) => m.status === 'up').length;
+    const issues = monitors.filter((m) => m.status === 'down' || m.status === 'degraded').length;
+    const paused = monitors.filter((m) => !m.enabled).length;
+    const latencies = monitors.filter((m) => typeof m.lastLatencyMs === 'number' && m.lastLatencyMs > 0).map((m) => m.lastLatencyMs as number);
+    const avgLatency = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
+    return { total, up, issues, paused, avgLatency };
+  }, [monitors]);
+
+  useEffect(() => {
+    if (!showProbeHelp) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (probeHelpRef.current && !probeHelpRef.current.contains(e.target as Node)) {
+        setShowProbeHelp(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowProbeHelp(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showProbeHelp]);
 
   const openMonModal = (m?: ServiceMonitor) => {
     if (m) {
@@ -1104,24 +1162,97 @@ export const OpsView: React.FC = () => {
       {/* ==================== TAB 1: MONITORS ==================== */}
       {tab === 'monitors' && (
         <div className="space-y-4">
+          {/* Compact KPI summary strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">监控总数</div>
+              <div className="text-xl font-semibold tabular-nums text-slate-900 dark:text-white mt-0.5">{monitorStats.total}</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">暂停 {monitorStats.paused} 项</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">在线正常</div>
+              <div className="text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">{monitorStats.up}</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">健康探活通过</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">告警 / 离线</div>
+              <div className={`text-xl font-semibold tabular-nums mt-0.5 ${monitorStats.issues > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+                {monitorStats.issues}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">支持多渠道告警联动</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">平均响应延迟</div>
+              <div className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                {monitorStats.avgLatency}<span className="text-xs font-normal text-slate-400 ml-0.5">ms</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">最近一次探测均值</div>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-xs text-slate-600 dark:text-slate-300">
-                支持自定义 HTTPS 端口（如 <span className="font-mono">https://jp3.wimotek.com:3443</span>）、GET/HEAD 探测（HEAD 返回 405/501 自动回退 GET）、TLS 证书到期预警与双击直接编辑
-              </p>
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>双击监控项可直接编辑</span>
+              <div className="relative" ref={probeHelpRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowProbeHelp((v) => !v)}
+                  aria-label="自定义 HTTPS 端口与 GET / HEAD 探测说明"
+                  aria-expanded={showProbeHelp}
+                  title="自定义 HTTPS 端口与 GET / HEAD 探测说明"
+                  className={`inline-flex items-center justify-center w-6 h-6 rounded-md border transition-colors ${
+                    showProbeHelp
+                      ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-200 dark:hover:border-indigo-800'
+                  }`}
+                >
+                  <Info className="w-3.5 h-3.5" />
+                </button>
+                {showProbeHelp && (
+                  <div
+                    role="dialog"
+                    aria-label="探测说明"
+                    className="absolute left-0 top-8 z-30 w-80 sm:w-96 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-4 space-y-2 text-xs text-slate-600 dark:text-slate-300"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold text-slate-900 dark:text-white">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Info className="w-3.5 h-3.5 text-indigo-500" />
+                        自定义 HTTPS 端口与 GET / HEAD 探测说明
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowProbeHelp(false)}
+                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                        aria-label="关闭说明"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <p className="leading-relaxed">
+                      <strong className="text-slate-800 dark:text-slate-100">HEAD</strong>：只请求响应头、不下载正文，省流量且速度快；若服务端返回 405/501 将自动回退为 GET 重试。
+                    </p>
+                    <p className="leading-relaxed">
+                      <strong className="text-slate-800 dark:text-slate-100">GET</strong>：发起完整 HTTP 请求并检查状态码与响应体，兼容性最好，适合真实页面校验或关键词匹配。
+                    </p>
+                    <p className="leading-relaxed">
+                      若监控非标准端口（如 <span className="font-mono">https://jp3.wimotek.com:3443</span>）使用自签名证书或返回 301/302/401/403，请在编辑弹窗勾选「忽略 TLS/SSL 证书错误」并按实际填写「期望状态码」。
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 onClick={handleCheckAllMonitors}
                 disabled={busy === 'check-all-mon'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy === 'check-all-mon' ? 'animate-spin' : ''}`} />
                 全部立即巡检
               </button>
               <button
                 onClick={() => openMonModal()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" /> 新建监控
               </button>
@@ -1135,7 +1266,7 @@ export const OpsView: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               {/* Left: Grouped & Ungrouped Monitor List */}
-              <div className="lg:col-span-5 space-y-3">
+              <div className="lg:col-span-4 space-y-3">
                 {groupedMonitorEntries.map(([groupName, groupItems]) => (
                   <div
                     key={groupName}
@@ -1146,7 +1277,7 @@ export const OpsView: React.FC = () => {
                         <FolderOpen className="w-3.5 h-3.5 text-indigo-500" />
                         {groupName}
                       </span>
-                      <span className="text-[11px] font-mono text-slate-400">{groupItems.length}</span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">{groupItems.length}</span>
                     </div>
                     <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {groupItems.map((m) => {
@@ -1159,7 +1290,7 @@ export const OpsView: React.FC = () => {
                             title="单击查看详情 · 双击直接编辑"
                             className={`px-3.5 py-2.5 cursor-pointer select-none transition-colors ${
                               isSelected
-                                ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-l-2 border-l-indigo-600'
+                                ? 'bg-indigo-50/80 dark:bg-indigo-950/35'
                                 : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                             }`}
                           >
@@ -1247,7 +1378,7 @@ export const OpsView: React.FC = () => {
                             title="单击查看详情 · 双击直接编辑"
                             className={`px-3.5 py-2.5 cursor-pointer select-none transition-colors ${
                               isSelected
-                                ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-l-2 border-l-indigo-600'
+                                ? 'bg-indigo-50/80 dark:bg-indigo-950/35'
                                 : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                             }`}
                           >
@@ -1320,7 +1451,7 @@ export const OpsView: React.FC = () => {
               </div>
 
               {/* Right: Monitor Detail Card (double-click to edit) */}
-              <div className="lg:col-span-7 space-y-3">
+              <div className="lg:col-span-8 space-y-3">
                 {selectedMonitor && (
                   <div
                     onDoubleClick={(e) => handleMonitorDoubleClick(e, selectedMonitor)}
@@ -1473,23 +1604,6 @@ export const OpsView: React.FC = () => {
                     </div>
                   </div>
                 )}
-
-                {/* Concise GET vs HEAD & custom HTTPS port tip */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-4 py-3 text-xs text-slate-600 dark:text-slate-400 space-y-1">
-                  <div className="font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
-                    <Info className="w-3.5 h-3.5 text-indigo-500" />
-                    自定义 HTTPS 端口与 GET / HEAD 探测说明
-                  </div>
-                  <p>
-                    <strong className="text-slate-700 dark:text-slate-200">HEAD</strong>：只请求响应头、不下载正文，省流量且速度快，适合大页面或静态站；若服务端返回 405/501 将自动回退为 GET 重试。
-                  </p>
-                  <p>
-                    <strong className="text-slate-700 dark:text-slate-200">GET</strong>：发起完整 HTTP 请求并检查状态码与响应体，兼容性最好，适合真实页面校验或关键词匹配。
-                  </p>
-                  <p>
-                    若监控非标准端口（如 <span className="font-mono">https://jp3.wimotek.com:3443</span>）使用自签名证书或返回 301/302/401/403，请在编辑弹窗勾选「忽略 TLS/SSL 证书错误」并按实际填写「期望状态码」。
-                  </p>
-                </div>
               </div>
             </div>
           )}

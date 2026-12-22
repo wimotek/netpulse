@@ -117,13 +117,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'dir-openresty',
         group: '快捷目录',
-        label: '悬浮打开 /opt/netpulse-openresty',
-        hint: 'OpenResty 单目录结构 (.:/data/openresty)',
+        label: '悬浮打开 /data/openresty',
+        hint: 'OpenResty 统一目录 (./data/openresty)',
         icon: FolderOpen,
         onSelect: () =>
           onToggleFloatingFiles
-            ? onToggleFloatingFiles('/opt/netpulse-openresty')
-            : onOpenPathInFiles('/opt/netpulse-openresty'),
+            ? onToggleFloatingFiles('/data/openresty')
+            : onOpenPathInFiles('/data/openresty'),
       },
       { id: 'dir-data', group: '快捷目录', label: '打开 /data', hint: 'NetPulse 持久化数据目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/data') },
       { id: 'dir-etc', group: '快捷目录', label: '打开 /etc', hint: 'Linux 系统配置目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/etc') },

@@ -873,7 +873,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
 
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">
                 <tr>
                   <th className="py-2.5 pl-3 pr-2 w-8">
                     <input
@@ -883,10 +883,10 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                       aria-label="全选容器"
                     />
                   </th>
-                  <th className="py-2.5 px-3 font-medium">容器名称 / 备注</th>
+                  <th className="py-2.5 px-3 font-medium min-w-[240px]">容器名称 / 备注</th>
                   <th className="py-2.5 px-3 font-medium">状态</th>
-                  <th className="py-2.5 px-3 font-medium">镜像 / 自动更新</th>
-                  <th className="py-2.5 px-3 font-medium">端口与网络</th>
+                  <th className="py-2.5 px-3 font-medium min-w-[200px]">镜像 / 自动更新</th>
+                  <th className="py-2.5 px-3 font-medium min-w-[180px]">端口与网络</th>
                   <th className="py-2.5 px-3 font-medium text-right">生命周期与运维</th>
                 </tr>
               </thead>
@@ -910,27 +910,32 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                         />
                       </td>
                       <td className="py-2.5 px-3 align-top">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => void togglePin(c)}
                             title={isPinned ? '取消置顶' : '置顶容器'}
-                            className={`p-0.5 rounded transition-colors ${
+                            className={`p-0.5 rounded shrink-0 transition-colors ${
                               isPinned ? 'text-blue-600 dark:text-blue-400' : 'text-slate-300 dark:text-slate-600 hover:text-slate-500'
                             }`}
                           >
                             <Pin className="w-3.5 h-3.5" />
                           </button>
-                          <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{c.name}</span>
-                          <span className="font-mono text-[11px] text-slate-400">{c.shortId || c.id.slice(0, 12)}</span>
+                          <span
+                            className="font-mono font-semibold text-slate-900 dark:text-slate-100 max-w-[260px] xl:max-w-[340px] 2xl:max-w-[460px] truncate"
+                            title={c.name}
+                          >
+                            {c.name}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 shrink-0">{c.shortId || c.id.slice(0, 12)}</span>
                           {isHidden && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px] shrink-0">
                               已隐藏
                             </span>
                           )}
                         </div>
                         {editingRemarkKey === key ? (
-                          <div className="flex items-center gap-1 mt-1">
+                          <div className="flex items-center gap-1 mt-1 whitespace-nowrap">
                             <input
                               value={remarkDraft}
                               onChange={(e) => setRemarkDraft(e.target.value)}
@@ -940,14 +945,14 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                               }}
                               placeholder="输入备注..."
                               autoFocus
-                              className="h-6 px-2 w-44 rounded border border-blue-400 bg-white dark:bg-slate-950 text-[11px]"
+                              className="h-6 px-2 w-48 rounded border border-blue-400 bg-white dark:bg-slate-950 text-[11px]"
                             />
                             <button type="button" onClick={() => void saveRemark(key)} className="text-[11px] text-blue-600 hover:underline">保存</button>
                             <button type="button" onClick={() => setEditingRemarkKey(null)} className="text-[11px] text-slate-400 hover:underline">取消</button>
                           </div>
                         ) : (
-                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span>{remark || '无备注'}</span>
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            <span className="max-w-[260px] xl:max-w-[360px] truncate" title={remark || ''}>{remark || '无备注'}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -955,7 +960,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                                 setRemarkDraft(remark);
                               }}
                               title="编辑备注"
-                              className="text-slate-400 hover:text-blue-600"
+                              className="text-slate-400 hover:text-blue-600 shrink-0"
                             >
                               <Edit3 className="w-3 h-3" />
                             </button>
@@ -969,14 +974,14 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                         <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">{c.status}</div>
                       </td>
                       <td className="py-2.5 px-3 align-top">
-                        <div className="font-mono text-slate-600 dark:text-slate-300 max-w-[220px] truncate" title={c.image}>
+                        <div className="font-mono text-slate-600 dark:text-slate-300 max-w-[240px] xl:max-w-[320px] 2xl:max-w-[420px] truncate" title={c.image}>
                           {c.image}
                         </div>
                         <button
                           type="button"
                           onClick={() => void toggleAutoUpdate(c)}
-                          title="切换是否自动更新该容器镜像"
-                          className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                          title="开启后点击上方「检查自动更新」将手动拉取最新镜像（不自动销毁/重建容器）"
+                          className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap transition-colors ${
                             isAutoUpdate
                               ? 'border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
                               : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -987,10 +992,10 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                         </button>
                       </td>
                       <td className="py-2.5 px-3 align-top">
-                        <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 max-w-[230px] truncate" title={c.ports || ''}>
+                        <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 max-w-[240px] xl:max-w-[320px] 2xl:max-w-[420px] truncate" title={c.ports || ''}>
                           {c.ports || '无公开端口映射'}
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                        <div className="text-[11px] text-slate-400 font-mono mt-0.5 whitespace-nowrap">
                           网络: {formatNetworks(c.networks)}
                         </div>
                       </td>

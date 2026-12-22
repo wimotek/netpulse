@@ -26,6 +26,7 @@ import {
   Terminal,
   Power,
   FileCode2,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type {
@@ -93,7 +94,8 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const [initOrForm, setInitOrForm] = useState({
     httpPort: 80,
     httpsPort: 443,
-    baseDir: '/opt/netpulse-openresty',
+    baseDir: '/data/openresty',
+    hostMountDir: '',
     image: 'openresty/openresty:alpine',
   });
 
@@ -143,7 +145,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
     challengeType: 'dns' as 'dns' | 'http',
     dnsProviderId: '',
     webrootNodeId: nodeId,
-    webrootPath: '/opt/netpulse-openresty/sites',
+    webrootPath: '/data/openresty/sites',
     keyAlgorithm: 'ec-256',
     autoRenew: true,
     renewBeforeDays: 30,
@@ -246,6 +248,16 @@ export const PanelView: React.FC<PanelViewProps> = ({
         apiRequest<DnsProvider[]>('/api/dns/providers').catch(() => []),
       ]);
       setOpenresty(orRes.status || null);
+      if (orRes.status) {
+        setInitOrForm((prev) => ({
+          ...prev,
+          httpPort: orRes.status.httpPort || prev.httpPort,
+          httpsPort: orRes.status.httpsPort || prev.httpsPort,
+          baseDir: orRes.status.baseDir || orRes.status.suggestedBaseDir || '/data/openresty',
+          hostMountDir: orRes.status.hostMountDir || (orRes.status.hostDataDir ? `${orRes.status.hostDataDir.replace(/\/$/, '')}/openresty` : ''),
+          image: orRes.status.image || prev.image,
+        }));
+      }
       setWebsites(siteRes.websites || []);
       setAllWebsites(allSiteRes.websites || siteRes.websites || []);
       setCerts(certRes.certificates || []);
@@ -265,20 +277,38 @@ export const PanelView: React.FC<PanelViewProps> = ({
 
   // ==================== OpenResty & Websites ====================
 
+  const openInitOpenRestyModal = () => {
+    const base = openresty?.baseDir || openresty?.suggestedBaseDir || '/data/openresty';
+    const guessedHost =
+      openresty?.hostMountDir ||
+      (openresty?.hostDataDir && base.startsWith((openresty.dataDir || '/data').replace(/\/$/, '') + '/')
+        ? `${openresty.hostDataDir.replace(/\/$/, '')}${base.slice((openresty.dataDir || '/data').replace(/\/$/, '').length)}`
+        : '');
+    setInitOrForm({
+      httpPort: openresty?.httpPort || 80,
+      httpsPort: openresty?.httpsPort || 443,
+      baseDir: base,
+      hostMountDir: guessedHost,
+      image: openresty?.image || 'openresty/openresty:alpine',
+    });
+    setInitOpenRestyModal(true);
+  };
+
   const handleInitOpenResty = async () => {
     setBusy('init-or');
     try {
-      const res = await apiRequest<{ output?: string }>('/api/panel/openresty/init', {
+      const res = await apiRequest<{ output?: string; error?: string }>('/api/panel/openresty/init', {
         method: 'POST',
         body: JSON.stringify({
           nodeId,
           httpPort: Number(initOrForm.httpPort) || 80,
           httpsPort: Number(initOrForm.httpsPort) || 443,
           baseDir: initOrForm.baseDir.trim(),
+          hostMountDir: initOrForm.hostMountDir.trim(),
           image: initOrForm.image.trim(),
         }),
       });
-      notify('success', res.output || 'OpenResty (Host 网络模式) 初始化完成');
+      notify('success', res.output || 'OpenResty (Host 网络模式) 初始化并启动完成');
       setInitOpenRestyModal(false);
       await loadData();
     } catch (e: any) {
@@ -304,7 +334,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   };
 
   const openSiteModal = (site?: PanelWebsite) => {
-    const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+    const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
     if (site) {
       setEditingSitePaths({
         rootDir: site.rootDir || `${baseDir}/sites/${site.primaryDomain}`,
@@ -1011,61 +1041,122 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-slate-500 dark:text-slate-400">
                 <span>容器: {openresty?.containerName || 'netpulse-openresty'}</span>
-                <span>目录: {openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty'}</span>
-                <span>单卷挂载: {openresty?.mountSpec || '.:/data/openresty'}</span>
+                <span>目录: {openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty'}</span>
+                <span>挂载: {openresty?.mountSpec || './data/openresty:/data/openresty'}</span>
                 <span>
                   监听: HTTP :{openresty?.httpPort || 80} / HTTPS :{openresty?.httpsPort || 443}
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                单目录收口：conf/ · http.d/ · sites/ · stream.d/ · certs/ · logs/ 与 docker-compose.yml 统一位于宿主机根目录，支持共用443端口 SNI 分流
+                数据目录归于 <span className="font-mono">./data/openresty</span>（容器内 <span className="font-mono">{openresty?.baseDir || '/data/openresty'}</span>），集中存放 conf/ · http.d/ · sites/ · stream.d/ · certs/ · logs/ 与 docker-compose.yml，支持共用 443 端口 SNI 分流
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => openPopupFiles(openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                onClick={() => openPopupFiles(openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 <FolderOpen className="w-3.5 h-3.5" /> 弹出配置目录
               </button>
               <button
                 type="button"
                 onClick={() => setNginxTunerModal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 <FileCode2 className="w-3.5 h-3.5" /> 优化 nginx.conf
               </button>
               <button
                 type="button"
                 onClick={() => setSharedPort443Modal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 whitespace-nowrap"
               >
                 <Layers className="w-3.5 h-3.5" /> 共用443端口
               </button>
               <button
                 onClick={handleReloadOpenResty}
                 disabled={busy === 'reload-or'}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 <RotateCw className={`w-3.5 h-3.5 ${busy === 'reload-or' ? 'animate-spin' : ''}`} />
                 校验并热重载
               </button>
               <button
-                onClick={() => setInitOpenRestyModal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                onClick={openInitOpenRestyModal}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 whitespace-nowrap"
               >
                 <Network className="w-3.5 h-3.5" />
-                {openresty?.installed ? '重建 / 调整端口' : '一键初始化 (Host 网络)'}
+                {openresty?.installed ? '重建 / 调整端口' : '安装 OpenResty'}
               </button>
               <button
                 onClick={() => openSiteModal()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" /> 新建网站
               </button>
             </div>
           </div>
+
+          {/* Not-installed prompt + host Docker permission pre-check */}
+          {!loading && openresty && !openresty.installed && (
+            <div
+              className={`rounded-xl border p-4 space-y-3 ${
+                openresty.dockerPermissionOk === false
+                  ? 'border-amber-300 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/25'
+                  : 'border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/20'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                    {openresty.dockerPermissionOk === false ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span>检测到当前节点尚未安装 OpenResty</span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    {openresty.dockerPermissionOk === false
+                      ? '安装前检测宿主机 Docker 权限未通过，请先按以下步骤修复权限后再直接安装：'
+                      : `宿主机 Docker 权限检测通过${openresty.dockerVersion ? `（Docker ${openresty.dockerVersion}）` : ''}，可一键在宿主机 ./data/openresty 部署 Host 网络模式的 OpenResty 网关。`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void loadData()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> 重新检测
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openInitOpenRestyModal}
+                    disabled={openresty.dockerPermissionOk === false}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" /> 直接安装 OpenResty
+                  </button>
+                </div>
+              </div>
+
+              {openresty.dockerPermissionOk === false && (
+                <div className="space-y-1.5 pt-2 border-t border-amber-200/80 dark:border-amber-900/50 text-xs">
+                  {openresty.dockerError && (
+                    <div className="font-mono text-[11px] text-amber-800 dark:text-amber-300 break-all">
+                      检测详情：{openresty.dockerError}
+                    </div>
+                  )}
+                  <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-200">
+                    {(openresty.dockerFixSteps || []).map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Websites Table */}
           {websites.length === 0 ? (
@@ -1137,7 +1228,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
                               openPopupFiles(site.rootDir || `${base}/sites/${site.primaryDomain}`);
                             }}
                             className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -1148,7 +1239,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
                               const confPath = site.confPath || `${base}/conf/sites/${site.primaryDomain}.conf`;
                               const confDir = confPath.slice(0, confPath.lastIndexOf('/')) || `${base}/conf/sites`;
                               openPopupFiles(confDir, confPath);
@@ -1478,15 +1569,51 @@ export const PanelView: React.FC<PanelViewProps> = ({
       {/* ==================== MODAL: INIT OPENRESTY ==================== */}
       {initOpenRestyModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 space-y-4 text-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-                初始化 OpenResty（Host 网络模式）
+                {openresty?.installed ? '重建 / 调整 OpenResty（Host 网络）' : '安装 OpenResty（Host 网络模式）'}
               </h3>
               <button onClick={() => setInitOpenRestyModal(false)} className="text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div
+              className={`rounded-lg border px-3 py-2.5 space-y-1.5 ${
+                openresty?.dockerPermissionOk === false
+                  ? 'border-amber-300 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200'
+                  : 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 font-medium">
+                <span className="inline-flex items-center gap-1.5">
+                  {openresty?.dockerPermissionOk === false ? (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  {openresty?.dockerPermissionOk === false
+                    ? '宿主机 Docker 权限检测未通过'
+                    : `宿主机 Docker 权限正常${openresty?.dockerVersion ? `（v${openresty.dockerVersion}）` : ''}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadData()}
+                  className="text-[11px] underline shrink-0"
+                >
+                  重新检测
+                </button>
+              </div>
+              {openresty?.dockerPermissionOk === false && (
+                <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200">
+                  {(openresty.dockerFixSteps || []).map((step, idx) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ol>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-500 mb-1">HTTP 端口</label>
@@ -1508,12 +1635,27 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-slate-500 mb-1">宿主机挂载根目录</label>
+              <label className="block text-slate-500 mb-1">NetPulse 数据目录（推荐位于 ./data/openresty）</label>
               <input
                 value={initOrForm.baseDir}
                 onChange={(e) => setInitOrForm({ ...initOrForm, baseDir: e.target.value })}
+                placeholder="/data/openresty"
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
               />
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">
+                宿主机真实挂载路径（Docker 容器部署时自动识别，可手动覆盖）
+              </label>
+              <input
+                value={initOrForm.hostMountDir}
+                onChange={(e) => setInitOrForm({ ...initOrForm, hostMountDir: e.target.value })}
+                placeholder={openresty?.hostDataDir ? `${openresty.hostDataDir}/openresty` : '例如 /opt/netpulse/data/openresty（留空自动探测）'}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                OpenResty 以 <span className="font-mono">network_mode: host</span> 启动时，Compose 将把该宿主机路径挂载到容器内 <span className="font-mono">/data/openresty</span>。
+              </p>
             </div>
             <div>
               <label className="block text-slate-500 mb-1">容器镜像</label>
@@ -1532,10 +1674,10 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </button>
               <button
                 onClick={handleInitOpenResty}
-                disabled={busy === 'init-or'}
-                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                disabled={busy === 'init-or' || openresty?.dockerPermissionOk === false}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                确认部署
+                {busy === 'init-or' ? '部署中...' : openresty?.installed ? '确认重建' : '确认安装并启动'}
               </button>
             </div>
           </div>
@@ -1714,7 +1856,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(() => {
-                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
                   const domain = siteForm.primaryDomain.trim();
                   const targetRoot = editingSitePaths.rootDir || (domain ? `${base}/sites/${domain}` : `${base}/sites`);
                   const targetConf = editingSitePaths.confPath || (domain ? `${base}/conf/sites/${domain}.conf` : `${base}/conf/nginx.conf`);

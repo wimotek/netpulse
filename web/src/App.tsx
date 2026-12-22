@@ -132,7 +132,7 @@ export const App: React.FC = () => {
   // Global floating windows (Alt+T Terminal, Alt+F File Browser)
   const [floatingTerminalOpen, setFloatingTerminalOpen] = useState(false);
   const [floatingFilesOpen, setFloatingFilesOpen] = useState(false);
-  const [floatingFilesDir, setFloatingFilesDir] = useState<string>('/opt/netpulse-openresty');
+  const [floatingFilesDir, setFloatingFilesDir] = useState<string>('/data/openresty');
   const [floatingFilesFile, setFloatingFilesFile] = useState<string | undefined>(undefined);
   const [topWindow, setTopWindow] = useState<'terminal' | 'files'>('terminal');
 
@@ -570,7 +570,7 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 w-full">
           {section === 'overview' && (
             <OverviewView
               nodeId={nodeId}

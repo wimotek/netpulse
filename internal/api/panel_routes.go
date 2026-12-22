@@ -237,26 +237,37 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 	}
 	results := make([]updateCheck, 0, len(targets))
 	containers, err := s.panel.ListContainers(r.Context(), nodeID, true)
-	byID := map[string]panel.DockerContainer{}
+	byKey := map[string]panel.DockerContainer{}
 	if err == nil {
 		for _, c := range containers {
-			byID[c.ID] = c
+			byKey[c.ID] = c
 			if len(c.ID) >= 12 {
-				byID[c.ID[:12]] = c
+				byKey[c.ID[:12]] = c
+			}
+			if c.Name != "" {
+				byKey[c.Name] = c
 			}
 		}
 	}
+	checkedCount := 0
+	errorCount := 0
 	for _, id := range targets {
-		c, found := byID[id]
+		c, found := byKey[id]
 		if !found {
-			results = append(results, updateCheck{ID: id, Status: "skipped", Message: "未找到容器"})
+			results = append(results, updateCheck{ID: id, Name: id, Status: "skipped", Message: "未找到容器"})
 			continue
 		}
 		if _, pullErr := s.panel.PullImage(r.Context(), nodeID, c.Image); pullErr != nil {
+			errorCount++
 			results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "error", Message: pullErr.Error()})
 			continue
 		}
-		results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "checked", Message: "镜像已拉取至最新"})
+		checkedCount++
+		results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "checked", Message: "镜像已拉取至最新（需手动重建容器以应用新镜像）"})
+	}
+	msg := "当前暂无开启自动更新的容器"
+	if len(targets) > 0 {
+		msg = fmt.Sprintf("已完成 %d/%d 个容器的镜像拉取检查（失败 %d 个）；为保障业务稳定，请确认后手动重建容器以应用新镜像", checkedCount, len(targets), errorCount)
 	}
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "panel",
@@ -265,9 +276,9 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 		Actor:    actorFromRequest(r),
 		IP:       clientIP(r),
 		Target:   nodeID,
-		Details:  fmt.Sprintf("Checked image updates for %d container(s)", len(results)),
+		Details:  fmt.Sprintf("Checked image updates for %d container(s), pulled=%d errors=%d", len(results), checkedCount, errorCount),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": len(results), "results": results})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": len(results), "pulled": checkedCount, "errors": errorCount, "results": results, "message": msg})
 }
 
 func (s *Server) handlePanelListRepos(w http.ResponseWriter, _ *http.Request) {

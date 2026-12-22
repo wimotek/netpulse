@@ -40,7 +40,7 @@ func EnsureNonRoot() error {
 	}
 	openrestyDir := firstNonEmptyEnv("OPENRESTY_BASE_DIR")
 	if openrestyDir == "" {
-		openrestyDir = "/opt/netpulse-openresty"
+		openrestyDir = filepath.Join(dataDir, "openresty")
 	}
 	tlsCertDir := firstNonEmptyEnv("TLS_CERT_DIR")
 	if tlsCertDir == "" {

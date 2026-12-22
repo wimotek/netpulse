@@ -18,7 +18,7 @@ NetPulse 是一个基于 **Go 1.24 单二进制 + 嵌入式 React 前端 (`go:em
 
 ## 部署方式一：Docker Compose（推荐，支持管理宿主机 Docker）
 
-本方式内置 `docker-cli` 与 `docker-cli-compose`，挂载宿主机 `/var/run/docker.sock` 与 `/opt/netpulse-openresty` 后，容器以非 root 身份自动获得宿主机 Docker 权限，并可一键拉起 **`network_mode: host`** 模式的 OpenResty 网关。
+本方式内置 `docker-cli` 与 `docker-cli-compose`，挂载宿主机 `/var/run/docker.sock` 与 `./data:/data` 后，容器以非 root 身份自动获得宿主机 Docker 权限，并可一键拉起 **`network_mode: host`** 模式的 OpenResty 网关（配置自动收口至宿主机 `./data/openresty`）。
 
 ```bash
 # 1. 复制环境变量模板并按需修改端口、PUID/PGID 或安全入口
@@ -29,9 +29,8 @@ docker compose up -d
 ```
 
 核心挂载说明（详见 `docker-compose.yml`）：
+- `./data:/data`：加密状态库、审计日志、备份快照与 OpenResty 网关目录（容器内 `/data/openresty`，对应宿主机 `./data/openresty`）统一持久化卷；启动 OpenResty 时会自动通过 `docker inspect` 识别 `./data` 的宿主机真实路径（亦可用 `HOST_DATA_DIR` 手动覆盖）。
 - `/var/run/docker.sock:/var/run/docker.sock`：宿主机 Docker 控制通道（Go 主程序启动时通过内核 `Setgroups`/`Setgid`/`Setuid` 自动识别 socket GID 并以非 root 身份运行，无需任何 shell 入口脚本或 `su-exec`）。
-- `/opt/netpulse-openresty:/opt/netpulse-openresty`：宿主机与容器保持**完全一致路径**，确保 Docker-out-of-Docker 启动 OpenResty Compose（`.:/data/openresty`）时宿主机挂载路径准确解析。
-- `netpulse_data:/data`：加密状态库、审计日志与备份快照持久化卷。
 
 ---
 

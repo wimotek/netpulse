@@ -237,23 +237,33 @@ type OpenRestyPaths struct {
 
 // OpenRestyStatus matches frontend OpenRestyStatus (both flat and nested config/paths fields).
 type OpenRestyStatus struct {
-	Config          store.PanelOpenRestyConfig `json:"config"`
-	Initialized     bool                       `json:"initialized"`
-	Installed       bool                       `json:"installed"`
-	Running         bool                       `json:"running"`
-	Mode            string                     `json:"mode"` // "docker" | "native" | "uninitialized"
-	NetworkMode     string                     `json:"networkMode,omitempty"`
-	Version         string                     `json:"version,omitempty"`
-	ContainerStatus string                     `json:"containerStatus,omitempty"`
-	ContainerName   string                     `json:"containerName"`
-	BaseDir         string                     `json:"baseDir"`
-	HTTPPort        int                        `json:"httpPort"`
-	HTTPSPort       int                        `json:"httpsPort"`
-	Image           string                     `json:"image"`
-	MountSpec       string                     `json:"mountSpec"`
-	Paths           OpenRestyPaths             `json:"paths"`
-	SiteCount       int                        `json:"siteCount"`
-	WebsiteCount    int                        `json:"websiteCount"`
+	Config             store.PanelOpenRestyConfig `json:"config"`
+	Initialized        bool                       `json:"initialized"`
+	Installed          bool                       `json:"installed"`
+	Running            bool                       `json:"running"`
+	Mode               string                     `json:"mode"` // "docker" | "native" | "uninitialized"
+	NetworkMode        string                     `json:"networkMode,omitempty"`
+	Version            string                     `json:"version,omitempty"`
+	ContainerStatus    string                     `json:"containerStatus,omitempty"`
+	ContainerName      string                     `json:"containerName"`
+	BaseDir            string                     `json:"baseDir"`
+	DataDir            string                     `json:"dataDir,omitempty"`
+	HostDataDir        string                     `json:"hostDataDir,omitempty"`
+	HostMountDir       string                     `json:"hostMountDir,omitempty"`
+	SuggestedBaseDir   string                     `json:"suggestedBaseDir,omitempty"`
+	IsLocalContainer   bool                       `json:"isLocalContainer,omitempty"`
+	DockerAvailable    bool                       `json:"dockerAvailable"`
+	DockerPermissionOk bool                       `json:"dockerPermissionOk"`
+	DockerVersion      string                     `json:"dockerVersion,omitempty"`
+	DockerError        string                     `json:"dockerError,omitempty"`
+	DockerFixSteps     []string                   `json:"dockerFixSteps,omitempty"`
+	HTTPPort           int                        `json:"httpPort"`
+	HTTPSPort          int                        `json:"httpsPort"`
+	Image              string                     `json:"image"`
+	MountSpec          string                     `json:"mountSpec"`
+	Paths              OpenRestyPaths             `json:"paths"`
+	SiteCount          int                        `json:"siteCount"`
+	WebsiteCount       int                        `json:"websiteCount"`
 }
 
 // AppTemplate matches frontend PanelAppTemplate.

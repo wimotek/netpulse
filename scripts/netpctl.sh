@@ -38,7 +38,7 @@ load_env() {
   HTTPS_PORT="3443"
   DATA_DIR="/opt/netpulse/data"
   TLS_CERT_DIR="/opt/netpulse/certs"
-  OPENRESTY_BASE_DIR="/opt/netpulse-openresty"
+  OPENRESTY_BASE_DIR="/opt/netpulse/data/openresty"
   SECURITY_ENTRANCE=""
   if [[ -f "$ENV_FILE" ]]; then
     while IFS='=' read -r k v; do

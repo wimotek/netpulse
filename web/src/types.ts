@@ -588,6 +588,16 @@ export interface OpenRestyStatus {
   containerStatus?: string;
   containerName: string;
   baseDir: string;
+  dataDir?: string;
+  hostDataDir?: string;
+  hostMountDir?: string;
+  suggestedBaseDir?: string;
+  isLocalContainer?: boolean;
+  dockerAvailable?: boolean;
+  dockerPermissionOk?: boolean;
+  dockerVersion?: string;
+  dockerError?: string;
+  dockerFixSteps?: string[];
   httpPort: number;
   httpsPort: number;
   image: string;

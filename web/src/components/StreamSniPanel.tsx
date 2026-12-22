@@ -307,7 +307,7 @@ export const StreamSniPanel: React.FC<StreamSniPanelProps> = ({
               type="button"
               onClick={() => {
                 const targetFile = config.enabled ? config.confPath : `${config.confPath}.disabled`;
-                const dir = config.confPath.slice(0, config.confPath.lastIndexOf('/')) || '/opt/netpulse-openresty/conf/stream.d';
+                const dir = config.confPath.slice(0, config.confPath.lastIndexOf('/')) || '/data/openresty/conf/stream.d';
                 onOpenFloatingFiles(dir, targetFile);
               }}
               className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -584,7 +584,7 @@ export const NginxTunerPanel: React.FC<NginxTunerPanelProps> = ({
   onNotify,
   onChanged,
 }) => {
-  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse-openresty';
+  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
   const mainConfPath = openresty?.paths?.mainConfFile || `${baseDir}/conf/nginx.conf`;
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);

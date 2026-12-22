@@ -51,7 +51,7 @@ ENV PUID=1000 \
     HTTPS_PORT=3443 \
     DATA_DIR=/data \
     TLS_CERT_DIR=/certs \
-    OPENRESTY_BASE_DIR=/opt/netpulse-openresty
+    OPENRESTY_BASE_DIR=/data/openresty
 
 RUN apk add --no-cache \
       ca-certificates \
@@ -61,13 +61,13 @@ RUN apk add --no-cache \
       docker-cli-compose \
   && addgroup -S -g 1000 netpulse \
   && adduser -S -u 1000 -G netpulse -h /app -s /sbin/nologin netpulse \
-  && mkdir -p /data/certs /certs /opt/netpulse-openresty \
-  && chown -R 1000:1000 /app /data /opt/netpulse-openresty
+  && mkdir -p /data/certs /data/openresty /certs \
+  && chown -R 1000:1000 /app /data
 
 COPY --from=go-builder --chown=1000:1000 /out/netpulse /usr/local/bin/netpulse
 RUN chmod +x /usr/local/bin/netpulse
 
-VOLUME ["/data", "/certs", "/opt/netpulse-openresty"]
+VOLUME ["/data", "/certs"]
 EXPOSE 3000 3443
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
