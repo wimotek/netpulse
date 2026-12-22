@@ -419,6 +419,7 @@ func (m *Manager) getSSHClient(nodeID string) (*ssh.Client, error) {
 	var authMethods []ssh.AuthMethod
 	if profile.AuthType == "privateKey" && strings.TrimSpace(sec.PrivateKey) != "" {
 		var signer ssh.Signer
+		var err error
 		if sec.Passphrase != "" {
 			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(sec.PrivateKey), []byte(sec.Passphrase))
 		} else {
