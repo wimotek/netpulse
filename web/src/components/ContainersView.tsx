@@ -24,21 +24,56 @@ import {
   Check,
   X,
   Edit3,
+  Eye,
+  EyeOff,
+  ArrowUpCircle,
+  Settings,
+  Database,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import {
+  ComposeTemplatesPanel,
+  DockerSettingsPanel,
+  RepositoriesPanel,
+} from './DockerExtrasPanels';
 import type {
   AppStoreTemplate,
   ComposeStackItem,
+  ComposeTemplateItem,
   ContainerPrefs,
   DockerContainerItem,
+  DockerDaemonSettings,
   DockerExecRequest,
   DockerImageItem,
   DockerNetworkItem,
+  DockerRepositoryItem,
   DockerVolumeItem,
   PanelNode,
 } from '../types';
 
-type ContainerTab = 'containers' | 'compose' | 'images' | 'volumes' | 'networks' | 'appstore';
+type ContainerTab = 'containers' | 'compose' | 'images' | 'networks' | 'volumes' | 'repos' | 'templates' | 'settings';
+
+const DEFAULT_DOCKER_SETTINGS: DockerDaemonSettings = {
+  running: true,
+  enabled: true,
+  version: '29.1.3',
+  registryMirrors: [],
+  insecureRegistries: [],
+  ipv6: false,
+  logOptionEnabled: false,
+  logDriver: 'json-file',
+  logMaxSize: '100m',
+  logMaxFile: '3',
+  iptables: true,
+  nvidiaGpuSupport: false,
+  liveRestore: false,
+  cgroupDriver: 'cgroupfs',
+  unixSocket: 'unix:///var/run/docker.sock',
+  dataRoot: '/var/lib/docker',
+  storageDriver: 'overlay2',
+  dns: [],
+  defaultAddressPools: [],
+};
 
 interface ContainersViewProps {
   nodeId: string;
@@ -97,16 +132,20 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   const [containers, setContainers] = useState<DockerContainerItem[]>([]);
-  const [prefs, setPrefs] = useState<ContainerPrefs>({ pinned: [], hidden: [], remarks: {} });
+  const [prefs, setPrefs] = useState<ContainerPrefs>({ pinned: [], hidden: [], autoUpdate: [], remarks: {} });
   const [images, setImages] = useState<DockerImageItem[]>([]);
   const [volumes, setVolumes] = useState<DockerVolumeItem[]>([]);
   const [networks, setNetworks] = useState<DockerNetworkItem[]>([]);
   const [stacks, setStacks] = useState<ComposeStackItem[]>([]);
   const [apps, setApps] = useState<AppStoreTemplate[]>([]);
+  const [repos, setRepos] = useState<DockerRepositoryItem[]>([]);
+  const [composeTemplates, setComposeTemplates] = useState<ComposeTemplateItem[]>([]);
+  const [dockerSettings, setDockerSettings] = useState<DockerDaemonSettings>(DEFAULT_DOCKER_SETTINGS);
 
   // Filtering & Selection
   const [search, setSearch] = useState('');
-  const [stateFilter, setStateFilter] = useState<'all' | 'running' | 'stopped' | 'pinned'>('all');
+  const [stateFilter, setStateFilter] = useState<'all' | 'running' | 'stopped' | 'pinned' | 'autoUpdate' | 'hidden'>('all');
+  const [showHiddenInline, setShowHiddenInline] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Modals / Drawers
@@ -146,27 +185,39 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
     setErrorMsg('');
     const q = `?nodeId=${encodeURIComponent(targetNode)}`;
     try {
-      const [cRes, pRes, iRes, vRes, nRes, sRes, aRes] = await Promise.all([
+      const [cRes, pRes, iRes, vRes, nRes, sRes, aRes, rRes, tRes, cfgRes] = await Promise.all([
         apiRequest<{ containers?: DockerContainerItem[] }>(`/api/panel/docker/containers${q}`).catch((e) => {
           setErrorMsg(e instanceof Error ? e.message : '无法读取宿主机 Docker 状态');
           return { containers: [] };
         }),
         apiRequest<{ prefs?: ContainerPrefs }>(`/api/panel/docker/containers/prefs${q}`).catch(() => ({
-          prefs: { pinned: [], hidden: [], remarks: {} },
+          prefs: { pinned: [], hidden: [], autoUpdate: [], remarks: {} },
         })),
         apiRequest<{ images?: DockerImageItem[] }>(`/api/panel/docker/images${q}`).catch(() => ({ images: [] })),
         apiRequest<{ volumes?: DockerVolumeItem[] }>(`/api/panel/docker/volumes${q}`).catch(() => ({ volumes: [] })),
         apiRequest<{ networks?: DockerNetworkItem[] }>(`/api/panel/docker/networks${q}`).catch(() => ({ networks: [] })),
         apiRequest<{ stacks?: ComposeStackItem[] }>(`/api/panel/stacks${q}`).catch(() => ({ stacks: [] })),
         apiRequest<{ templates?: AppStoreTemplate[] }>('/api/panel/appstore').catch(() => ({ templates: [] })),
+        apiRequest<{ repos?: DockerRepositoryItem[] }>(`/api/panel/docker/repos${q}`).catch(() => ({ repos: [] })),
+        apiRequest<{ templates?: ComposeTemplateItem[] }>(`/api/panel/docker/templates${q}`).catch(() => ({ templates: [] })),
+        apiRequest<{ settings?: DockerDaemonSettings }>(`/api/panel/docker/settings${q}`).catch(() => ({ settings: DEFAULT_DOCKER_SETTINGS })),
       ]);
       setContainers(cRes.containers || []);
-      setPrefs(pRes.prefs || { pinned: [], hidden: [], remarks: {} });
+      const nextPrefs = pRes.prefs || { pinned: [], hidden: [], autoUpdate: [], remarks: {} };
+      setPrefs({
+        pinned: nextPrefs.pinned || [],
+        hidden: nextPrefs.hidden || [],
+        autoUpdate: nextPrefs.autoUpdate || [],
+        remarks: nextPrefs.remarks || {},
+      });
       setImages(iRes.images || []);
       setVolumes(vRes.volumes || []);
       setNetworks(nRes.networks || []);
       setStacks(sRes.stacks || []);
       setApps(aRes.templates || []);
+      setRepos(rRes.repos || []);
+      setComposeTemplates(tRes.templates || []);
+      if (cfgRes.settings) setDockerSettings(cfgRes.settings);
       setSelectedIds([]);
     } finally {
       setLoading(false);
@@ -178,22 +229,45 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
   }, [nodeId, loadAll]);
 
   const pinnedSet = useMemo(() => new Set(prefs.pinned || []), [prefs.pinned]);
+  const hiddenSet = useMemo(() => new Set(prefs.hidden || []), [prefs.hidden]);
+  const autoUpdateSet = useMemo(() => new Set(prefs.autoUpdate || []), [prefs.autoUpdate]);
+
+  const isContainerHidden = useCallback(
+    (c: DockerContainerItem) => hiddenSet.has(c.name || c.id) || hiddenSet.has(c.id),
+    [hiddenSet]
+  );
+
+  const isContainerAutoUpdate = useCallback(
+    (c: DockerContainerItem) => autoUpdateSet.has(c.name || c.id) || autoUpdateSet.has(c.id),
+    [autoUpdateSet]
+  );
 
   const containerStats = useMemo(() => {
-    const running = containers.filter((c) => c.state === 'running').length;
-    const paused = containers.filter((c) => c.state === 'paused').length;
-    const stopped = containers.length - running - paused;
-    return { total: containers.length, running, paused, stopped };
-  }, [containers]);
+    const hidden = containers.filter((c) => isContainerHidden(c)).length;
+    const autoUpdate = containers.filter((c) => isContainerAutoUpdate(c)).length;
+    const visible = containers.filter((c) => !isContainerHidden(c));
+    const running = visible.filter((c) => c.state === 'running').length;
+    const paused = visible.filter((c) => c.state === 'paused').length;
+    const stopped = visible.length - running - paused;
+    return { total: containers.length, visible: visible.length, running, paused, stopped, hidden, autoUpdate };
+  }, [containers, isContainerHidden, isContainerAutoUpdate]);
 
   const filteredContainers = useMemo(() => {
     const kw = search.trim().toLowerCase();
     const list = containers.filter((c) => {
       const key = c.name || c.id;
       const isPinned = pinnedSet.has(key) || pinnedSet.has(c.id);
-      if (stateFilter === 'running' && c.state !== 'running') return false;
-      if (stateFilter === 'stopped' && c.state === 'running') return false;
-      if (stateFilter === 'pinned' && !isPinned) return false;
+      const isHidden = isContainerHidden(c);
+      const isAuto = isContainerAutoUpdate(c);
+      if (stateFilter === 'hidden') {
+        if (!isHidden) return false;
+      } else {
+        if (isHidden && !showHiddenInline) return false;
+        if (stateFilter === 'running' && c.state !== 'running') return false;
+        if (stateFilter === 'stopped' && c.state === 'running') return false;
+        if (stateFilter === 'pinned' && !isPinned) return false;
+        if (stateFilter === 'autoUpdate' && !isAuto) return false;
+      }
       if (!kw) return true;
       const remark = (prefs.remarks?.[key] || prefs.remarks?.[c.id] || '').toLowerCase();
       return (
@@ -212,7 +286,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
       if (a.state !== 'running' && b.state === 'running') return 1;
       return a.name.localeCompare(b.name);
     });
-  }, [containers, search, stateFilter, pinnedSet, prefs.remarks]);
+  }, [containers, search, stateFilter, showHiddenInline, pinnedSet, prefs.remarks, isContainerHidden, isContainerAutoUpdate]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -290,6 +364,101 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
       setEditingRemarkKey(null);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : '保存备注失败');
+    }
+  };
+
+  const toggleHide = async (c: DockerContainerItem) => {
+    const key = c.name || c.id;
+    const currentlyHidden = isContainerHidden(c);
+    const nextHidden = currentlyHidden
+      ? (prefs.hidden || []).filter((x) => x !== key && x !== c.id)
+      : Array.from(new Set([...(prefs.hidden || []), key]));
+    try {
+      const res = await apiRequest<{ prefs?: ContainerPrefs }>('/api/panel/docker/containers/prefs', {
+        method: 'PUT',
+        body: JSON.stringify({ nodeId, hidden: nextHidden }),
+      });
+      if (res.prefs) setPrefs({ ...prefs, ...res.prefs });
+      else setPrefs((prev) => ({ ...prev, hidden: nextHidden }));
+      setFeedback(currentlyHidden ? `已恢复显示容器 ${c.name}` : `已隐藏容器 ${c.name}，可在「已隐藏」筛选中随时恢复`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '更新隐藏状态失败');
+    }
+  };
+
+  const restoreAllHidden = async () => {
+    try {
+      const res = await apiRequest<{ prefs?: ContainerPrefs }>('/api/panel/docker/containers/prefs', {
+        method: 'PUT',
+        body: JSON.stringify({ nodeId, hidden: [] }),
+      });
+      if (res.prefs) setPrefs({ ...prefs, ...res.prefs });
+      else setPrefs((prev) => ({ ...prev, hidden: [] }));
+      if (stateFilter === 'hidden') setStateFilter('all');
+      setFeedback('已恢复显示全部隐藏容器');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '恢复隐藏容器失败');
+    }
+  };
+
+  const batchSetHidden = async (hide: boolean) => {
+    if (selectedIds.length === 0) return;
+    const selectedKeys = containers
+      .filter((c) => selectedIds.includes(c.id))
+      .map((c) => c.name || c.id);
+    const nextSet = new Set(prefs.hidden || []);
+    for (const k of selectedKeys) {
+      if (hide) nextSet.add(k);
+      else nextSet.delete(k);
+    }
+    const nextHidden = Array.from(nextSet);
+    try {
+      const res = await apiRequest<{ prefs?: ContainerPrefs }>('/api/panel/docker/containers/prefs', {
+        method: 'PUT',
+        body: JSON.stringify({ nodeId, hidden: nextHidden }),
+      });
+      if (res.prefs) setPrefs({ ...prefs, ...res.prefs });
+      else setPrefs((prev) => ({ ...prev, hidden: nextHidden }));
+      setSelectedIds([]);
+      setFeedback(hide ? `已隐藏所选 ${selectedKeys.length} 个容器` : `已恢复显示所选 ${selectedKeys.length} 个容器`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '批量更新隐藏状态失败');
+    }
+  };
+
+  const toggleAutoUpdate = async (c: DockerContainerItem) => {
+    const key = c.name || c.id;
+    const currentlyEnabled = isContainerAutoUpdate(c);
+    const nextAuto = currentlyEnabled
+      ? (prefs.autoUpdate || []).filter((x) => x !== key && x !== c.id)
+      : Array.from(new Set([...(prefs.autoUpdate || []), key]));
+    try {
+      const res = await apiRequest<{ prefs?: ContainerPrefs }>('/api/panel/docker/containers/prefs', {
+        method: 'PUT',
+        body: JSON.stringify({ nodeId, autoUpdate: nextAuto }),
+      });
+      if (res.prefs) setPrefs({ ...prefs, ...res.prefs });
+      else setPrefs((prev) => ({ ...prev, autoUpdate: nextAuto }));
+      setFeedback(currentlyEnabled ? `已关闭容器 ${c.name} 的镜像自动更新` : `已开启容器 ${c.name} 的镜像自动更新`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '更新自动更新策略失败');
+    }
+  };
+
+  const runCheckUpdates = async () => {
+    setBusy(true);
+    setFeedback('正在检查已开启自动更新容器的新镜像版本...');
+    try {
+      const res = await apiRequest<{ message?: string; updated?: string[] }>('/api/panel/docker/containers/check-updates', {
+        method: 'POST',
+        body: JSON.stringify({ nodeId }),
+      });
+      setFeedback(res.message || '镜像更新检查完成');
+      await loadAll(nodeId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '检查镜像更新失败');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -557,15 +726,17 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
         </div>
       )}
 
-      {/* Sub-navigation Tabs */}
+      {/* Sub-navigation Tabs matching reference screenshot */}
       <div className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-5 text-xs font-medium overflow-x-auto">
         {([
-          { id: 'containers', label: `容器 (${containers.length})`, icon: Box },
+          { id: 'containers', label: `容器 (${containerStats.visible})`, icon: Box },
           { id: 'compose', label: `Compose 编排 (${stacks.length})`, icon: FileCode2 },
           { id: 'images', label: `镜像 (${images.length})`, icon: Layers },
-          { id: 'volumes', label: `存储卷 (${volumes.length})`, icon: HardDrive },
           { id: 'networks', label: `网络 (${networks.length})`, icon: Network },
-          { id: 'appstore', label: `应用模板 (${apps.length})`, icon: Store },
+          { id: 'volumes', label: `存储卷 (${volumes.length})`, icon: HardDrive },
+          { id: 'repos', label: `仓库管理 (${repos.length})`, icon: Database },
+          { id: 'templates', label: `Compose 模板 (${composeTemplates.length + apps.length})`, icon: Store },
+          { id: 'settings', label: '设置', icon: Settings },
         ] as const).map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -586,15 +757,17 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
       {/* TAB 1: CONTAINERS */}
       {tab === 'containers' && (
         <div className="space-y-3">
-          {/* Filter + Search + Batch Toolbar */}
+          {/* Filter + Search + Hidden Controls + Batch Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900">
+              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900 overflow-x-auto">
                 {([
-                  { id: 'all', label: `全部 (${containers.length})` },
+                  { id: 'all', label: `全部 (${containerStats.visible})` },
                   { id: 'running', label: `运行中 (${containerStats.running})` },
                   { id: 'stopped', label: `已停止 (${containerStats.stopped})` },
                   { id: 'pinned', label: `置顶 (${(prefs.pinned || []).length})` },
+                  { id: 'autoUpdate', label: `自动更新 (${containerStats.autoUpdate})` },
+                  { id: 'hidden', label: `已隐藏 (${containerStats.hidden})` },
                 ] as const).map((item) => (
                   <button
                     key={item.id}
@@ -616,13 +789,51 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="搜索容器名、镜像、端口或备注..."
-                  className="h-8 pl-8 pr-3 w-64 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:border-blue-500"
+                  className="h-8 pl-8 pr-3 w-56 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:border-blue-500"
                 />
               </div>
+
+              {containerStats.hidden > 0 && stateFilter !== 'hidden' && (
+                <button
+                  type="button"
+                  onClick={() => setShowHiddenInline((v) => !v)}
+                  className={`h-8 px-2.5 rounded-md border text-xs inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    showHiddenInline
+                      ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {showHiddenInline ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showHiddenInline ? '隐藏已折叠项' : `显示已隐藏 (${containerStats.hidden})`}
+                </button>
+              )}
+
+              {containerStats.hidden > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void restoreAllHidden()}
+                  className="h-8 px-2.5 rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  全部恢复显示
+                </button>
+              )}
+
+              {containerStats.autoUpdate > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runCheckUpdates()}
+                  className="h-8 px-2.5 rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  检查自动更新
+                </button>
+              )}
             </div>
 
             {selectedIds.length > 0 && (
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-slate-500 dark:text-slate-400 tabular-nums mr-1">已选 {selectedIds.length} 项</span>
                 <button
                   type="button"
@@ -648,6 +859,14 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                 >
                   批量重启
                 </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void batchSetHidden(stateFilter !== 'hidden')}
+                  className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {stateFilter === 'hidden' ? '批量恢复显示' : '批量隐藏'}
+                </button>
               </div>
             )}
           </div>
@@ -666,7 +885,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                   </th>
                   <th className="py-2.5 px-3 font-medium">容器名称 / 备注</th>
                   <th className="py-2.5 px-3 font-medium">状态</th>
-                  <th className="py-2.5 px-3 font-medium">镜像</th>
+                  <th className="py-2.5 px-3 font-medium">镜像 / 自动更新</th>
                   <th className="py-2.5 px-3 font-medium">端口与网络</th>
                   <th className="py-2.5 px-3 font-medium text-right">生命周期与运维</th>
                 </tr>
@@ -675,11 +894,13 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                 {filteredContainers.map((c) => {
                   const key = c.name || c.id;
                   const isPinned = pinnedSet.has(key) || pinnedSet.has(c.id);
+                  const isHidden = isContainerHidden(c);
+                  const isAutoUpdate = isContainerAutoUpdate(c);
                   const remark = prefs.remarks?.[key] || prefs.remarks?.[c.id] || '';
                   const isRunning = c.state === 'running';
                   const isPaused = c.state === 'paused';
                   return (
-                    <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <tr key={c.id} className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 ${isHidden ? 'opacity-70' : ''}`}>
                       <td className="py-2.5 pl-3 pr-2 align-top">
                         <input
                           type="checkbox"
@@ -702,6 +923,11 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                           </button>
                           <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{c.name}</span>
                           <span className="font-mono text-[11px] text-slate-400">{c.shortId || c.id.slice(0, 12)}</span>
+                          {isHidden && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px]">
+                              已隐藏
+                            </span>
+                          )}
                         </div>
                         {editingRemarkKey === key ? (
                           <div className="flex items-center gap-1 mt-1">
@@ -742,8 +968,23 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">{c.status}</div>
                       </td>
-                      <td className="py-2.5 px-3 align-top font-mono text-slate-600 dark:text-slate-300 max-w-[220px] truncate" title={c.image}>
-                        {c.image}
+                      <td className="py-2.5 px-3 align-top">
+                        <div className="font-mono text-slate-600 dark:text-slate-300 max-w-[220px] truncate" title={c.image}>
+                          {c.image}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void toggleAutoUpdate(c)}
+                          title="切换是否自动更新该容器镜像"
+                          className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                            isAutoUpdate
+                              ? 'border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          <ArrowUpCircle className="w-3 h-3" />
+                          {isAutoUpdate ? '自动更新：开' : '自动更新：关'}
+                        </button>
                       </td>
                       <td className="py-2.5 px-3 align-top">
                         <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 max-w-[230px] truncate" title={c.ports || ''}>
@@ -783,6 +1024,19 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                           >
                             <Info className="w-3 h-3" />
                             详情
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void toggleHide(c)}
+                            title={isHidden ? '恢复显示该容器' : '在默认列表中隐藏该容器'}
+                            className={`h-7 px-2 rounded border inline-flex items-center gap-1 text-[11px] font-medium ${
+                              isHidden
+                                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {isHidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                            {isHidden ? '恢复' : '隐藏'}
                           </button>
                           <span className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
                           {!isRunning && !isPaused && (
@@ -1075,69 +1329,45 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
         </div>
       )}
 
-      {/* TAB 6: APP STORE */}
-      {tab === 'appstore' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {apps.map((app) => (
-            <div key={app.id} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-sm">{app.name}</span>
-                  <span className="text-[11px] font-mono text-slate-500">{app.category} · {app.defaultPort}</span>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{app.description}</p>
-                <div className="mt-2.5 text-[11px] font-mono text-slate-400 truncate">
-                  {app.image} · {app.singleMountSummary}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingStack({
-                      id: '',
-                      name: app.defaultName,
-                      workDir: '',
-                      composeYaml: app.composeTemplate,
-                    });
-                    setTab('compose');
-                  }}
-                  className="flex-1 h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium"
-                >
-                  自定义参数
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setFeedback(`正在一键部署 ${app.name}...`);
-                    try {
-                      await apiRequest('/api/panel/stacks', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          nodeId,
-                          name: app.defaultName,
-                          composeYaml: app.composeTemplate,
-                          deployNow: true,
-                        }),
-                      });
-                      setFeedback(`应用 ${app.name} 已部署启动`);
-                      await loadAll(nodeId);
-                    } catch (err) {
-                      setFeedback(err instanceof Error ? err.message : '部署失败');
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="flex-1 h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
-                >
-                  一键部署
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+      {/* TAB 6: REPOSITORIES */}
+      {tab === 'repos' && (
+        <RepositoriesPanel
+          nodeId={nodeId}
+          repos={repos}
+          onReload={() => loadAll(nodeId)}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* TAB 7: COMPOSE TEMPLATES (USER-CREATED + BUILT-IN) */}
+      {tab === 'templates' && (
+        <ComposeTemplatesPanel
+          nodeId={nodeId}
+          templates={composeTemplates}
+          apps={apps}
+          onReload={() => loadAll(nodeId)}
+          onFeedback={setFeedback}
+          onUseTemplate={(name, composeYaml) => {
+            setEditingStack({
+              id: '',
+              name: name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'custom-stack',
+              workDir: '',
+              composeYaml,
+            });
+            setTab('compose');
+          }}
+        />
+      )}
+
+      {/* TAB 8: DOCKER DAEMON SETTINGS */}
+      {tab === 'settings' && (
+        <DockerSettingsPanel
+          nodeId={nodeId}
+          settings={dockerSettings}
+          onChange={setDockerSettings}
+          onReload={() => loadAll(nodeId)}
+          onFeedback={setFeedback}
+        />
       )}
 
       {/* CREATE CONTAINER MODAL */}

@@ -63,12 +63,132 @@ type PanelWebsite struct {
 	UpdatedAt     string   `json:"updatedAt"`
 }
 
-// PanelContainerPrefs persists per-node container pinning, hiding, and custom remarks.
+// PanelContainerPrefs persists per-node container pinning, hiding, auto-update flags, and custom remarks.
 type PanelContainerPrefs struct {
-	Pinned    []string          `json:"pinned"`
-	Hidden    []string          `json:"hidden"`
-	Remarks   map[string]string `json:"remarks"`
-	UpdatedAt string            `json:"updatedAt,omitempty"`
+	Pinned     []string          `json:"pinned"`
+	Hidden     []string          `json:"hidden"`
+	AutoUpdate []string          `json:"autoUpdate"`
+	Remarks    map[string]string `json:"remarks"`
+	UpdatedAt  string            `json:"updatedAt,omitempty"`
+}
+
+// StoredDockerRepo persists a Docker image registry configuration with encrypted password.
+type StoredDockerRepo struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Type              string `json:"type"` // dockerhub | ghcr | aliyun | harbor | quay | custom
+	URL               string `json:"url"`
+	Namespace         string `json:"namespace,omitempty"`
+	AuthRequired      bool   `json:"authRequired"`
+	Username          string `json:"username,omitempty"`
+	PasswordEncrypted string `json:"passwordEncrypted,omitempty"`
+	PasswordPreview   string `json:"passwordPreview,omitempty"`
+	IsDefault         bool   `json:"isDefault"`
+	Enabled           bool   `json:"enabled"`
+	Status            string `json:"status,omitempty"` // online | error | unknown
+	LastCheckedAt     string `json:"lastCheckedAt,omitempty"`
+	Remark            string `json:"remark,omitempty"`
+	CreatedAt         string `json:"createdAt"`
+	UpdatedAt         string `json:"updatedAt"`
+}
+
+// PublicDockerRepo redacts the encrypted password for API responses.
+type PublicDockerRepo struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	URL             string `json:"url"`
+	Namespace       string `json:"namespace,omitempty"`
+	AuthRequired    bool   `json:"authRequired"`
+	Username        string `json:"username,omitempty"`
+	HasPassword     bool   `json:"hasPassword"`
+	PasswordPreview string `json:"passwordPreview,omitempty"`
+	IsDefault       bool   `json:"isDefault"`
+	Enabled         bool   `json:"enabled"`
+	Status          string `json:"status,omitempty"`
+	LastCheckedAt   string `json:"lastCheckedAt,omitempty"`
+	Remark          string `json:"remark,omitempty"`
+	CreatedAt       string `json:"createdAt"`
+	UpdatedAt       string `json:"updatedAt"`
+}
+
+func (r StoredDockerRepo) ToPublic() PublicDockerRepo {
+	return PublicDockerRepo{
+		ID:              r.ID,
+		Name:            r.Name,
+		Type:            r.Type,
+		URL:             r.URL,
+		Namespace:       r.Namespace,
+		AuthRequired:    r.AuthRequired,
+		Username:        r.Username,
+		HasPassword:     r.PasswordEncrypted != "",
+		PasswordPreview: r.PasswordPreview,
+		IsDefault:       r.IsDefault,
+		Enabled:         r.Enabled,
+		Status:          r.Status,
+		LastCheckedAt:   r.LastCheckedAt,
+		Remark:          r.Remark,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
+	}
+}
+
+// ComposeTemplate stores a user-created Docker Compose template.
+type ComposeTemplate struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Description string `json:"description,omitempty"`
+	EnvHint     string `json:"envHint,omitempty"`
+	ComposeYaml string `json:"composeYaml"`
+	Builtin     bool   `json:"builtin"`
+	CreatedBy   string `json:"createdBy,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// DockerDaemonSettings stores per-node Docker daemon configuration (daemon.json fields).
+type DockerDaemonSettings struct {
+	Enabled             bool     `json:"enabled"`
+	Running             bool     `json:"running"`
+	Version             string   `json:"version,omitempty"`
+	RegistryMirrors     []string `json:"registryMirrors"`
+	InsecureRegistries  []string `json:"insecureRegistries"`
+	IPv6                bool     `json:"ipv6"`
+	LogOptionEnabled    bool     `json:"logOptionEnabled"`
+	LogDriver           string   `json:"logDriver,omitempty"`
+	LogMaxSize          string   `json:"logMaxSize,omitempty"`
+	LogMaxFile          string   `json:"logMaxFile,omitempty"`
+	Iptables            bool     `json:"iptables"`
+	NvidiaGpuSupport    bool     `json:"nvidiaGpuSupport"`
+	LiveRestore         bool     `json:"liveRestore"`
+	CgroupDriver        string   `json:"cgroupDriver"` // cgroupfs | systemd
+	UnixSocket          string   `json:"unixSocket"`
+	DataRoot            string   `json:"dataRoot,omitempty"`
+	StorageDriver       string   `json:"storageDriver,omitempty"`
+	DNS                 []string `json:"dns"`
+	DefaultAddressPools []string `json:"defaultAddressPools"`
+	RawDaemonJSON       string   `json:"rawDaemonJson,omitempty"`
+	UpdatedAt           string   `json:"updatedAt,omitempty"`
+}
+
+func DefaultDockerDaemonSettings() DockerDaemonSettings {
+	return DockerDaemonSettings{
+		Enabled:             true,
+		Running:             true,
+		RegistryMirrors:     []string{},
+		InsecureRegistries:  []string{},
+		Iptables:            true,
+		LogDriver:           "json-file",
+		LogMaxSize:          "100m",
+		LogMaxFile:          "3",
+		CgroupDriver:        "cgroupfs",
+		UnixSocket:          "unix:///var/run/docker.sock",
+		DataRoot:            "/var/lib/docker",
+		StorageDriver:       "overlay2",
+		DNS:                 []string{},
+		DefaultAddressPools: []string{},
+	}
 }
 
 // StoredAcmeAccount persists an ACME CA account with encrypted EAB HMAC key.
@@ -555,27 +675,35 @@ func (s *Store) GetContainerPrefs(nodeID string) PanelContainerPrefs {
 		if p, ok := s.state.PanelContainerPrefs[key]; ok {
 			pinned := append([]string{}, p.Pinned...)
 			hidden := append([]string{}, p.Hidden...)
+			autoUpdate := append([]string{}, p.AutoUpdate...)
 			remarks := make(map[string]string, len(p.Remarks))
 			for k, v := range p.Remarks {
 				remarks[k] = v
 			}
 			return PanelContainerPrefs{
-				Pinned:    pinned,
-				Hidden:    hidden,
-				Remarks:   remarks,
-				UpdatedAt: p.UpdatedAt,
+				Pinned:     pinned,
+				Hidden:     hidden,
+				AutoUpdate: autoUpdate,
+				Remarks:    remarks,
+				UpdatedAt:  p.UpdatedAt,
 			}
 		}
 	}
 	return PanelContainerPrefs{
-		Pinned:  []string{},
-		Hidden:  []string{},
-		Remarks: map[string]string{},
+		Pinned:     []string{},
+		Hidden:     []string{},
+		AutoUpdate: []string{},
+		Remarks:    map[string]string{},
 	}
 }
 
-// SaveContainerPrefs merges and persists container pin/hide/remark preferences for a node.
+// SaveContainerPrefs merges and persists container pin/hide/auto-update/remark preferences for a node.
 func (s *Store) SaveContainerPrefs(nodeID string, pinned *[]string, hidden *[]string, remarks map[string]string) (PanelContainerPrefs, error) {
+	return s.SaveContainerPrefsFull(nodeID, pinned, hidden, nil, remarks)
+}
+
+// SaveContainerPrefsFull merges and persists container pin/hide/auto-update/remark preferences for a node.
+func (s *Store) SaveContainerPrefsFull(nodeID string, pinned *[]string, hidden *[]string, autoUpdate *[]string, remarks map[string]string) (PanelContainerPrefs, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := strings.TrimSpace(nodeID)
@@ -592,6 +720,9 @@ func (s *Store) SaveContainerPrefs(nodeID string, pinned *[]string, hidden *[]st
 	if cur.Hidden == nil {
 		cur.Hidden = []string{}
 	}
+	if cur.AutoUpdate == nil {
+		cur.AutoUpdate = []string{}
+	}
 	if cur.Remarks == nil {
 		cur.Remarks = map[string]string{}
 	}
@@ -600,6 +731,9 @@ func (s *Store) SaveContainerPrefs(nodeID string, pinned *[]string, hidden *[]st
 	}
 	if hidden != nil {
 		cur.Hidden = dedupeTrimmed(*hidden)
+	}
+	if autoUpdate != nil {
+		cur.AutoUpdate = dedupeTrimmed(*autoUpdate)
 	}
 	if remarks != nil {
 		nextRemarks := make(map[string]string, len(remarks))
@@ -615,6 +749,197 @@ func (s *Store) SaveContainerPrefs(nodeID string, pinned *[]string, hidden *[]st
 	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.state.PanelContainerPrefs[key] = cur
 	return cur, s.saveStateLocked()
+}
+
+// =========================================================================
+// Docker Repositories CRUD
+// =========================================================================
+
+func (s *Store) ListDockerRepos() []PublicDockerRepo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PublicDockerRepo, 0, len(s.state.DockerRepos))
+	for _, r := range s.state.DockerRepos {
+		out = append(out, r.ToPublic())
+	}
+	return out
+}
+
+func (s *Store) GetDockerRepo(id string) (StoredDockerRepo, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.state.DockerRepos {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return StoredDockerRepo{}, false
+}
+
+func (s *Store) UpsertDockerRepo(repo StoredDockerRepo, plainPassword *string) (StoredDockerRepo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if repo.ID == "" {
+		repo.ID = "repo-" + crypto.RandomHex(5)
+	}
+	if repo.IsDefault {
+		for i := range s.state.DockerRepos {
+			s.state.DockerRepos[i].IsDefault = false
+		}
+	}
+	if plainPassword != nil && strings.TrimSpace(*plainPassword) != "" {
+		enc, err := s.crypto.Encrypt(strings.TrimSpace(*plainPassword))
+		if err != nil {
+			return StoredDockerRepo{}, err
+		}
+		repo.PasswordEncrypted = enc
+		repo.PasswordPreview = maskSecretPreview(strings.TrimSpace(*plainPassword))
+	}
+	repo.UpdatedAt = now
+	for i := range s.state.DockerRepos {
+		if s.state.DockerRepos[i].ID == repo.ID {
+			if repo.CreatedAt == "" {
+				repo.CreatedAt = s.state.DockerRepos[i].CreatedAt
+			}
+			if repo.PasswordEncrypted == "" && plainPassword == nil {
+				repo.PasswordEncrypted = s.state.DockerRepos[i].PasswordEncrypted
+				repo.PasswordPreview = s.state.DockerRepos[i].PasswordPreview
+			}
+			s.state.DockerRepos[i] = repo
+			return repo, s.saveStateLocked()
+		}
+	}
+	if repo.CreatedAt == "" {
+		repo.CreatedAt = now
+	}
+	if repo.Status == "" {
+		repo.Status = "unknown"
+	}
+	s.state.DockerRepos = append(s.state.DockerRepos, repo)
+	return repo, s.saveStateLocked()
+}
+
+func (s *Store) DeleteDockerRepo(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.DockerRepos {
+		if s.state.DockerRepos[i].ID == id {
+			s.state.DockerRepos = append(s.state.DockerRepos[:i], s.state.DockerRepos[i+1:]...)
+			_ = s.saveStateLocked()
+			return true
+		}
+	}
+	return false
+}
+
+// =========================================================================
+// Custom Compose Templates CRUD
+// =========================================================================
+
+func (s *Store) ListComposeTemplates() []ComposeTemplate {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ComposeTemplate, len(s.state.ComposeTemplates))
+	copy(out, s.state.ComposeTemplates)
+	return out
+}
+
+func (s *Store) UpsertComposeTemplate(tpl ComposeTemplate) (ComposeTemplate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if tpl.ID == "" {
+		tpl.ID = "tpl-" + crypto.RandomHex(5)
+	}
+	tpl.Builtin = false
+	tpl.UpdatedAt = now
+	for i := range s.state.ComposeTemplates {
+		if s.state.ComposeTemplates[i].ID == tpl.ID {
+			if tpl.CreatedAt == "" {
+				tpl.CreatedAt = s.state.ComposeTemplates[i].CreatedAt
+			}
+			if tpl.CreatedBy == "" {
+				tpl.CreatedBy = s.state.ComposeTemplates[i].CreatedBy
+			}
+			s.state.ComposeTemplates[i] = tpl
+			return tpl, s.saveStateLocked()
+		}
+	}
+	if tpl.CreatedAt == "" {
+		tpl.CreatedAt = now
+	}
+	s.state.ComposeTemplates = append([]ComposeTemplate{tpl}, s.state.ComposeTemplates...)
+	return tpl, s.saveStateLocked()
+}
+
+func (s *Store) DeleteComposeTemplate(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.ComposeTemplates {
+		if s.state.ComposeTemplates[i].ID == id {
+			s.state.ComposeTemplates = append(s.state.ComposeTemplates[:i], s.state.ComposeTemplates[i+1:]...)
+			_ = s.saveStateLocked()
+			return true
+		}
+	}
+	return false
+}
+
+// =========================================================================
+// Docker Daemon Settings CRUD
+// =========================================================================
+
+func (s *Store) GetDockerDaemonSettings(nodeID string) DockerDaemonSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	key := strings.TrimSpace(nodeID)
+	if key == "" {
+		key = "local"
+	}
+	if s.state.DockerSettings != nil {
+		if cfg, ok := s.state.DockerSettings[key]; ok {
+			if cfg.RegistryMirrors == nil {
+				cfg.RegistryMirrors = []string{}
+			}
+			if cfg.InsecureRegistries == nil {
+				cfg.InsecureRegistries = []string{}
+			}
+			if cfg.DNS == nil {
+				cfg.DNS = []string{}
+			}
+			if cfg.DefaultAddressPools == nil {
+				cfg.DefaultAddressPools = []string{}
+			}
+			return cfg
+		}
+	}
+	return DefaultDockerDaemonSettings()
+}
+
+func (s *Store) SaveDockerDaemonSettings(nodeID string, cfg DockerDaemonSettings) (DockerDaemonSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.TrimSpace(nodeID)
+	if key == "" {
+		key = "local"
+	}
+	if s.state.DockerSettings == nil {
+		s.state.DockerSettings = make(map[string]DockerDaemonSettings)
+	}
+	cfg.RegistryMirrors = dedupeTrimmed(cfg.RegistryMirrors)
+	cfg.InsecureRegistries = dedupeTrimmed(cfg.InsecureRegistries)
+	cfg.DNS = dedupeTrimmed(cfg.DNS)
+	cfg.DefaultAddressPools = dedupeTrimmed(cfg.DefaultAddressPools)
+	if cfg.CgroupDriver != "systemd" {
+		cfg.CgroupDriver = "cgroupfs"
+	}
+	if strings.TrimSpace(cfg.UnixSocket) == "" {
+		cfg.UnixSocket = "unix:///var/run/docker.sock"
+	}
+	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.state.DockerSettings[key] = cfg
+	return cfg, s.saveStateLocked()
 }
 
 func dedupeTrimmed(items []string) []string {

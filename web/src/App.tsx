@@ -13,9 +13,6 @@ import {
   Activity,
   Shield,
   LogOut,
-  Sun,
-  Moon,
-  Monitor,
   Menu,
   X,
   Search,
@@ -23,8 +20,12 @@ import {
   ChevronDown,
   ChevronRight,
   Layers,
+  Users,
+  ScrollText,
+  Sparkles,
 } from 'lucide-react';
 import { apiRequest, setStoredToken } from './lib/api';
+import { canAccessSection, roleLabel } from './lib/permissions';
 import {
   applyThemePreference,
   getSavedTheme,
@@ -45,8 +46,12 @@ import { OpsView } from './components/OpsView';
 import { SecurityView } from './components/SecurityView';
 import { AppStoreView } from './components/AppStoreView';
 import { RuntimesView } from './components/RuntimesView';
+import { AuditLogsView } from './components/AuditLogsView';
+import { UsersView } from './components/UsersView';
+import { McpApiView } from './components/McpApiView';
 import { CommandPalette } from './components/CommandPalette';
 import { FloatingWindow } from './components/FloatingWindow';
+import { ThemeMenu } from './components/ThemeMenu';
 
 interface NavItemDef {
   id: NavSection;
@@ -84,11 +89,19 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: '云网与安全',
+    label: '云网与自动化',
     items: [
       { id: 'dns', label: 'DNS 解析同步', icon: Globe },
       { id: 'cloud', label: '多云与 OCI', icon: Cloud },
       { id: 'ops', label: '监控与自动化', icon: Activity },
+    ],
+  },
+  {
+    label: '系统与审计',
+    items: [
+      { id: 'mcp', label: 'MCP / API', icon: Sparkles },
+      { id: 'audit', label: '审计日志', icon: ScrollText },
+      { id: 'users', label: '用户与权限', icon: Users },
       { id: 'security', label: '安全与入口设置', icon: Shield },
     ],
   },
@@ -205,6 +218,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!authStatus?.authenticated) return;
+    if (!canAccessSection(authStatus, section)) {
+      const firstAllowed = ALL_NAV_ITEMS.find((i) => canAccessSection(authStatus, i.id));
+      if (firstAllowed) {
+        setSection(firstAllowed.id);
+      }
+    }
+  }, [authStatus, section]);
+
+  useEffect(() => {
+    if (!authStatus?.authenticated) return;
     void apiRequest<{ nodes?: PanelNode[] }>('/api/panel/nodes')
       .then((res) => {
         if (res.nodes && res.nodes.length > 0) setNodes(res.nodes);
@@ -299,12 +322,24 @@ export const App: React.FC = () => {
       </div>
 
       <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
-        {NAV_GROUPS.map((group) => (
+        {NAV_GROUPS.map((group) => {
+          const visibleItems = group.items
+            .map((item) => {
+              if (item.children && item.children.length > 0) {
+                const visibleChildren = item.children.filter((c) => canAccessSection(authStatus, c.id));
+                if (visibleChildren.length === 0) return null;
+                return { ...item, children: visibleChildren };
+              }
+              return canAccessSection(authStatus, item.id) ? item : null;
+            })
+            .filter((x): x is NavItemDef => x !== null);
+          if (visibleItems.length === 0) return null;
+          return (
           <div key={group.label} className="space-y-0.5">
             <div className="px-3 pb-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
               {group.label}
             </div>
-            {group.items.map((item) => {
+            {visibleItems.map((item) => {
               const Icon = item.icon;
               if (item.children && item.children.length > 0) {
                 const hasActiveChild = item.children.some((c) => c.id === section);
@@ -385,15 +420,21 @@ export const App: React.FC = () => {
               );
             })}
           </div>
-        ))}
+          );
+        })}
       </nav>
 
       <div className="p-3 border-t border-slate-200 dark:border-slate-800">
         <div className="px-2 py-1 flex items-center justify-between text-xs">
           <div className="min-w-0">
-            <div className="font-medium truncate">{authStatus.username || 'admin'}</div>
-            <div className="text-[11px] text-slate-400">
-              {authStatus.securityEntranceEnabled ? '安全入口已开启' : '标准入口模式'}
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium truncate">{authStatus.username || 'admin'}</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
+                {roleLabel(authStatus.role)}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400 truncate">
+              {authStatus.email || (authStatus.securityEntranceEnabled ? '安全入口已开启' : '标准入口模式')}
             </div>
           </div>
           <button
@@ -508,28 +549,18 @@ export const App: React.FC = () => {
               <kbd className="font-mono text-[10px] border border-slate-200 dark:border-slate-700 rounded px-1">⌘K</kbd>
             </button>
 
-            <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5 shrink-0">
-              {([
-                { id: 'system', icon: Monitor, label: '跟随系统' },
-                { id: 'light', icon: Sun, label: '亮色' },
-                { id: 'dark', icon: Moon, label: '暗色' },
-              ] as const).map(({ id, icon: Icon, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => handleThemeChange(id)}
-                  title={label}
-                  className={`px-2 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
-                    themePref === id
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100'
-                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{label}</span>
-                </button>
-              ))}
-            </div>
+            <ThemeMenu themePref={themePref} onChangeTheme={handleThemeChange} align="right" />
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              title="退出登录"
+              aria-label="退出登录"
+              className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-red-300 dark:hover:border-red-900/70 hover:bg-red-50 dark:hover:bg-red-950/30 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/30"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">退出</span>
+            </button>
           </div>
         </header>
 
@@ -606,6 +637,9 @@ export const App: React.FC = () => {
           {section === 'dns' && <DnsView />}
           {section === 'cloud' && <CloudView />}
           {section === 'ops' && <OpsView />}
+          {section === 'mcp' && <McpApiView authStatus={authStatus} />}
+          {section === 'audit' && <AuditLogsView authStatus={authStatus} />}
+          {section === 'users' && <UsersView authStatus={authStatus} />}
           {section === 'security' && <SecurityView />}
         </main>
       </div>

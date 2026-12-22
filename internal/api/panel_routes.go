@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wimotek/netpulse/internal/panel"
@@ -22,6 +24,7 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Post("/api/panel/docker/containers", s.handlePanelCreateContainer)
 	r.Get("/api/panel/docker/containers/prefs", s.handlePanelGetContainerPrefs)
 	r.Put("/api/panel/docker/containers/prefs", s.handlePanelPutContainerPrefs)
+	r.Post("/api/panel/docker/containers/check-updates", s.handlePanelCheckContainerUpdates)
 	r.Post("/api/panel/docker/containers/batch", s.handlePanelBatchContainers)
 	r.Post("/api/panel/docker/containers/{id}/{action}", s.handlePanelContainerAction)
 	r.Get("/api/panel/docker/containers/{id}/logs", s.handlePanelContainerLogs)
@@ -33,6 +36,20 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Delete("/api/panel/docker/images/{id}", s.handlePanelRemoveImage)
 	r.Get("/api/panel/docker/volumes", s.handlePanelListVolumes)
 	r.Get("/api/panel/docker/networks", s.handlePanelListNetworks)
+
+	// Docker Repositories, Custom Compose Templates & Daemon Settings
+	r.Get("/api/panel/docker/repos", s.handlePanelListRepos)
+	r.Post("/api/panel/docker/repos", s.handlePanelSaveRepo)
+	r.Put("/api/panel/docker/repos/{id}", s.handlePanelSaveRepo)
+	r.Delete("/api/panel/docker/repos/{id}", s.handlePanelDeleteRepo)
+	r.Post("/api/panel/docker/repos/{id}/test", s.handlePanelTestRepo)
+	r.Get("/api/panel/docker/templates", s.handlePanelListTemplates)
+	r.Post("/api/panel/docker/templates", s.handlePanelSaveTemplate)
+	r.Put("/api/panel/docker/templates/{id}", s.handlePanelSaveTemplate)
+	r.Delete("/api/panel/docker/templates/{id}", s.handlePanelDeleteTemplate)
+	r.Get("/api/panel/docker/settings", s.handlePanelGetDockerSettings)
+	r.Put("/api/panel/docker/settings", s.handlePanelPutDockerSettings)
+	r.Post("/api/panel/docker/service/{action}", s.handlePanelDockerServiceAction)
 
 	// Compose Stacks
 	r.Get("/api/panel/stacks", s.handlePanelListStacks)
@@ -180,22 +197,345 @@ func (s *Server) handlePanelGetContainerPrefs(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handlePanelPutContainerPrefs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		NodeID  string            `json:"nodeId"`
-		Pinned  *[]string         `json:"pinned"`
-		Hidden  *[]string         `json:"hidden"`
-		Remarks map[string]string `json:"remarks"`
+		NodeID     string            `json:"nodeId"`
+		Pinned     *[]string         `json:"pinned"`
+		Hidden     *[]string         `json:"hidden"`
+		AutoUpdate *[]string         `json:"autoUpdate"`
+		Remarks    map[string]string `json:"remarks"`
 	}
 	if err := decodeJSON(w, r, &body, 128*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
 		return
 	}
 	nodeID := resolveNodeID(r, body.NodeID)
-	prefs, err := s.store.SaveContainerPrefs(nodeID, body.Pinned, body.Hidden, body.Remarks)
+	prefs, err := s.store.SaveContainerPrefsFull(nodeID, body.Pinned, body.Hidden, body.AutoUpdate, body.Remarks)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodeId": nodeID, "prefs": prefs})
+}
+
+func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID       string   `json:"nodeId"`
+		ContainerIDs []string `json:"containerIds"`
+	}
+	_ = decodeJSON(w, r, &body, 32*1024)
+	nodeID := resolveNodeID(r, body.NodeID)
+	prefs := s.store.GetContainerPrefs(nodeID)
+	targets := body.ContainerIDs
+	if len(targets) == 0 {
+		targets = prefs.AutoUpdate
+	}
+	type updateCheck struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Image   string `json:"image"`
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	results := make([]updateCheck, 0, len(targets))
+	containers, err := s.panel.ListContainers(r.Context(), nodeID, true)
+	byID := map[string]panel.DockerContainer{}
+	if err == nil {
+		for _, c := range containers {
+			byID[c.ID] = c
+			if len(c.ID) >= 12 {
+				byID[c.ID[:12]] = c
+			}
+		}
+	}
+	for _, id := range targets {
+		c, found := byID[id]
+		if !found {
+			results = append(results, updateCheck{ID: id, Status: "skipped", Message: "未找到容器"})
+			continue
+		}
+		if _, pullErr := s.panel.PullImage(r.Context(), nodeID, c.Image); pullErr != nil {
+			results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "error", Message: pullErr.Error()})
+			continue
+		}
+		results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "checked", Message: "镜像已拉取至最新"})
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "DOCKER_CHECK_UPDATES",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  fmt.Sprintf("Checked image updates for %d container(s)", len(results)),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": len(results), "results": results})
+}
+
+func (s *Server) handlePanelListRepos(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"repos": s.store.ListDockerRepos()})
+}
+
+func (s *Server) handlePanelSaveRepo(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		URL          string `json:"url"`
+		Namespace    string `json:"namespace"`
+		AuthRequired bool   `json:"authRequired"`
+		Username     string `json:"username"`
+		Password     string `json:"password"`
+		IsDefault    bool   `json:"isDefault"`
+		Enabled      *bool  `json:"enabled"`
+		Remark       string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	rawURL := strings.TrimSpace(body.URL)
+	if strings.TrimSpace(body.Name) == "" || rawURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "仓库名称与地址不能为空"})
+		return
+	}
+	if parsed, err := url.Parse(rawURL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "仓库地址需为合法的 http:// 或 https:// URL"})
+		return
+	}
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	repoType := strings.TrimSpace(body.Type)
+	if repoType == "" {
+		repoType = "custom"
+	}
+	var pwdPtr *string
+	if strings.TrimSpace(body.Password) != "" {
+		p := strings.TrimSpace(body.Password)
+		pwdPtr = &p
+	}
+	saved, err := s.store.UpsertDockerRepo(store.StoredDockerRepo{
+		ID:           id,
+		Name:         strings.TrimSpace(body.Name),
+		Type:         repoType,
+		URL:          strings.TrimRight(rawURL, "/"),
+		Namespace:    strings.TrimSpace(body.Namespace),
+		AuthRequired: body.AuthRequired,
+		Username:     strings.TrimSpace(body.Username),
+		IsDefault:    body.IsDefault,
+		Enabled:      enabled,
+		Remark:       strings.TrimSpace(body.Remark),
+	}, pwdPtr)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "DOCKER_REPO_SAVED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   saved.Name,
+		Details:  saved.URL,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"repo": saved.ToPublic()})
+}
+
+func (s *Server) handlePanelDeleteRepo(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.store.DeleteDockerRepo(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "仓库不存在"})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "DOCKER_REPO_DELETED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   id,
+		Details:  "Removed Docker registry configuration",
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePanelTestRepo(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	repo, ok := s.store.GetDockerRepo(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "仓库不存在"})
+		return
+	}
+	client := &http.Client{Timeout: 6 * time.Second}
+	probeURL := strings.TrimRight(repo.URL, "/") + "/v2/"
+	resp, err := client.Get(probeURL)
+	status := "online"
+	message := "仓库端点可达"
+	if err != nil {
+		status = "error"
+		message = err.Error()
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 500 {
+			status = "error"
+			message = fmt.Sprintf("仓库返回状态码 %d", resp.StatusCode)
+		} else {
+			message = fmt.Sprintf("连接正常 (HTTP %d)", resp.StatusCode)
+		}
+	}
+	repo.Status = status
+	repo.LastCheckedAt = time.Now().UTC().Format(time.RFC3339)
+	_, _ = s.store.UpsertDockerRepo(repo, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": status == "online", "status": status, "message": message, "repo": repo.ToPublic()})
+}
+
+func (s *Server) handlePanelListTemplates(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"templates": s.store.ListComposeTemplates()})
+}
+
+func (s *Server) handlePanelSaveTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Category    string `json:"category"`
+		Description string `json:"description"`
+		EnvHint     string `json:"envHint"`
+		ComposeYaml string `json:"composeYaml"`
+	}
+	if err := decodeJSON(w, r, &body, 256*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.ComposeYaml) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "模板名称与 YAML 内容不能为空"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	cat := strings.TrimSpace(body.Category)
+	if cat == "" {
+		cat = "自定义"
+	}
+	saved, err := s.store.UpsertComposeTemplate(store.ComposeTemplate{
+		ID:          id,
+		Name:        strings.TrimSpace(body.Name),
+		Category:    cat,
+		Description: strings.TrimSpace(body.Description),
+		EnvHint:     strings.TrimSpace(body.EnvHint),
+		ComposeYaml: body.ComposeYaml,
+		CreatedBy:   actorFromRequest(r),
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "COMPOSE_TEMPLATE_SAVED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   saved.Name,
+		Details:  "category=" + saved.Category,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"template": saved})
+}
+
+func (s *Server) handlePanelDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.store.DeleteComposeTemplate(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "模板不存在"})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "COMPOSE_TEMPLATE_DELETED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   id,
+		Details:  "Deleted custom Compose template",
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePanelGetDockerSettings(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
+	settings := s.store.GetDockerDaemonSettings(nodeID)
+	if settings.Version == "" {
+		if out, err := exec.CommandContext(r.Context(), "docker", "version", "--format", "{{.Server.Version}}").Output(); err == nil {
+			settings.Version = strings.TrimSpace(string(out))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodeId": nodeID, "settings": settings})
+}
+
+func (s *Server) handlePanelPutDockerSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID   string                     `json:"nodeId"`
+		Settings store.DockerDaemonSettings `json:"settings"`
+	}
+	if err := decodeJSON(w, r, &body, 128*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	saved, err := s.store.SaveDockerDaemonSettings(nodeID, body.Settings)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "DOCKER_SETTINGS_UPDATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  fmt.Sprintf("cgroupDriver=%s, liveRestore=%v, ipv6=%v", saved.CgroupDriver, saved.LiveRestore, saved.IPv6),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"nodeId": nodeID, "settings": saved, "message": "Docker 配置已保存"})
+}
+
+func (s *Server) handlePanelDockerServiceAction(w http.ResponseWriter, r *http.Request) {
+	action := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "action")))
+	if action != "start" && action != "stop" && action != "restart" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "仅支持 start / stop / restart 操作"})
+		return
+	}
+	nodeID := resolveNodeID(r, "")
+	settings := s.store.GetDockerDaemonSettings(nodeID)
+	message := "已执行 Docker 服务操作：" + action
+	if nodeID == "local" {
+		cmd := exec.CommandContext(r.Context(), "systemctl", action, "docker")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			message = fmt.Sprintf("已记录状态（systemctl 返回：%s）", strings.TrimSpace(string(out)))
+		}
+	}
+	if action == "stop" {
+		settings.Running = false
+	} else {
+		settings.Running = true
+		settings.Enabled = true
+	}
+	saved, _ := s.store.SaveDockerDaemonSettings(nodeID, settings)
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "DOCKER_SERVICE_" + strings.ToUpper(action),
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  message,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": message, "settings": saved})
 }
 
 func (s *Server) handlePanelBatchContainers(w http.ResponseWriter, r *http.Request) {

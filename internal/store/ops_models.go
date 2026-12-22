@@ -13,36 +13,135 @@ import (
 // ---- Local Users (OAuth first-time registration) ----
 
 type StoredLocalUser struct {
-	ID           string `json:"id"`
-	Username     string `json:"username"`
-	Email        string `json:"email,omitempty"`
-	Role         string `json:"role"` // "admin" | "user"
-	PasswordHash string `json:"passwordHash,omitempty"`
-	CreatedAt    string `json:"createdAt"`
-	UpdatedAt    string `json:"updatedAt"`
+	ID           string            `json:"id"`
+	Username     string            `json:"username"`
+	Email        string            `json:"email,omitempty"`
+	DisplayName  string            `json:"displayName,omitempty"`
+	Role         string            `json:"role"` // "admin" | "operator" | "viewer" | "custom"
+	Enabled      *bool             `json:"enabled,omitempty"`
+	Permissions  map[string]string `json:"permissions,omitempty"` // module -> none | read | write
+	PasswordHash string            `json:"passwordHash,omitempty"`
+	LastLoginAt  string            `json:"lastLoginAt,omitempty"`
+	CreatedAt    string            `json:"createdAt"`
+	UpdatedAt    string            `json:"updatedAt"`
+}
+
+func (u StoredLocalUser) IsEnabled() bool {
+	if u.Enabled == nil {
+		return true
+	}
+	return *u.Enabled
 }
 
 type LocalUserPublic struct {
-	ID          string `json:"id"`
-	Username    string `json:"username"`
-	Email       string `json:"email,omitempty"`
-	Role        string `json:"role"`
-	HasPassword bool   `json:"hasPassword"`
-	CreatedAt   string `json:"createdAt"`
-	UpdatedAt   string `json:"updatedAt"`
+	ID          string            `json:"id"`
+	Username    string            `json:"username"`
+	Email       string            `json:"email,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Role        string            `json:"role"`
+	Enabled     bool              `json:"enabled"`
+	Permissions map[string]string `json:"permissions,omitempty"`
+	HasPassword bool              `json:"hasPassword"`
+	LastLoginAt string            `json:"lastLoginAt,omitempty"`
+	CreatedAt   string            `json:"createdAt"`
+	UpdatedAt   string            `json:"updatedAt"`
+}
+
+// PasswordResetToken stores only the SHA-256 hash of a one-time reset token.
+type PasswordResetToken struct {
+	UserID    string `json:"userId"`
+	Username  string `json:"username"`
+	TokenHash string `json:"tokenHash"`
+	ExpiresAt int64  `json:"expiresAt"` // unix millis
+}
+
+var AllPermissionModules = []string{
+	"overview", "appstore", "websites", "ssl", "runtimes", "databases",
+	"containers", "files", "services", "terminal", "dns", "cloud",
+	"ops", "mcp", "audit", "users", "security",
+}
+
+func DefaultPermissionsForRole(role string) map[string]string {
+	out := make(map[string]string, len(AllPermissionModules))
+	for _, m := range AllPermissionModules {
+		switch role {
+		case "admin":
+			out[m] = "write"
+		case "operator":
+			if m == "users" || m == "security" {
+				out[m] = "none"
+			} else if m == "audit" {
+				out[m] = "read"
+			} else {
+				out[m] = "write"
+			}
+		case "viewer":
+			if m == "users" || m == "security" || m == "terminal" {
+				out[m] = "none"
+			} else {
+				out[m] = "read"
+			}
+		default:
+			if m == "overview" || m == "mcp" {
+				out[m] = "read"
+			} else {
+				out[m] = "none"
+			}
+		}
+	}
+	return out
+}
+
+func AllowedMcpScopesForPerms(role string, perms map[string]string) []string {
+	if role == "admin" {
+		return []string{"read", "ops", "dns", "database", "backup", "events"}
+	}
+	if perms == nil {
+		perms = DefaultPermissionsForRole(role)
+	}
+	scopes := []string{"read"}
+	seen := map[string]bool{"read": true}
+	add := func(s string) {
+		if !seen[s] {
+			seen[s] = true
+			scopes = append(scopes, s)
+		}
+	}
+	if perms["containers"] == "write" || perms["websites"] == "write" || perms["services"] == "write" || perms["ops"] == "write" {
+		add("ops")
+	}
+	if perms["dns"] == "read" || perms["dns"] == "write" {
+		add("dns")
+	}
+	if perms["databases"] == "read" || perms["databases"] == "write" {
+		add("database")
+	}
+	if perms["ops"] == "write" {
+		add("backup")
+		add("events")
+	}
+	return scopes
 }
 
 func (u StoredLocalUser) ToPublic() LocalUserPublic {
 	role := u.Role
 	if role == "" {
-		role = "user"
+		role = "operator"
+	}
+	perms := u.Permissions
+	if len(perms) == 0 {
+		perms = DefaultPermissionsForRole(role)
 	}
 	return LocalUserPublic{
 		ID:          u.ID,
 		Username:    u.Username,
 		Email:       u.Email,
+		DisplayName: u.DisplayName,
 		Role:        role,
+		Enabled:     u.IsEnabled(),
+		Permissions: perms,
 		HasPassword: strings.TrimSpace(u.PasswordHash) != "",
+		LastLoginAt: u.LastLoginAt,
 		CreatedAt:   u.CreatedAt,
 		UpdatedAt:   u.UpdatedAt,
 	}
@@ -377,32 +476,38 @@ type BackupSettings struct {
 // ---- MCP JSON-RPC 2.0 Tokens & Access Logs ----
 
 type StoredMcpToken struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	TokenHash   string   `json:"tokenHash"`
-	TokenPrefix string   `json:"tokenPrefix"`
-	Scopes      []string `json:"scopes"` // read | ops | dns | database | backup | events
-	Enabled     bool     `json:"enabled"`
-	ExpiresAt   string   `json:"expiresAt,omitempty"`
-	LastUsedAt  string   `json:"lastUsedAt,omitempty"`
-	LastUsedIP  string   `json:"lastUsedIp,omitempty"`
-	CallCount   int      `json:"callCount"`
-	CreatedAt   string   `json:"createdAt"`
-	UpdatedAt   string   `json:"updatedAt"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	TokenHash     string   `json:"tokenHash"`
+	TokenPrefix   string   `json:"tokenPrefix"`
+	Scopes        []string `json:"scopes"` // read | ops | dns | database | backup | events
+	Enabled       bool     `json:"enabled"`
+	OwnerUserID   string   `json:"ownerUserId,omitempty"`
+	OwnerUsername string   `json:"ownerUsername,omitempty"`
+	OwnerRole     string   `json:"ownerRole,omitempty"`
+	ExpiresAt     string   `json:"expiresAt,omitempty"`
+	LastUsedAt    string   `json:"lastUsedAt,omitempty"`
+	LastUsedIP    string   `json:"lastUsedIp,omitempty"`
+	CallCount     int      `json:"callCount"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
 }
 
 type McpTokenPublic struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	TokenPrefix string   `json:"tokenPrefix"`
-	Scopes      []string `json:"scopes"`
-	Enabled     bool     `json:"enabled"`
-	ExpiresAt   string   `json:"expiresAt,omitempty"`
-	LastUsedAt  string   `json:"lastUsedAt,omitempty"`
-	LastUsedIP  string   `json:"lastUsedIp,omitempty"`
-	CallCount   int      `json:"callCount"`
-	CreatedAt   string   `json:"createdAt"`
-	UpdatedAt   string   `json:"updatedAt"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	TokenPrefix   string   `json:"tokenPrefix"`
+	Scopes        []string `json:"scopes"`
+	Enabled       bool     `json:"enabled"`
+	OwnerUserID   string   `json:"ownerUserId,omitempty"`
+	OwnerUsername string   `json:"ownerUsername,omitempty"`
+	OwnerRole     string   `json:"ownerRole,omitempty"`
+	ExpiresAt     string   `json:"expiresAt,omitempty"`
+	LastUsedAt    string   `json:"lastUsedAt,omitempty"`
+	LastUsedIP    string   `json:"lastUsedIp,omitempty"`
+	CallCount     int      `json:"callCount"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
 }
 
 func (t StoredMcpToken) ToPublic() McpTokenPublic {
@@ -411,17 +516,20 @@ func (t StoredMcpToken) ToPublic() McpTokenPublic {
 		scopes = []string{}
 	}
 	return McpTokenPublic{
-		ID:          t.ID,
-		Name:        t.Name,
-		TokenPrefix: t.TokenPrefix,
-		Scopes:      scopes,
-		Enabled:     t.Enabled,
-		ExpiresAt:   t.ExpiresAt,
-		LastUsedAt:  t.LastUsedAt,
-		LastUsedIP:  t.LastUsedIP,
-		CallCount:   t.CallCount,
-		CreatedAt:   t.CreatedAt,
-		UpdatedAt:   t.UpdatedAt,
+		ID:            t.ID,
+		Name:          t.Name,
+		TokenPrefix:   t.TokenPrefix,
+		Scopes:        scopes,
+		Enabled:       t.Enabled,
+		OwnerUserID:   t.OwnerUserID,
+		OwnerUsername: t.OwnerUsername,
+		OwnerRole:     t.OwnerRole,
+		ExpiresAt:     t.ExpiresAt,
+		LastUsedAt:    t.LastUsedAt,
+		LastUsedIP:    t.LastUsedIP,
+		CallCount:     t.CallCount,
+		CreatedAt:     t.CreatedAt,
+		UpdatedAt:     t.UpdatedAt,
 	}
 }
 
@@ -429,6 +537,8 @@ type McpAccessLog struct {
 	ID            string `json:"id"`
 	TokenID       string `json:"tokenId"`
 	TokenName     string `json:"tokenName"`
+	OwnerUserID   string `json:"ownerUserId,omitempty"`
+	OwnerUsername string `json:"ownerUsername,omitempty"`
 	Method        string `json:"method"`
 	ToolOrRes     string `json:"toolOrResource,omitempty"`
 	Status        string `json:"status"` // ok | error | denied
@@ -494,20 +604,72 @@ func (s *Store) VerifyUserOrAdmin(username, password string) (canonicalUsername,
 	defer s.mu.RUnlock()
 	lower := strings.ToLower(strings.TrimSpace(username))
 	for _, lu := range s.state.LocalUsers {
-		if lu.PasswordHash == "" {
+		if lu.PasswordHash == "" || !lu.IsEnabled() {
 			continue
 		}
 		if strings.ToLower(lu.Username) == lower || (lu.Email != "" && strings.ToLower(lu.Email) == lower) {
 			if crypto.VerifyPassword(password, lu.PasswordHash) {
 				r := lu.Role
 				if r == "" {
-					r = "user"
+					r = "operator"
 				}
 				return lu.Username, lu.ID, r, true
 			}
 		}
 	}
 	return "", "", "", false
+}
+
+func (s *Store) GetUserPermissions(userID, role string) map[string]string {
+	if userID == "admin" || role == "admin" {
+		return DefaultPermissionsForRole("admin")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.state.LocalUsers {
+		if u.ID == userID {
+			if len(u.Permissions) > 0 {
+				cp := make(map[string]string, len(u.Permissions))
+				for k, v := range u.Permissions {
+					cp[k] = v
+				}
+				return cp
+			}
+			return DefaultPermissionsForRole(u.Role)
+		}
+	}
+	return DefaultPermissionsForRole(role)
+}
+
+func (s *Store) TouchLocalUserLogin(userID string) {
+	if userID == "" || userID == "admin" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i := range s.state.LocalUsers {
+		if s.state.LocalUsers[i].ID == userID {
+			s.state.LocalUsers[i].LastLoginAt = now
+			_ = s.saveStateLocked()
+			return
+		}
+	}
+}
+
+func (s *Store) FindLocalUserByIdentifier(identifier string) (StoredLocalUser, bool) {
+	lower := strings.ToLower(strings.TrimSpace(identifier))
+	if lower == "" {
+		return StoredLocalUser{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.state.LocalUsers {
+		if strings.ToLower(u.Username) == lower || (u.Email != "" && strings.ToLower(u.Email) == lower) {
+			return u, true
+		}
+	}
+	return StoredLocalUser{}, false
 }
 
 func (s *Store) ListLocalUsers() []LocalUserPublic {
@@ -532,6 +694,11 @@ func (s *Store) GetLocalUser(id string) (StoredLocalUser, bool) {
 }
 
 func (s *Store) CreateLocalUser(username, email, password, role string) (StoredLocalUser, error) {
+	enabled := true
+	return s.CreateLocalUserWithPerms(username, email, "", password, role, enabled, nil)
+}
+
+func (s *Store) CreateLocalUserWithPerms(username, email, displayName, password, role string, enabled bool, perms map[string]string) (StoredLocalUser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lower := strings.ToLower(strings.TrimSpace(username))
@@ -556,14 +723,21 @@ func (s *Store) CreateLocalUser(username, email, password, role string) (StoredL
 		passHash = h
 	}
 	if role == "" {
-		role = "user"
+		role = "operator"
+	}
+	if len(perms) == 0 || role != "custom" {
+		perms = DefaultPermissionsForRole(role)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	en := enabled
 	u := StoredLocalUser{
 		ID:           "usr-" + crypto.RandomHex(5),
 		Username:     strings.TrimSpace(username),
 		Email:        emailLower,
+		DisplayName:  strings.TrimSpace(displayName),
 		Role:         role,
+		Enabled:      &en,
+		Permissions:  perms,
 		PasswordHash: passHash,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -573,6 +747,93 @@ func (s *Store) CreateLocalUser(username, email, password, role string) (StoredL
 		return StoredLocalUser{}, err
 	}
 	return u, nil
+}
+
+func (s *Store) UpdateLocalUser(id string, mutate func(u *StoredLocalUser), plainPassword *string) (StoredLocalUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.LocalUsers {
+		if s.state.LocalUsers[i].ID == id {
+			if mutate != nil {
+				mutate(&s.state.LocalUsers[i])
+			}
+			if plainPassword != nil && *plainPassword != "" {
+				h, err := crypto.HashPassword(*plainPassword)
+				if err != nil {
+					return StoredLocalUser{}, err
+				}
+				s.state.LocalUsers[i].PasswordHash = h
+			}
+			if s.state.LocalUsers[i].Role == "admin" {
+				s.state.LocalUsers[i].Permissions = DefaultPermissionsForRole("admin")
+			}
+			s.state.LocalUsers[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			if err := s.saveStateLocked(); err != nil {
+				return StoredLocalUser{}, err
+			}
+			return s.state.LocalUsers[i], nil
+		}
+	}
+	return StoredLocalUser{}, errors.New("USER_NOT_FOUND")
+}
+
+func (s *Store) DeleteLocalUser(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.LocalUsers {
+		if s.state.LocalUsers[i].ID == id {
+			s.state.LocalUsers = append(s.state.LocalUsers[:i], s.state.LocalUsers[i+1:]...)
+			_ = s.saveStateLocked()
+			return true
+		}
+	}
+	return false
+}
+
+// CreatePasswordResetToken stores a SHA-256 hash of a one-time reset token valid for ttl.
+func (s *Store) CreatePasswordResetToken(userID, username, tokenHash string, ttl time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp := time.Now().Add(ttl).UnixMilli()
+	now := time.Now().UnixMilli()
+	next := make([]PasswordResetToken, 0, len(s.state.PasswordResetTokens)+1)
+	for _, rt := range s.state.PasswordResetTokens {
+		if rt.ExpiresAt > now && rt.UserID != userID {
+			next = append(next, rt)
+		}
+	}
+	next = append(next, PasswordResetToken{
+		UserID:    userID,
+		Username:  username,
+		TokenHash: tokenHash,
+		ExpiresAt: exp,
+	})
+	s.state.PasswordResetTokens = next
+	return exp, s.saveStateLocked()
+}
+
+// ConsumePasswordResetToken validates and removes a matching unexpired reset token for userID.
+func (s *Store) ConsumePasswordResetToken(userID, tokenHash string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UnixMilli()
+	matched := false
+	next := make([]PasswordResetToken, 0, len(s.state.PasswordResetTokens))
+	for _, rt := range s.state.PasswordResetTokens {
+		if rt.ExpiresAt <= now {
+			continue
+		}
+		if rt.UserID == userID && crypto.SafeEqual(rt.TokenHash, tokenHash) {
+			matched = true
+			continue
+		}
+		next = append(next, rt)
+	}
+	s.state.PasswordResetTokens = next
+	if matched {
+		_ = s.saveStateLocked()
+	}
+	return matched
 }
 
 // RevokeOtherSessions keeps keepToken active (updating its username) and removes all other sessions.
@@ -1303,10 +1564,17 @@ func (s *Store) DeleteBackupArchive(id string) (BackupArchiveRecord, bool) {
 // ---- MCP Tokens & Access Logs Store Methods ----
 
 func (s *Store) ListMcpTokens() []McpTokenPublic {
+	return s.ListMcpTokensByOwner("", true)
+}
+
+func (s *Store) ListMcpTokensByOwner(ownerUserID string, includeAll bool) []McpTokenPublic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]McpTokenPublic, 0, len(s.state.McpTokens))
 	for _, t := range s.state.McpTokens {
+		if !includeAll && t.OwnerUserID != ownerUserID {
+			continue
+		}
 		out = append(out, t.ToPublic())
 	}
 	return out
@@ -1381,14 +1649,25 @@ func (s *Store) DeleteMcpToken(id string) bool {
 }
 
 func (s *Store) ListMcpAccessLogs(limit int) []McpAccessLog {
+	return s.ListMcpAccessLogsByOwner(limit, "", true)
+}
+
+func (s *Store) ListMcpAccessLogsByOwner(limit int, ownerUserID string, includeAll bool) []McpAccessLog {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 300 {
 		limit = 100
 	}
-	n := min(limit, len(s.state.McpAccessLogs))
-	out := make([]McpAccessLog, n)
-	copy(out, s.state.McpAccessLogs[:n])
+	out := make([]McpAccessLog, 0, min(limit, len(s.state.McpAccessLogs)))
+	for _, entry := range s.state.McpAccessLogs {
+		if !includeAll && entry.OwnerUserID != ownerUserID {
+			continue
+		}
+		out = append(out, entry)
+		if len(out) >= limit {
+			break
+		}
+	}
 	return out
 }
 
@@ -1409,12 +1688,30 @@ func (s *Store) AppendMcpAccessLog(entry McpAccessLog) {
 }
 
 func (s *Store) ClearMcpAccessLogs() int {
+	return s.ClearMcpAccessLogsByOwner("", true)
+}
+
+func (s *Store) ClearMcpAccessLogsByOwner(ownerUserID string, clearAll bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := len(s.state.McpAccessLogs)
-	s.state.McpAccessLogs = []McpAccessLog{}
+	if clearAll {
+		n := len(s.state.McpAccessLogs)
+		s.state.McpAccessLogs = []McpAccessLog{}
+		_ = s.saveStateLocked()
+		return n
+	}
+	kept := make([]McpAccessLog, 0, len(s.state.McpAccessLogs))
+	cleared := 0
+	for _, entry := range s.state.McpAccessLogs {
+		if entry.OwnerUserID == ownerUserID {
+			cleared++
+		} else {
+			kept = append(kept, entry)
+		}
+	}
+	s.state.McpAccessLogs = kept
 	_ = s.saveStateLocked()
-	return n
+	return cleared
 }
 
 // ---- Raw State Snapshot / Import for Data Migration & Backup Manager ----

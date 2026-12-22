@@ -12,17 +12,16 @@ import {
   Trash2,
   Key,
   Database,
-  FileText,
   Link2,
   Unlink,
   PlugZap,
   Eraser,
   CheckCircle2,
   AlertCircle,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type {
-  AuditLogEntry,
   BoundOAuthAccountItem,
   OAuthProviderConfigItem,
   RedisConfigItem,
@@ -30,7 +29,7 @@ import type {
   TLSStatus,
 } from '../types';
 
-type SecurityTab = 'policy' | 'oauth' | 'redis' | 'audit';
+type SecurityTab = 'policy' | 'oauth' | 'redis';
 
 interface RedisLiveStatus {
   connected: boolean;
@@ -108,9 +107,9 @@ export const SecurityView: React.FC = () => {
   const [savingRedis, setSavingRedis] = useState(false);
   const [testingRedis, setTestingRedis] = useState(false);
 
-  // ---- Audit Logs ----
-  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
-  const [logSearch, setLogSearch] = useState('');
+  // ---- Turnstile Secret Input ----
+  const [turnstileSecretInput, setTurnstileSecretInput] = useState('');
+  const [clearTurnstileSecret, setClearTurnstileSecret] = useState(false);
 
   const notify = (text: string, type: 'info' | 'success' | 'error' = 'info') => {
     setFeedback({ type, text });
@@ -146,13 +145,11 @@ export const SecurityView: React.FC = () => {
   }, []);
 
   const loadPolicyAndAudit = useCallback(async () => {
-    const [secRes, logRes] = await Promise.all([
-      apiRequest<{ security: SecurityConfig; tlsStatus?: TLSStatus }>('/api/security/config'),
-      apiRequest<{ logs: AuditLogEntry[] }>('/api/audit/logs?limit=100').catch(() => ({ logs: [] })),
-    ]);
+    const secRes = await apiRequest<{ security: SecurityConfig; tlsStatus?: TLSStatus }>('/api/security/config');
     setConfig(secRes.security);
     setTls(secRes.tlsStatus || null);
-    setLogs(logRes.logs || []);
+    setTurnstileSecretInput('');
+    setClearTurnstileSecret(false);
     const ent = (secRes.security.securityEntrance || '').trim();
     setEntranceEnabled(ent.length > 0);
     setEntranceInput(ent);
@@ -225,14 +222,35 @@ export const SecurityView: React.FC = () => {
     }
     setSavingPolicy(true);
     try {
+      const selectedVerifyMode =
+        config.humanVerifyMode === 'captcha' || config.humanVerifyMode === 'turnstile' || config.humanVerifyMode === 'both'
+          ? config.humanVerifyMode
+          : config.turnstileEnabled
+          ? 'turnstile'
+          : 'captcha';
+      const payload: Record<string, unknown> = {
+        ...config,
+        securityEntrance: cleanEntrance,
+        humanVerifyMode: selectedVerifyMode,
+        turnstileEnabled: selectedVerifyMode === 'turnstile' || selectedVerifyMode === 'both',
+        turnstileSiteKey: (config.turnstileSiteKey || '').trim(),
+        turnstileTheme: config.turnstileTheme || 'auto',
+        turnstileMode: config.turnstileMode || 'always',
+      };
+      if (clearTurnstileSecret) {
+        payload.turnstileSecretKey = '';
+      } else if (turnstileSecretInput.trim()) {
+        payload.turnstileSecretKey = turnstileSecretInput.trim();
+      } else {
+        delete payload.turnstileSecretKey;
+      }
       const res = await apiRequest<{ security: SecurityConfig }>('/api/security/config', {
         method: 'PUT',
-        body: JSON.stringify({
-          ...config,
-          securityEntrance: cleanEntrance,
-        }),
+        body: JSON.stringify(payload),
       });
       setConfig(res.security);
+      setTurnstileSecretInput('');
+      setClearTurnstileSecret(false);
       setEntranceEnabled(!!res.security.securityEntrance);
       setEntranceInput(res.security.securityEntrance || '');
       notify(
@@ -484,25 +502,13 @@ export const SecurityView: React.FC = () => {
       ? `${window.location.origin}/auth/callback`
       : `${window.location.origin}/api/auth/oauth/${selectedProvider}/callback`);
 
-  const filteredLogs = logs.filter((l) => {
-    if (!logSearch.trim()) return true;
-    const q = logSearch.trim().toLowerCase();
-    return (
-      (l.action || '').toLowerCase().includes(q) ||
-      (l.actor || '').toLowerCase().includes(q) ||
-      (l.ip || '').toLowerCase().includes(q) ||
-      (l.details || '').toLowerCase().includes(q) ||
-      (l.target || '').toLowerCase().includes(q)
-    );
-  });
-
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">安全、认证与系统设置</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            管理安全入口、防爆破与 HTTPS TLS、OAuth/OIDC 单点登录、可选 Redis 后端与安全审计日志
+            管理安全入口、Cloudflare Turnstile、防爆破与 HTTPS TLS、OAuth/OIDC 单点登录与可选 Redis 后端（审计日志已独立至左侧菜单）
           </p>
         </div>
 
@@ -511,7 +517,6 @@ export const SecurityView: React.FC = () => {
             { id: 'policy' as const, label: '安全入口与策略', icon: Lock },
             { id: 'oauth' as const, label: `OAuth / SSO (${oauthProviders.filter((p) => p.enabled).length})`, icon: Key },
             { id: 'redis' as const, label: 'Redis 后端', icon: Database },
-            { id: 'audit' as const, label: `审计日志 (${logs.length})`, icon: FileText },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -724,6 +729,170 @@ export const SecurityView: React.FC = () => {
                   >
                     <Save className="w-3.5 h-3.5" />
                     {savingPolicy ? '保存中...' : '保存安全配置'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      登录人机验证策略（混淆验证码 / Cloudflare Turnstile 二选一）
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      建议在「高强度混淆矢量验证码」与「Cloudflare Turnstile」之间二选一以兼顾安全性与登录体验；若 Turnstile 密钥未配置完整，系统将自动回退至混淆验证码避免锁定管理员。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {([
+                    {
+                      id: 'captcha' as const,
+                      title: '仅混淆矢量验证码',
+                      desc: '零外部依赖，适合内网/离线环境；采用无文本矢量路径 + 湍流扭曲 + 干扰曲线与 PoW。',
+                    },
+                    {
+                      id: 'turnstile' as const,
+                      title: '仅 Cloudflare Turnstile（推荐）',
+                      desc: '公网部署首选，有效拦截自动化脚本与 AI 识别；无需用户输入图形码。',
+                    },
+                    {
+                      id: 'both' as const,
+                      title: '双重验证（叠加）',
+                      desc: '同时校验混淆验证码与 Turnstile，适合极高安全敏感场景。',
+                    },
+                  ]).map((opt) => {
+                    const currentMode = config.humanVerifyMode || (config.turnstileEnabled ? 'turnstile' : 'captcha');
+                    const active = currentMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setConfig({
+                            ...config,
+                            humanVerifyMode: opt.id,
+                            turnstileEnabled: opt.id === 'turnstile' || opt.id === 'both',
+                          })
+                        }
+                        className={`text-left rounded-md border p-3 transition-colors ${
+                          active
+                            ? 'border-blue-500 bg-blue-50/60 dark:bg-blue-950/35'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                          <span className={active ? 'text-blue-700 dark:text-blue-300' : 'text-slate-900 dark:text-slate-100'}>
+                            {opt.title}
+                          </span>
+                          <span
+                            className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                              active ? 'border-blue-600 bg-blue-600' : 'border-slate-300 dark:border-slate-600'
+                            }`}
+                          >
+                            {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {((config.humanVerifyMode || (config.turnstileEnabled ? 'turnstile' : 'captcha')) !== 'captcha') &&
+                  (!config.turnstileSiteKey?.trim() || (!config.hasTurnstileSecret && !turnstileSecretInput.trim()) || clearTurnstileSecret) && (
+                    <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                      当前未完整填写 Turnstile Site Key 与 Secret Key，保存后服务端将暂时自动回退使用混淆矢量验证码，直至配置完成。
+                    </div>
+                  )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Site Key（客户端公钥）</label>
+                    <input
+                      type="text"
+                      value={config.turnstileSiteKey || ''}
+                      onChange={(e) => setConfig({ ...config, turnstileSiteKey: e.target.value })}
+                      placeholder="0x4AAAAAAA..."
+                      className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      Secret Key（服务端密钥）{' '}
+                      {config.hasTurnstileSecret && !clearTurnstileSecret && (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                          (已保存 {config.turnstileSecretPreview || '****'}，留空保持不变)
+                        </span>
+                      )}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="password"
+                        value={turnstileSecretInput}
+                        onChange={(e) => {
+                          setTurnstileSecretInput(e.target.value);
+                          if (e.target.value) setClearTurnstileSecret(false);
+                        }}
+                        placeholder={config.hasTurnstileSecret ? '留空则保留现有密钥' : '0x4AAAAAAA...'}
+                        className="flex-1 h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                      />
+                      {config.hasTurnstileSecret && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClearTurnstileSecret((v) => !v);
+                            setTurnstileSecretInput('');
+                          }}
+                          className={`h-9 px-2.5 rounded-md border text-xs inline-flex items-center gap-1 shrink-0 ${
+                            clearTurnstileSecret
+                              ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {clearTurnstileSecret ? '待清除' : '清除'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">触发模式</label>
+                    <select
+                      value={config.turnstileMode || 'always'}
+                      onChange={(e) => setConfig({ ...config, turnstileMode: e.target.value as 'always' | 'after_failures' })}
+                      className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="always">每次登录均验证（推荐）</option>
+                      <option value="after_failures">仅登录失败后触发（找回密码始终触发）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">组件外观主题</label>
+                    <select
+                      value={config.turnstileTheme || 'auto'}
+                      onChange={(e) => setConfig({ ...config, turnstileTheme: e.target.value as 'auto' | 'light' | 'dark' })}
+                      className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="auto">跟随系统 (Auto)</option>
+                      <option value="light">浅色 (Light)</option>
+                      <option value="dark">深色 (Dark)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingPolicy}
+                    className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingPolicy ? '保存中...' : '保存 Turnstile 设置'}
                   </button>
                 </div>
               </div>
@@ -1291,91 +1460,6 @@ export const SecurityView: React.FC = () => {
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* ==================== TAB 4: AUDIT LOGS ==================== */}
-      {tab === 'audit' && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold">安全审计日志 ({filteredLogs.length})</h3>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={logSearch}
-                onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="搜索事件 / 主体 / IP / 描述..."
-                className="h-8 w-56 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => void loadPolicyAndAudit()}
-                className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs inline-flex items-center gap-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> 刷新
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await apiRequest('/api/audit/purge', { method: 'POST', body: '{}' });
-                  notify('审计日志已清空', 'success');
-                  await loadPolicyAndAudit();
-                }}
-                className="h-8 px-2.5 rounded-md border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs inline-flex items-center gap-1"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> 清空日志
-              </button>
-            </div>
-          </div>
-          <div className="overflow-x-auto max-h-[520px]">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 sticky top-0">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium">时间</th>
-                  <th className="py-2.5 px-4 font-medium">事件</th>
-                  <th className="py-2.5 px-4 font-medium">主体 / IP</th>
-                  <th className="py-2.5 px-4 font-medium">目标</th>
-                  <th className="py-2.5 px-4 font-medium">描述</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {filteredLogs.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-10 text-center text-slate-400">
-                      暂无匹配的审计记录
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLogs.map((l) => (
-                    <tr key={l.id}>
-                      <td className="py-2 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                        {new Date(l.timestamp).toLocaleString()}
-                      </td>
-                      <td className="py-2 px-4 font-mono whitespace-nowrap">
-                        <span
-                          className={`inline-block w-1.5 h-1.5 rounded-full mr-1.5 ${
-                            ['error', 'critical'].includes(String(l.severity))
-                              ? 'bg-red-500'
-                              : l.severity === 'warning'
-                              ? 'bg-amber-500'
-                              : l.severity === 'success'
-                              ? 'bg-emerald-500'
-                              : 'bg-blue-500'
-                          }`}
-                        />
-                        {l.action}
-                      </td>
-                      <td className="py-2 px-4 font-mono whitespace-nowrap">
-                        {l.actor} · {l.ip}
-                      </td>
-                      <td className="py-2 px-4 font-mono text-slate-500 whitespace-nowrap">{l.target || '-'}</td>
-                      <td className="py-2 px-4 text-slate-600 dark:text-slate-300">{l.details}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
         </div>
       )}
     </div>

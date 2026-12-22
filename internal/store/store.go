@@ -47,19 +47,112 @@ func NormalizeSecurityEntrance(raw string) (string, error) {
 	return cleaned, nil
 }
 
-// SecurityConfig controls login hardening, rate limits, sessions, security entrance, and audit log caps.
+// SecurityConfig controls login hardening, rate limits, sessions, security entrance, Turnstile, and audit log caps.
 type SecurityConfig struct {
-	CaptchaDifficulty     string `json:"captchaDifficulty"`
-	PowDifficulty         int    `json:"powDifficulty"`
-	RequireSliderVerify   bool   `json:"requireSliderVerify"`
-	MinFormDwellMs        int    `json:"minFormDwellMs"`
-	MaxLoginAttempts      int    `json:"maxLoginAttempts"`
-	LockoutMinutes        int    `json:"lockoutMinutes"`
-	RateLimitWindowSec    int    `json:"rateLimitWindowSeconds"`
-	RateLimitMaxRequests  int    `json:"rateLimitMaxRequests"`
-	SessionTimeoutMinutes int    `json:"sessionTimeoutMinutes"`
-	MaxAuditSizeBytes     int64  `json:"maxAuditSizeBytes"`
-	SecurityEntrance      string `json:"securityEntrance"`
+	CaptchaDifficulty        string `json:"captchaDifficulty"`
+	PowDifficulty            int    `json:"powDifficulty"`
+	RequireSliderVerify      bool   `json:"requireSliderVerify"`
+	MinFormDwellMs           int    `json:"minFormDwellMs"`
+	MaxLoginAttempts         int    `json:"maxLoginAttempts"`
+	LockoutMinutes           int    `json:"lockoutMinutes"`
+	RateLimitWindowSec       int    `json:"rateLimitWindowSeconds"`
+	RateLimitMaxRequests     int    `json:"rateLimitMaxRequests"`
+	SessionTimeoutMinutes    int    `json:"sessionTimeoutMinutes"`
+	MaxAuditSizeBytes        int64  `json:"maxAuditSizeBytes"`
+	SecurityEntrance         string `json:"securityEntrance"`
+	TurnstileEnabled         bool   `json:"turnstileEnabled"`
+	TurnstileSiteKey         string `json:"turnstileSiteKey,omitempty"`
+	TurnstileSecretEncrypted string `json:"turnstileSecretEncrypted,omitempty"`
+	TurnstileSecretPreview   string `json:"turnstileSecretPreview,omitempty"`
+	TurnstileTheme           string `json:"turnstileTheme,omitempty"` // auto | light | dark
+	TurnstileMode            string `json:"turnstileMode,omitempty"`  // always | after_failures
+	HumanVerifyMode          string `json:"humanVerifyMode,omitempty"` // captcha | turnstile | both
+}
+
+// SecurityConfigPublic redacts the encrypted Turnstile secret before sending to API clients.
+type SecurityConfigPublic struct {
+	CaptchaDifficulty      string `json:"captchaDifficulty"`
+	PowDifficulty          int    `json:"powDifficulty"`
+	RequireSliderVerify    bool   `json:"requireSliderVerify"`
+	MinFormDwellMs         int    `json:"minFormDwellMs"`
+	MaxLoginAttempts       int    `json:"maxLoginAttempts"`
+	LockoutMinutes         int    `json:"lockoutMinutes"`
+	RateLimitWindowSec     int    `json:"rateLimitWindowSeconds"`
+	RateLimitMaxRequests   int    `json:"rateLimitMaxRequests"`
+	SessionTimeoutMinutes  int    `json:"sessionTimeoutMinutes"`
+	MaxAuditSizeBytes      int64  `json:"maxAuditSizeBytes"`
+	SecurityEntrance       string `json:"securityEntrance"`
+	TurnstileEnabled       bool   `json:"turnstileEnabled"`
+	TurnstileSiteKey       string `json:"turnstileSiteKey,omitempty"`
+	HasTurnstileSecret     bool   `json:"hasTurnstileSecret"`
+	TurnstileSecretPreview string `json:"turnstileSecretPreview,omitempty"`
+	TurnstileTheme         string `json:"turnstileTheme,omitempty"`
+	TurnstileMode          string `json:"turnstileMode,omitempty"`
+	HumanVerifyMode        string `json:"humanVerifyMode,omitempty"`
+}
+
+func (c SecurityConfig) ToPublic() SecurityConfigPublic {
+	theme := c.TurnstileTheme
+	if theme == "" {
+		theme = "auto"
+	}
+	mode := c.TurnstileMode
+	if mode == "" {
+		mode = "always"
+	}
+	verifyMode := c.HumanVerifyMode
+	if verifyMode != "captcha" && verifyMode != "turnstile" && verifyMode != "both" {
+		if c.TurnstileEnabled && strings.TrimSpace(c.TurnstileSiteKey) != "" && c.TurnstileSecretEncrypted != "" {
+			verifyMode = "turnstile"
+		} else {
+			verifyMode = "captcha"
+		}
+	}
+	return SecurityConfigPublic{
+		CaptchaDifficulty:      c.CaptchaDifficulty,
+		PowDifficulty:          c.PowDifficulty,
+		RequireSliderVerify:    c.RequireSliderVerify,
+		MinFormDwellMs:         c.MinFormDwellMs,
+		MaxLoginAttempts:       c.MaxLoginAttempts,
+		LockoutMinutes:         c.LockoutMinutes,
+		RateLimitWindowSec:     c.RateLimitWindowSec,
+		RateLimitMaxRequests:   c.RateLimitMaxRequests,
+		SessionTimeoutMinutes:  c.SessionTimeoutMinutes,
+		MaxAuditSizeBytes:      c.MaxAuditSizeBytes,
+		SecurityEntrance:       c.SecurityEntrance,
+		TurnstileEnabled:       c.TurnstileEnabled,
+		TurnstileSiteKey:       c.TurnstileSiteKey,
+		HasTurnstileSecret:     c.TurnstileSecretEncrypted != "",
+		TurnstileSecretPreview: c.TurnstileSecretPreview,
+		TurnstileTheme:         theme,
+		TurnstileMode:          mode,
+		HumanVerifyMode:        verifyMode,
+	}
+}
+
+// EffectiveHumanVerifyMode returns the active anti-bot mode, safely falling back to "captcha"
+// when "turnstile" is selected without complete Turnstile Site Key / Secret Key configuration.
+func (c SecurityConfig) EffectiveHumanVerifyMode() string {
+	turnstileReady := strings.TrimSpace(c.TurnstileSiteKey) != "" && c.TurnstileSecretEncrypted != ""
+	switch c.HumanVerifyMode {
+	case "turnstile":
+		if turnstileReady {
+			return "turnstile"
+		}
+		return "captcha"
+	case "both":
+		if turnstileReady {
+			return "both"
+		}
+		return "captcha"
+	case "captcha":
+		return "captcha"
+	default:
+		if c.TurnstileEnabled && turnstileReady {
+			return "turnstile"
+		}
+		return "captcha"
+	}
 }
 
 // AdminCredentials holds the primary administrator scrypt hash.
@@ -94,7 +187,10 @@ type AuditStats struct {
 // SessionRecord persists active sessions across restarts in sessions.json.
 type SessionRecord struct {
 	Token       string `json:"token"`
+	UserID      string `json:"userId,omitempty"`
 	Username    string `json:"username"`
+	Email       string `json:"email,omitempty"`
+	Role        string `json:"role,omitempty"`
 	IP          string `json:"ip"`
 	CreatedAt   int64  `json:"createdAt"`
 	ExpiresAt   int64  `json:"expiresAt"`
@@ -125,11 +221,15 @@ type AppState struct {
 	PanelOpenRestyConfigs map[string]PanelOpenRestyConfig `json:"panelOpenRestyConfigs"`
 	PanelWebsites         []PanelWebsite                  `json:"panelWebsites"`
 	PanelContainerPrefs   map[string]PanelContainerPrefs  `json:"panelContainerPrefs"`
+	DockerRepos           []StoredDockerRepo              `json:"dockerRepos"`
+	ComposeTemplates      []ComposeTemplate               `json:"composeTemplates"`
+	DockerSettings        map[string]DockerDaemonSettings `json:"dockerSettings"`
 	Databases             []StoredDatabaseInstance        `json:"databases"`
 	AcmeAccounts          []StoredAcmeAccount             `json:"acmeAccounts"`
 	SslCertificates       []StoredSslCertificate          `json:"sslCertificates"`
 	BackupArchives        []BackupArchiveRecord           `json:"backupArchives"`
 	LocalUsers            []StoredLocalUser               `json:"localUsers"`
+	PasswordResetTokens   []PasswordResetToken            `json:"passwordResetTokens"`
 	RedisConfig           StoredRedisConfig               `json:"redisConfig"`
 	OAuthProviders        []StoredOAuthProviderConfig     `json:"oauthProviders"`
 	BoundOAuthAccounts    []BoundOAuthAccount             `json:"boundOAuthAccounts"`
@@ -180,6 +280,7 @@ func defaultSecurityConfig(maxAuditBytes int64) SecurityConfig {
 		RateLimitMaxRequests:  30,
 		SessionTimeoutMinutes: 720,
 		MaxAuditSizeBytes:     maxAuditBytes,
+		HumanVerifyMode:       "captcha",
 	}
 }
 
@@ -214,11 +315,15 @@ func Open(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *c
 			PanelOpenRestyConfigs: make(map[string]PanelOpenRestyConfig),
 			PanelWebsites:         []PanelWebsite{},
 			PanelContainerPrefs:   make(map[string]PanelContainerPrefs),
+			DockerRepos:           []StoredDockerRepo{},
+			ComposeTemplates:      []ComposeTemplate{},
+			DockerSettings:        make(map[string]DockerDaemonSettings),
 			Databases:             []StoredDatabaseInstance{},
 			AcmeAccounts:          []StoredAcmeAccount{},
 			SslCertificates:       []StoredSslCertificate{},
 			BackupArchives:        []BackupArchiveRecord{},
 			LocalUsers:            []StoredLocalUser{},
+			PasswordResetTokens:   []PasswordResetToken{},
 			RedisConfig:           DefaultRedisConfig(),
 			OAuthProviders:        []StoredOAuthProviderConfig{},
 			BoundOAuthAccounts:    []BoundOAuthAccount{},
@@ -401,6 +506,27 @@ func (s *Store) loadState(maxAuditBytes int64) error {
 		}
 		delete(all, "panelContainerPrefs")
 	}
+	if v, ok := all["dockerRepos"]; ok {
+		var list []StoredDockerRepo
+		if json.Unmarshal(v, &list) == nil {
+			s.state.DockerRepos = list
+		}
+		delete(all, "dockerRepos")
+	}
+	if v, ok := all["composeTemplates"]; ok {
+		var list []ComposeTemplate
+		if json.Unmarshal(v, &list) == nil {
+			s.state.ComposeTemplates = list
+		}
+		delete(all, "composeTemplates")
+	}
+	if v, ok := all["dockerSettings"]; ok {
+		var m map[string]DockerDaemonSettings
+		if json.Unmarshal(v, &m) == nil {
+			s.state.DockerSettings = m
+		}
+		delete(all, "dockerSettings")
+	}
 	if v, ok := all["databases"]; ok {
 		var list []StoredDatabaseInstance
 		if json.Unmarshal(v, &list) == nil {
@@ -435,6 +561,13 @@ func (s *Store) loadState(maxAuditBytes int64) error {
 			s.state.LocalUsers = list
 		}
 		delete(all, "localUsers")
+	}
+	if v, ok := all["passwordResetTokens"]; ok {
+		var list []PasswordResetToken
+		if json.Unmarshal(v, &list) == nil {
+			s.state.PasswordResetTokens = list
+		}
+		delete(all, "passwordResetTokens")
 	}
 	if v, ok := all["redisConfig"]; ok {
 		cfg := DefaultRedisConfig()
@@ -566,11 +699,19 @@ func (s *Store) buildStateMapLocked() map[string]any {
 	} else {
 		out["panelContainerPrefs"] = s.state.PanelContainerPrefs
 	}
+	out["dockerRepos"] = nonNilSlice(s.state.DockerRepos)
+	out["composeTemplates"] = nonNilSlice(s.state.ComposeTemplates)
+	if s.state.DockerSettings == nil {
+		out["dockerSettings"] = map[string]DockerDaemonSettings{}
+	} else {
+		out["dockerSettings"] = s.state.DockerSettings
+	}
 	out["databases"] = nonNilSlice(s.state.Databases)
 	out["acmeAccounts"] = nonNilSlice(s.state.AcmeAccounts)
 	out["sslCertificates"] = nonNilSlice(s.state.SslCertificates)
 	out["backupArchives"] = nonNilSlice(s.state.BackupArchives)
 	out["localUsers"] = nonNilSlice(s.state.LocalUsers)
+	out["passwordResetTokens"] = nonNilSlice(s.state.PasswordResetTokens)
 	out["redisConfig"] = s.state.RedisConfig
 	out["oauthProviders"] = nonNilSlice(s.state.OAuthProviders)
 	out["boundOAuthAccounts"] = nonNilSlice(s.state.BoundOAuthAccounts)
@@ -703,7 +844,7 @@ func (s *Store) Security() SecurityConfig {
 	return s.state.Security
 }
 
-// UpdateSecurity persists updated security configuration.
+// UpdateSecurity persists updated security configuration, preserving Turnstile secret unless explicitly changed.
 func (s *Store) UpdateSecurity(cfg SecurityConfig) error {
 	cleanEntrance, err := NormalizeSecurityEntrance(cfg.SecurityEntrance)
 	if err != nil {
@@ -718,8 +859,99 @@ func (s *Store) UpdateSecurity(cfg SecurityConfig) error {
 	if cfg.SessionTimeoutMinutes < 10 {
 		cfg.SessionTimeoutMinutes = 10
 	}
+	if cfg.TurnstileSecretEncrypted == "" {
+		cfg.TurnstileSecretEncrypted = s.state.Security.TurnstileSecretEncrypted
+		cfg.TurnstileSecretPreview = s.state.Security.TurnstileSecretPreview
+	}
+	if cfg.TurnstileTheme == "" {
+		cfg.TurnstileTheme = "auto"
+	}
+	if cfg.TurnstileMode == "" {
+		cfg.TurnstileMode = "always"
+	}
+	if cfg.HumanVerifyMode != "captcha" && cfg.HumanVerifyMode != "turnstile" && cfg.HumanVerifyMode != "both" {
+		if cfg.TurnstileEnabled && strings.TrimSpace(cfg.TurnstileSiteKey) != "" && cfg.TurnstileSecretEncrypted != "" {
+			cfg.HumanVerifyMode = "turnstile"
+		} else {
+			cfg.HumanVerifyMode = "captcha"
+		}
+	}
+	if cfg.HumanVerifyMode == "turnstile" || cfg.HumanVerifyMode == "both" {
+		cfg.TurnstileEnabled = true
+	} else if cfg.HumanVerifyMode == "captcha" {
+		cfg.TurnstileEnabled = false
+	}
 	s.state.Security = cfg
 	return s.saveStateLocked()
+}
+
+// UpdateSecurityWithTurnstileSecret saves security config and optionally sets/clears the encrypted Turnstile secret key.
+func (s *Store) UpdateSecurityWithTurnstileSecret(cfg SecurityConfig, plainTurnstileSecret *string) error {
+	cleanEntrance, err := NormalizeSecurityEntrance(cfg.SecurityEntrance)
+	if err != nil {
+		return err
+	}
+	cfg.SecurityEntrance = cleanEntrance
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cfg.MaxAuditSizeBytes < 65536 {
+		cfg.MaxAuditSizeBytes = 65536
+	}
+	if cfg.SessionTimeoutMinutes < 10 {
+		cfg.SessionTimeoutMinutes = 10
+	}
+	if plainTurnstileSecret != nil {
+		trimmed := strings.TrimSpace(*plainTurnstileSecret)
+		if trimmed == "" {
+			cfg.TurnstileSecretEncrypted = ""
+			cfg.TurnstileSecretPreview = ""
+		} else {
+			enc, err := s.crypto.Encrypt(trimmed)
+			if err != nil {
+				return err
+			}
+			cfg.TurnstileSecretEncrypted = enc
+			cfg.TurnstileSecretPreview = maskSecretPreview(trimmed)
+		}
+	} else {
+		cfg.TurnstileSecretEncrypted = s.state.Security.TurnstileSecretEncrypted
+		cfg.TurnstileSecretPreview = s.state.Security.TurnstileSecretPreview
+	}
+	if cfg.TurnstileTheme == "" {
+		cfg.TurnstileTheme = "auto"
+	}
+	if cfg.TurnstileMode == "" {
+		cfg.TurnstileMode = "always"
+	}
+	if cfg.HumanVerifyMode != "captcha" && cfg.HumanVerifyMode != "turnstile" && cfg.HumanVerifyMode != "both" {
+		if cfg.TurnstileEnabled && strings.TrimSpace(cfg.TurnstileSiteKey) != "" && cfg.TurnstileSecretEncrypted != "" {
+			cfg.HumanVerifyMode = "turnstile"
+		} else {
+			cfg.HumanVerifyMode = "captcha"
+		}
+	}
+	if cfg.HumanVerifyMode == "turnstile" || cfg.HumanVerifyMode == "both" {
+		cfg.TurnstileEnabled = true
+	} else if cfg.HumanVerifyMode == "captcha" {
+		cfg.TurnstileEnabled = false
+	}
+	s.state.Security = cfg
+	return s.saveStateLocked()
+}
+
+// DecryptTurnstileSecret returns the plaintext Turnstile secret key for server-side verification only.
+func (s *Store) DecryptTurnstileSecret() string {
+	s.mu.RLock()
+	enc := s.state.Security.TurnstileSecretEncrypted
+	s.mu.RUnlock()
+	if enc == "" {
+		return ""
+	}
+	plain, err := s.crypto.Decrypt(enc)
+	if err != nil {
+		return ""
+	}
+	return plain
 }
 
 // SetSecurityEntrance updates only the security entrance setting (empty string disables it).
@@ -745,15 +977,26 @@ func (s *Store) ClearAllSessions() error {
 	return s.saveSessionsLocked()
 }
 
-// CreateSession generates and persists a new authenticated session.
+// CreateSession generates and persists a new authenticated admin session.
 func (s *Store) CreateSession(username, ip, method string) SessionRecord {
+	return s.CreateSessionForUser("admin", username, "", "admin", ip, method)
+}
+
+// CreateSessionForUser generates and persists a new authenticated session tied to a user & role.
+func (s *Store) CreateSessionForUser(userID, username, email, role, ip, method string) SessionRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UnixMilli()
 	timeoutMs := int64(max(10, s.state.Security.SessionTimeoutMinutes)) * 60_000
+	if role == "" {
+		role = "admin"
+	}
 	rec := SessionRecord{
 		Token:       crypto.GenerateToken(36),
+		UserID:      userID,
 		Username:    username,
+		Email:       email,
+		Role:        role,
 		IP:          ip,
 		CreatedAt:   now,
 		ExpiresAt:   now + timeoutMs,
@@ -762,6 +1005,25 @@ func (s *Store) CreateSession(username, ip, method string) SessionRecord {
 	s.sessions[rec.Token] = rec
 	_ = s.saveSessionsLocked()
 	return rec
+}
+
+// DeleteSessionsForUser revokes all active sessions belonging to a specific user ID.
+func (s *Store) DeleteSessionsForUser(userID string) {
+	if userID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for tok, rec := range s.sessions {
+		if rec.UserID == userID {
+			delete(s.sessions, tok)
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.saveSessionsLocked()
+	}
 }
 
 // ValidateSession checks token validity and slides expiration when active.

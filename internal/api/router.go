@@ -38,9 +38,38 @@ const (
 type ctxKey string
 
 const (
-	ctxUserKey  ctxKey = "sessionUser"
-	ctxTokenKey ctxKey = "sessionToken"
+	ctxUserKey   ctxKey = "sessionUser"
+	ctxTokenKey  ctxKey = "sessionToken"
+	ctxUserIDKey ctxKey = "sessionUserID"
+	ctxRoleKey   ctxKey = "sessionRole"
+	ctxEmailKey  ctxKey = "sessionEmail"
+	ctxPermsKey  ctxKey = "sessionPerms"
 )
+
+func sessionFromCtx(r *http.Request) (userID, username, email, role string, perms map[string]string) {
+	userID, _ = r.Context().Value(ctxUserIDKey).(string)
+	username, _ = r.Context().Value(ctxUserKey).(string)
+	email, _ = r.Context().Value(ctxEmailKey).(string)
+	role, _ = r.Context().Value(ctxRoleKey).(string)
+	if p, ok := r.Context().Value(ctxPermsKey).(map[string]string); ok {
+		perms = p
+	}
+	if userID == "" {
+		userID = "admin"
+	}
+	if username == "" {
+		username = "admin"
+	}
+	if role == "" {
+		role = "admin"
+	}
+	return userID, username, email, role, perms
+}
+
+func isAdminCtx(r *http.Request) bool {
+	_, _, _, role, _ := sessionFromCtx(r)
+	return role == "admin"
+}
 
 // Server wires all HTTP API routes, middleware, and embedded SPA assets.
 type Server struct {
@@ -133,6 +162,8 @@ func (s *Server) Handler() http.Handler {
 		ar.Get("/status", s.handleAuthStatus)
 		ar.Get("/captcha", s.handleCaptcha)
 		ar.Post("/login", s.handleLogin)
+		ar.Post("/forgot-password", s.handleForgotPassword)
+		ar.Post("/reset-password", s.handleResetPassword)
 		ar.With(s.requireAuth).Post("/logout", s.handleLogout)
 	})
 
@@ -154,6 +185,9 @@ func (s *Server) Handler() http.Handler {
 		// Security & Credentials
 		pr.Get("/api/security/config", s.handleGetSecurityConfig)
 		pr.Put("/api/security/config", s.handlePutSecurityConfig)
+
+		// Multi-user & RBAC management
+		s.registerUserRoutes(pr)
 
 		// TLS Management (Pure-Go ECDSA P-256 + atomic hot-reload)
 		pr.Get("/api/tls/status", s.handleTLSStatus)
@@ -346,22 +380,58 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	entranceEnabled := strings.TrimSpace(sec.SecurityEntrance) != ""
 	entranceUnlocked := s.isEntranceUnlocked(r, sec.SecurityEntrance)
 
+	turnstileTheme := sec.TurnstileTheme
+	if turnstileTheme == "" {
+		turnstileTheme = "auto"
+	}
+	turnstileMode := sec.TurnstileMode
+	if turnstileMode == "" {
+		turnstileMode = "always"
+	}
+	effectiveMode := sec.EffectiveHumanVerifyMode()
+	turnstileActive := effectiveMode == "turnstile" || effectiveMode == "both"
+	captchaActive := effectiveMode == "captcha" || effectiveMode == "both"
+	_, _, priorFailures := s.guard.CheckLockout(clientIP(r))
+
 	resp := map[string]any{
 		"envManagedAdmin":         strings.TrimSpace(s.cfg.AdminPassword) != "",
 		"authenticated":           valid,
 		"securityEntranceEnabled": entranceEnabled,
 		"entranceUnlocked":        entranceUnlocked,
+		"forgotPasswordEnabled":   true,
 		"oauthProviders":          s.oauth.PublicProviderStatus(),
 		"wimotekOAuth":            s.oauth.WimotekStatus(),
+		"turnstile": map[string]any{
+			"enabled":        turnstileActive,
+			"siteKey":        sec.TurnstileSiteKey,
+			"theme":          turnstileTheme,
+			"mode":           turnstileMode,
+			"failedAttempts": priorFailures,
+		},
 		"security": map[string]any{
 			"captchaDifficulty":   sec.CaptchaDifficulty,
 			"powDifficulty":       sec.PowDifficulty,
 			"requireSliderVerify": sec.RequireSliderVerify,
 			"minFormDwellMs":      sec.MinFormDwellMs,
+			"humanVerifyMode":     effectiveMode,
+			"requireCaptcha":      captchaActive,
+			"requireTurnstile":    turnstileActive,
 		},
 	}
 	if valid {
+		uid := sess.UserID
+		role := sess.Role
+		if uid == "" {
+			uid = "admin"
+		}
+		if role == "" {
+			role = "admin"
+		}
+		resp["userId"] = uid
 		resp["username"] = sess.Username
+		resp["email"] = sess.Email
+		resp["role"] = role
+		resp["permissions"] = s.store.GetUserPermissions(uid, role)
 		resp["loginMethod"] = sess.LoginMethod
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -395,51 +465,90 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Username      string   `json:"username"`
-		Password      string   `json:"password"`
-		ChallengeID   string   `json:"challengeId"`
-		CaptchaAnswer string   `json:"captchaAnswer"`
-		PowNonce      string   `json:"powNonce"`
-		SliderValue   *float64 `json:"sliderValue"`
-		Honeypot      string   `json:"honeypot"`
+		Username       string   `json:"username"`
+		Password       string   `json:"password"`
+		ChallengeID    string   `json:"challengeId"`
+		CaptchaAnswer  string   `json:"captchaAnswer"`
+		PowNonce       string   `json:"powNonce"`
+		SliderValue    *float64 `json:"sliderValue"`
+		Honeypot       string   `json:"honeypot"`
+		TurnstileToken string   `json:"turnstileToken"`
 	}
 	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
 		return
 	}
 
-	ok, errCode := s.guard.VerifyChallenge(auth.VerifyRequest{
-		ChallengeID: body.ChallengeID,
-		Answer:      body.CaptchaAnswer,
-		PowNonce:    body.PowNonce,
-		SliderValue: body.SliderValue,
-		Honeypot:    body.Honeypot,
-		IP:          ip,
-		Config:      sec,
-	})
-	if !ok {
-		locked, left, retry := s.guard.RecordLoginFailure(ip, sec.MaxLoginAttempts, sec.LockoutMinutes)
-		s.store.AppendAudit(store.AuditLogEntry{
-			Category: "auth",
-			Severity: "warning",
-			Action:   "LOGIN_CAPTCHA_FAILED",
-			Actor:    nonEmpty(body.Username, "unknown"),
-			IP:       ip,
-			Details:  "Anti-bot verification failed: " + errCode,
+	_, _, priorFailures := s.guard.CheckLockout(ip)
+	effectiveMode := sec.EffectiveHumanVerifyMode()
+	needCaptcha := effectiveMode == "captcha" || effectiveMode == "both"
+	needTurnstile := (effectiveMode == "turnstile" || effectiveMode == "both") &&
+		(sec.TurnstileMode != "after_failures" || priorFailures > 0)
+
+	if needCaptcha {
+		ok, errCode := s.guard.VerifyChallenge(auth.VerifyRequest{
+			ChallengeID: body.ChallengeID,
+			Answer:      body.CaptchaAnswer,
+			PowNonce:    body.PowNonce,
+			SliderValue: body.SliderValue,
+			Honeypot:    body.Honeypot,
+			IP:          ip,
+			Config:      sec,
 		})
-		status := http.StatusBadRequest
-		if locked {
-			status = http.StatusTooManyRequests
+		if !ok {
+			locked, left, retry := s.guard.RecordLoginFailure(ip, sec.MaxLoginAttempts, sec.LockoutMinutes)
+			s.store.AppendAudit(store.AuditLogEntry{
+				Category: "auth",
+				Severity: "warning",
+				Action:   "LOGIN_CAPTCHA_FAILED",
+				Actor:    nonEmpty(body.Username, "unknown"),
+				IP:       ip,
+				Details:  "Anti-bot verification failed: " + errCode,
+			})
+			status := http.StatusBadRequest
+			if locked {
+				status = http.StatusTooManyRequests
+			}
+			writeJSON(w, status, map[string]any{
+				"error":         errCode,
+				"attemptsLeft":  left,
+				"retryAfterSec": retry,
+			})
+			return
 		}
-		writeJSON(w, status, map[string]any{
-			"error":         errCode,
-			"attemptsLeft":  left,
-			"retryAfterSec": retry,
-		})
+	} else if strings.TrimSpace(body.Honeypot) != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "BOT_HONEYPOT_TRIGGERED"})
 		return
 	}
 
-	canonicalUser, _, _, validCreds := s.store.VerifyUserOrAdmin(body.Username, body.Password)
+	if needTurnstile {
+		if secret := s.store.DecryptTurnstileSecret(); secret != "" {
+			if err := auth.VerifyTurnstile(r.Context(), secret, body.TurnstileToken, ip); err != nil {
+				locked, left, retry := s.guard.RecordLoginFailure(ip, sec.MaxLoginAttempts, sec.LockoutMinutes)
+				s.store.AppendAudit(store.AuditLogEntry{
+					Category: "auth",
+					Severity: "warning",
+					Action:   "LOGIN_TURNSTILE_FAILED",
+					Actor:    nonEmpty(body.Username, "unknown"),
+					IP:       ip,
+					Details:  err.Error(),
+				})
+				status := http.StatusBadRequest
+				if locked {
+					status = http.StatusTooManyRequests
+				}
+				writeJSON(w, status, map[string]any{
+					"error":         "TURNSTILE_FAILED",
+					"message":       err.Error(),
+					"attemptsLeft":  left,
+					"retryAfterSec": retry,
+				})
+				return
+			}
+		}
+	}
+
+	canonicalUser, userID, role, validCreds := s.store.VerifyUserOrAdmin(body.Username, body.Password)
 	if !validCreds {
 		locked, left, retry := s.guard.RecordLoginFailure(ip, sec.MaxLoginAttempts, sec.LockoutMinutes)
 		action := "LOGIN_INVALID_CREDENTIALS"
@@ -467,7 +576,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			Action:   action,
 			Actor:    nonEmpty(body.Username, "unknown"),
 			IP:       ip,
-			Details:  "Administrator credential verification failed",
+			Details:  "User credential verification failed",
 		})
 		writeJSON(w, status, map[string]any{
 			"error":         code,
@@ -478,7 +587,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.guard.ClearLoginFailures(ip)
-	sess := s.store.CreateSession(canonicalUser, ip, "password")
+	email := ""
+	if userID != "admin" {
+		if lu, found := s.store.GetLocalUser(userID); found {
+			email = lu.Email
+		}
+	}
+	sess := s.store.CreateSessionForUser(userID, canonicalUser, email, role, ip, "password")
+	s.store.TouchLocalUserLogin(userID)
 	setSessionCookie(r, w, sess.Token, sess.ExpiresAt)
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "auth",
@@ -486,13 +602,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Action:   "LOGIN_SUCCESS",
 		Actor:    canonicalUser,
 		IP:       ip,
-		Details:  "Signed in via Go single-binary authentication endpoint",
+		Details:  "Signed in (role=" + role + ")",
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token":     sess.Token,
-		"username":  canonicalUser,
-		"expiresAt": time.UnixMilli(sess.ExpiresAt).UTC().Format(time.RFC3339),
+		"token":       sess.Token,
+		"userId":      userID,
+		"username":    canonicalUser,
+		"email":       email,
+		"role":        role,
+		"permissions": s.store.GetUserPermissions(userID, role),
+		"expiresAt":   time.UnixMilli(sess.ExpiresAt).UTC().Format(time.RFC3339),
 	})
 }
 
@@ -559,12 +679,20 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleAuditEnforce(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAuditEnforce(w http.ResponseWriter, r *http.Request) {
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可执行审计日志清理策略"})
+		return
+	}
 	stats := s.store.EnforceAuditCap()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stats": stats})
 }
 
 func (s *Server) handleAuditPurge(w http.ResponseWriter, r *http.Request) {
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可清空审计日志"})
+		return
+	}
 	user, _ := r.Context().Value(ctxUserKey).(string)
 	s.store.PurgeAudit(nonEmpty(user, "admin"), clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -572,14 +700,21 @@ func (s *Server) handleAuditPurge(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetSecurityConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"security":          s.store.Security(),
+		"security":          s.store.Security().ToPublic(),
 		"encryptionKeyInfo": s.crypto.Info(),
 		"tlsStatus":         s.tls.InspectStatus(),
 	})
 }
 
 func (s *Server) handlePutSecurityConfig(w http.ResponseWriter, r *http.Request) {
-	var body store.SecurityConfig
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改安全策略"})
+		return
+	}
+	var body struct {
+		store.SecurityConfig
+		TurnstileSecretKey *string `json:"turnstileSecretKey"`
+	}
 	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
 		return
@@ -590,7 +725,7 @@ func (s *Server) handlePutSecurityConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body.SecurityEntrance = cleanEntrance
-	if err := s.store.UpdateSecurity(body); err != nil {
+	if err := s.store.UpdateSecurityWithTurnstileSecret(body.SecurityConfig, body.TurnstileSecretKey); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -602,15 +737,17 @@ func (s *Server) handlePutSecurityConfig(w http.ResponseWriter, r *http.Request)
 	if cleanEntrance != "" {
 		entranceDetail = "enabled"
 	}
+	saved := s.store.Security()
+	effectiveMode := saved.EffectiveHumanVerifyMode()
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "security",
 		Severity: "warning",
 		Action:   "SECURITY_CONFIG_UPDATED",
 		Actor:    nonEmpty(user, "admin"),
 		IP:       clientIP(r),
-		Details:  "Updated security & audit policy (securityEntrance=" + entranceDetail + ")",
+		Details:  "Updated security & audit policy (securityEntrance=" + entranceDetail + ", verifyMode=" + nonEmpty(saved.HumanVerifyMode, "captcha") + ", effectiveMode=" + effectiveMode + ")",
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "security": s.store.Security()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "security": saved.ToPublic()})
 }
 
 func (s *Server) handleTLSStatus(w http.ResponseWriter, _ *http.Request) {
@@ -673,8 +810,20 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Session expired or invalid"})
 			return
 		}
+		uid := sess.UserID
+		role := sess.Role
+		if uid == "" {
+			uid = "admin"
+		}
+		if role == "" {
+			role = "admin"
+		}
 		ctx := context.WithValue(r.Context(), ctxUserKey, sess.Username)
 		ctx = context.WithValue(ctx, ctxTokenKey, token)
+		ctx = context.WithValue(ctx, ctxUserIDKey, uid)
+		ctx = context.WithValue(ctx, ctxRoleKey, role)
+		ctx = context.WithValue(ctx, ctxEmailKey, sess.Email)
+		ctx = context.WithValue(ctx, ctxPermsKey, s.store.GetUserPermissions(uid, role))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

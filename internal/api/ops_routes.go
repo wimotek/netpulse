@@ -1094,7 +1094,32 @@ func (s *Server) handleMcpRPC(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func intersectMcpScopes(requested, allowed []string) []string {
+	allowSet := make(map[string]bool, len(allowed))
+	for _, s := range allowed {
+		allowSet[s] = true
+	}
+	out := make([]string, 0, len(requested))
+	seen := make(map[string]bool, len(requested))
+	for _, s := range requested {
+		sc := strings.TrimSpace(s)
+		if sc == "" || seen[sc] {
+			continue
+		}
+		if allowSet["*"] || allowSet[sc] {
+			seen[sc] = true
+			out = append(out, sc)
+		}
+	}
+	if len(out) == 0 && (allowSet["*"] || allowSet["read"]) {
+		out = append(out, "read")
+	}
+	return out
+}
+
 func (s *Server) handleMcpInfo(w http.ResponseWriter, r *http.Request) {
+	_, _, _, role, perms := sessionFromCtx(r)
+	allowedScopes := store.AllowedMcpScopesForPerms(role, perms)
 	proto := "http"
 	if isHTTPS(r) {
 		proto = "https"
@@ -1108,6 +1133,7 @@ func (s *Server) handleMcpInfo(w http.ResponseWriter, r *http.Request) {
 		"tools":           s.mcp.Tools(),
 		"resources":       s.mcp.Resources(),
 		"scopes":          []string{"read", "ops", "dns", "database", "backup", "events"},
+		"allowedScopes":   allowedScopes,
 	})
 }
 
@@ -1117,18 +1143,27 @@ func (s *Server) handleMcpPlayground(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
 		return
 	}
-	user, _ := r.Context().Value(ctxUserKey).(string)
-	adminTok := store.StoredMcpToken{
-		ID:     "playground",
-		Name:   "Admin Playground (" + nonEmpty(user, "admin") + ")",
-		Scopes: []string{"*"},
+	userID, username, _, role, perms := sessionFromCtx(r)
+	allowedScopes := store.AllowedMcpScopesForPerms(role, perms)
+	if role == "admin" {
+		allowedScopes = []string{"*"}
 	}
-	resp := s.mcp.HandleRPC(r.Context(), req, adminTok, clientIP(r), true)
+	playTok := store.StoredMcpToken{
+		ID:            "playground",
+		Name:          "Playground (" + username + ")",
+		OwnerUserID:   userID,
+		OwnerUsername: username,
+		OwnerRole:     role,
+		Scopes:        allowedScopes,
+	}
+	resp := s.mcp.HandleRPC(r.Context(), req, playTok, clientIP(r), role == "admin")
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleListMcpTokens(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"tokens": s.store.ListMcpTokens()})
+func (s *Server) handleListMcpTokens(w http.ResponseWriter, r *http.Request) {
+	userID, _, _, role, _ := sessionFromCtx(r)
+	showAll := role == "admin" && r.URL.Query().Get("scope") == "all"
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": s.store.ListMcpTokensByOwner(userID, showAll)})
 }
 
 func (s *Server) handleCreateMcpToken(w http.ResponseWriter, r *http.Request) {
@@ -1141,36 +1176,45 @@ func (s *Server) handleCreateMcpToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
 		return
 	}
-	scopes := body.Scopes
+	userID, username, _, role, perms := sessionFromCtx(r)
+	allowed := store.AllowedMcpScopesForPerms(role, perms)
+	reqScopes := body.Scopes
+	if len(reqScopes) == 0 {
+		reqScopes = []string{"read"}
+	}
+	scopes := intersectMcpScopes(reqScopes, allowed)
 	if len(scopes) == 0 {
-		scopes = []string{"read"}
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号权限不足，无法签发所选 MCP Scope"})
+		return
 	}
 	rawTok, hash, prefix := mcp.GenerateToken()
 	now := time.Now().UTC().Format(time.RFC3339)
 	rec := store.StoredMcpToken{
-		ID:          "mcp-" + crypto.RandomHex(5),
-		Name:        strings.TrimSpace(body.Name),
-		TokenHash:   hash,
-		TokenPrefix: prefix,
-		Scopes:      scopes,
-		Enabled:     true,
-		ExpiresAt:   strings.TrimSpace(body.ExpiresAt),
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:            "mcp-" + crypto.RandomHex(5),
+		Name:          strings.TrimSpace(body.Name),
+		TokenHash:     hash,
+		TokenPrefix:   prefix,
+		Scopes:        scopes,
+		Enabled:       true,
+		OwnerUserID:   userID,
+		OwnerUsername: username,
+		OwnerRole:     role,
+		ExpiresAt:     strings.TrimSpace(body.ExpiresAt),
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 	if err := s.store.SaveMcpToken(rec); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	user, _ := r.Context().Value(ctxUserKey).(string)
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "mcp",
 		Severity: "warning",
 		Action:   "MCP_TOKEN_CREATED",
-		Actor:    nonEmpty(user, "admin"),
+		Actor:    username,
 		IP:       clientIP(r),
 		Target:   rec.Name,
-		Details:  fmt.Sprintf("scopes=%s prefix=%s", strings.Join(scopes, ","), prefix),
+		Details:  fmt.Sprintf("scopes=%s prefix=%s owner=%s", strings.Join(scopes, ","), prefix, username),
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":     rec.ToPublic(),
@@ -1184,6 +1228,11 @@ func (s *Server) handleUpdateMcpToken(w http.ResponseWriter, r *http.Request) {
 	tok, ok := s.store.GetMcpToken(id)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "MCP token not found"})
+		return
+	}
+	userID, _, _, role, perms := sessionFromCtx(r)
+	if role != "admin" && tok.OwnerUserID != userID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权修改其他用户的 MCP Token"})
 		return
 	}
 	var body struct {
@@ -1200,7 +1249,12 @@ func (s *Server) handleUpdateMcpToken(w http.ResponseWriter, r *http.Request) {
 		tok.Name = strings.TrimSpace(*body.Name)
 	}
 	if body.Scopes != nil {
-		tok.Scopes = body.Scopes
+		allowed := store.AllowedMcpScopesForPerms(role, perms)
+		if role == "admin" && tok.OwnerUserID != "" && tok.OwnerUserID != "admin" {
+			ownerPerms := s.store.GetUserPermissions(tok.OwnerUserID, tok.OwnerRole)
+			allowed = store.AllowedMcpScopesForPerms(tok.OwnerRole, ownerPerms)
+		}
+		tok.Scopes = intersectMcpScopes(body.Scopes, allowed)
 	}
 	if body.Enabled != nil {
 		tok.Enabled = *body.Enabled
@@ -1217,19 +1271,31 @@ func (s *Server) handleUpdateMcpToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteMcpToken(w http.ResponseWriter, r *http.Request) {
-	if !s.store.DeleteMcpToken(chi.URLParam(r, "id")) {
+	id := chi.URLParam(r, "id")
+	tok, ok := s.store.GetMcpToken(id)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "MCP token not found"})
 		return
 	}
+	userID, _, _, role, _ := sessionFromCtx(r)
+	if role != "admin" && tok.OwnerUserID != userID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "无权删除其他用户的 MCP Token"})
+		return
+	}
+	s.store.DeleteMcpToken(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListMcpLogs(w http.ResponseWriter, r *http.Request) {
+	userID, _, _, role, _ := sessionFromCtx(r)
+	showAll := role == "admin" && r.URL.Query().Get("scope") == "all"
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	writeJSON(w, http.StatusOK, map[string]any{"logs": s.store.ListMcpAccessLogs(limit)})
+	writeJSON(w, http.StatusOK, map[string]any{"logs": s.store.ListMcpAccessLogsByOwner(limit, userID, showAll)})
 }
 
-func (s *Server) handleClearMcpLogs(w http.ResponseWriter, _ *http.Request) {
-	n := s.store.ClearMcpAccessLogs()
+func (s *Server) handleClearMcpLogs(w http.ResponseWriter, r *http.Request) {
+	userID, _, _, role, _ := sessionFromCtx(r)
+	clearAll := role == "admin" && r.URL.Query().Get("scope") == "all"
+	n := s.store.ClearMcpAccessLogsByOwner(userID, clearAll)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
 }

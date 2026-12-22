@@ -1,19 +1,31 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   ShieldCheck,
   Lock,
   RefreshCw,
-  Sun,
-  Moon,
-  Monitor,
   AlertCircle,
+  CheckCircle2,
   KeyRound,
   ArrowRight,
+  ArrowLeft,
   Terminal,
+  Mail,
+  X,
+  Globe,
+  Server,
+  Activity,
+  Copy,
+  Check,
+  Shield,
+  Layers,
+  Cpu,
 } from 'lucide-react';
 import { apiRequest, ApiError, setStoredToken, solvePowChallenge } from '../lib/api';
 import type { AuthStatus, CaptchaChallenge } from '../types';
 import type { ThemePreference } from '../lib/theme';
+import { ThemeMenu } from './ThemeMenu';
+import heroInfraImg from '../assets/images/netpulse_hero_infra.jpg';
+import edgeGatewayImg from '../assets/images/netpulse_edge_gateway.jpg';
 
 interface LoginViewProps {
   authStatus: AuthStatus;
@@ -22,13 +34,177 @@ interface LoginViewProps {
   onLoginSuccess: () => void;
 }
 
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        container: HTMLElement,
+        options: {
+          sitekey: string;
+          theme?: 'auto' | 'light' | 'dark';
+          callback?: (token: string) => void;
+          'expired-callback'?: () => void;
+          'error-callback'?: () => void;
+        }
+      ) => string;
+      reset: (widgetId?: string) => void;
+      remove: (widgetId: string) => void;
+    };
+  }
+}
+
+const TURNSTILE_SCRIPT_ID = 'cf-turnstile-api-script';
+
+interface TurnstileWidgetProps {
+  siteKey: string;
+  theme?: 'auto' | 'light' | 'dark';
+  resetNonce: number;
+  onToken: (token: string) => void;
+}
+
+const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
+  siteKey,
+  theme = 'auto',
+  resetNonce,
+  onToken,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
+  const onTokenRef = useRef(onToken);
+  const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    onTokenRef.current = onToken;
+  }, [onToken]);
+
+  useEffect(() => {
+    if (!siteKey) return;
+    let cancelled = false;
+
+    const mountWidget = () => {
+      if (cancelled || !containerRef.current || !window.turnstile) return;
+      if (widgetIdRef.current) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // ignore remove errors
+        }
+        widgetIdRef.current = null;
+      }
+      try {
+        widgetIdRef.current = window.turnstile.render(containerRef.current, {
+          sitekey: siteKey,
+          theme,
+          callback: (token: string) => onTokenRef.current(token),
+          'expired-callback': () => onTokenRef.current(''),
+          'error-callback': () => {
+            onTokenRef.current('');
+            setLoadError('Cloudflare Turnstile 验证组件加载异常，请检查 Site Key 或网络连通性');
+          },
+        });
+        setLoadError('');
+      } catch {
+        setLoadError('Cloudflare Turnstile 初始化失败');
+      }
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      let script = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
+      if (!script) {
+        script = document.createElement('script');
+        script.id = TURNSTILE_SCRIPT_ID;
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      }
+      const onLoad = () => mountWidget();
+      const onError = () => {
+        if (!cancelled) {
+          setLoadError('无法加载 Cloudflare Turnstile 脚本（challenges.cloudflare.com）');
+        }
+      };
+      script.addEventListener('load', onLoad);
+      script.addEventListener('error', onError);
+      return () => {
+        cancelled = true;
+        script?.removeEventListener('load', onLoad);
+        script?.removeEventListener('error', onError);
+        if (widgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.remove(widgetIdRef.current);
+          } catch {
+            // ignore
+          }
+          widgetIdRef.current = null;
+        }
+      };
+    }
+
+    return () => {
+      cancelled = true;
+      if (widgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        widgetIdRef.current = null;
+      }
+    };
+  }, [siteKey, theme]);
+
+  useEffect(() => {
+    if (resetNonce > 0 && widgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {
+        // ignore
+      }
+      onTokenRef.current('');
+    }
+  }, [resetNonce]);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+        <span>Cloudflare Turnstile 人机验证</span>
+        <span className="font-mono text-[11px] text-slate-400">CF-Turnstile</span>
+      </div>
+      <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-2 min-h-[72px] flex items-center justify-center">
+        <div ref={containerRef} />
+      </div>
+      {loadError && (
+        <p className="text-[11px] text-amber-600 dark:text-amber-400">{loadError}</p>
+      )}
+    </div>
+  );
+};
+
+const COMPOSE_SNIPPET = `services:
+  netpulse:
+    image: ghcr.io/wimotek/netpulse:latest
+    container_name: netpulse
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+      - "3443:3443"
+    volumes:
+      - ./data:/data
+      - ./certs:/certs:ro`;
+
 export const LoginView: React.FC<LoginViewProps> = ({
   authStatus,
   themePref,
   onChangeTheme,
   onLoginSuccess,
 }) => {
-  const [username, setUsername] = useState('admin');
+  // Login modal visibility (never auto-pops on landing)
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [mode, setMode] = useState<'login' | 'forgot' | 'reset'>('login');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [captchaAnswer, setCaptchaAnswer] = useState('');
   const [sliderValue, setSliderValue] = useState(0);
@@ -36,13 +212,47 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [loadingCaptcha, setLoadingCaptcha] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [failedAttempts, setFailedAttempts] = useState(0);
+
+  // Copy state for deploy snippet
+  const [copiedDeploy, setCopiedDeploy] = useState(false);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [edgeImgFailed, setEdgeImgFailed] = useState(false);
+
+  // Turnstile state
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
+
+  // Forgot / Reset password state
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+
   const [entranceBlocked, setEntranceBlocked] = useState(
     authStatus.securityEntranceEnabled && !authStatus.entranceUnlocked
   );
 
+  // Determine effective mutually exclusive human verification mode
+  const turnstileCfg = authStatus.turnstile;
+  const turnstileConfigured = Boolean(turnstileCfg?.enabled && turnstileCfg.siteKey);
+  const humanVerifyMode = authStatus.security?.humanVerifyMode
+    || (turnstileConfigured ? 'turnstile' : 'captcha');
+  const requireCaptchaOnLogin =
+    authStatus.security?.requireCaptcha !== undefined
+      ? authStatus.security.requireCaptcha
+      : humanVerifyMode === 'captcha' || humanVerifyMode === 'both';
+  const effectiveFailedAttempts = Math.max(failedAttempts, turnstileCfg?.failedAttempts ?? 0);
+  const showTurnstileOnLogin =
+    turnstileConfigured &&
+    (humanVerifyMode === 'turnstile' || humanVerifyMode === 'both') &&
+    (turnstileCfg?.mode !== 'after_failures' || effectiveFailedAttempts > 0);
+  const showTurnstileOnForgot =
+    turnstileConfigured && (humanVerifyMode === 'turnstile' || humanVerifyMode === 'both');
+
   const loadCaptcha = useCallback(async () => {
     setLoadingCaptcha(true);
-    setErrorMsg('');
     try {
       const data = await apiRequest<CaptchaChallenge>('/api/auth/captcha');
       setChallenge(data);
@@ -60,60 +270,194 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   }, []);
 
+  // Load captcha only when modal opens and captcha mode is required
   useEffect(() => {
-    if (!entranceBlocked) {
+    if (loginModalOpen && !entranceBlocked && mode === 'login' && requireCaptchaOnLogin) {
       void loadCaptcha();
     }
-  }, [entranceBlocked, loadCaptcha]);
+  }, [loginModalOpen, entranceBlocked, mode, requireCaptchaOnLogin, loadCaptcha]);
+
+  // Close modal with Escape and lock background scroll
+  useEffect(() => {
+    if (!loginModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLoginModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [loginModalOpen]);
+
+  const openLoginModal = (initialMode: 'login' | 'forgot' | 'reset' = 'login') => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setMode(initialMode);
+    setLoginModalOpen(true);
+  };
+
+  const handleCopyDeploy = async () => {
+    try {
+      await navigator.clipboard.writeText(COMPOSE_SNIPPET);
+      setCopiedDeploy(true);
+      window.setTimeout(() => setCopiedDeploy(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!challenge) {
-      await loadCaptcha();
-      return;
-    }
+    setSuccessMsg('');
     if (!username.trim() || !password) {
-      setErrorMsg('请输入管理员用户名与密码');
+      setErrorMsg('请输入用户名/邮箱与密码');
       return;
     }
-    if (!captchaAnswer.trim()) {
-      setErrorMsg('请输入图形验证码');
+    if (requireCaptchaOnLogin) {
+      if (!challenge) {
+        await loadCaptcha();
+        return;
+      }
+      if (!captchaAnswer.trim()) {
+        setErrorMsg('请输入图形验证码');
+        return;
+      }
+    }
+    if (showTurnstileOnLogin && !turnstileToken) {
+      setErrorMsg('请先完成 Cloudflare Turnstile 人机验证');
       return;
     }
     setSubmitting(true);
     setErrorMsg('');
     try {
-      const minDwell = authStatus.security?.minFormDwellMs ?? 600;
-      const elapsed = Date.now() - challenge.issuedAt;
-      if (elapsed < minDwell) {
-        await new Promise((r) => setTimeout(r, minDwell - elapsed + 50));
+      let powNonce = '';
+      if (requireCaptchaOnLogin && challenge) {
+        const minDwell = authStatus.security?.minFormDwellMs ?? 600;
+        const elapsed = Date.now() - challenge.issuedAt;
+        if (elapsed < minDwell) {
+          await new Promise((r) => setTimeout(r, minDwell - elapsed + 50));
+        }
+        powNonce = await solvePowChallenge(challenge.powSalt, challenge.powDifficulty);
       }
 
-      const powNonce = await solvePowChallenge(challenge.powSalt, challenge.powDifficulty);
       const res = await apiRequest<{ ok?: boolean; token?: string }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
           username: username.trim(),
           password,
-          challengeId: challenge.challengeId,
-          captchaAnswer: captchaAnswer.trim(),
-          powNonce,
-          sliderValue: challenge.requireSlider ? sliderValue : undefined,
+          challengeId: requireCaptchaOnLogin ? challenge?.challengeId : undefined,
+          captchaAnswer: requireCaptchaOnLogin ? captchaAnswer.trim() : undefined,
+          powNonce: requireCaptchaOnLogin ? powNonce : undefined,
+          sliderValue: requireCaptchaOnLogin && challenge?.requireSlider ? sliderValue : undefined,
+          turnstileToken: showTurnstileOnLogin ? turnstileToken : undefined,
           honeypot: '',
         }),
       });
       if (res.token) {
         setStoredToken(res.token);
       }
+      setLoginModalOpen(false);
       onLoginSuccess();
     } catch (err) {
       if (err instanceof ApiError && err.code === 'SECURITY_ENTRANCE_REQUIRED') {
         setEntranceBlocked(true);
       } else {
+        setFailedAttempts((n) => n + 1);
+        setTurnstileResetNonce((n) => n + 1);
         const msg = err instanceof Error ? err.message : '登录失败，请检查凭据';
         setErrorMsg(msg);
-        await loadCaptcha();
+        if (requireCaptchaOnLogin) {
+          await loadCaptcha();
+        }
       }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRequestReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!resetIdentifier.trim()) {
+      setErrorMsg('请输入要找回密码的用户名或绑定邮箱');
+      return;
+    }
+    if (showTurnstileOnForgot && !turnstileToken) {
+      setErrorMsg('请先完成 Cloudflare Turnstile 人机验证');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{
+        ok?: boolean;
+        message?: string;
+        expiresInMinutes?: number;
+        resetToken?: string;
+      }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: resetIdentifier.trim(),
+          turnstileToken: showTurnstileOnForgot ? turnstileToken : undefined,
+        }),
+      });
+      setTurnstileResetNonce((n) => n + 1);
+      if (res.resetToken) {
+        setResetToken(res.resetToken);
+      }
+      setSuccessMsg(
+        res.message ||
+          `如果账号存在，重置口令已生成（有效期 ${res.expiresInMinutes ?? 30} 分钟），请联系管理员获取或查收通知。`
+      );
+      setMode('reset');
+    } catch (err) {
+      setTurnstileResetNonce((n) => n + 1);
+      setErrorMsg(err instanceof Error ? err.message : '请求密码重置失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!resetIdentifier.trim() || !resetToken.trim()) {
+      setErrorMsg('请输入用户名/邮箱和重置口令');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setErrorMsg('新密码长度至少需要 8 位');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setErrorMsg('两次输入的新密码不一致');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; message?: string }>('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: resetIdentifier.trim(),
+          token: resetToken.trim(),
+          newPassword,
+        }),
+      });
+      setUsername(resetIdentifier.trim());
+      setPassword('');
+      setResetToken('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setSuccessMsg(res.message || '密码已重置，旧会话已全部吊销，请使用新密码登录。');
+      setMode('login');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '重置口令无效或已过期');
     } finally {
       setSubmitting(false);
     }
@@ -146,215 +490,842 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-6 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-blue-600 flex items-center justify-center">
-            <svg viewBox="0 0 32 32" className="w-5 h-5" fill="none">
-              <path
-                d="M7.5 20.5L12 12.5L16.5 19.5L20.5 13.5L24.5 20.5"
-                stroke="#FFFFFF"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <circle cx="24.5" cy="10.5" r="2.2" fill="#93C5FD" />
-            </svg>
-          </div>
-          <span className="font-semibold text-base tracking-tight">NetPulse</span>
-          <span className="text-xs text-slate-400 dark:text-slate-500 font-mono">Control Plane</span>
-        </div>
+    <div className="min-h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Top Bar Contract: [Wordmark] — [4 clean single-line nav links] — [Primary CTA + Theme icon] */}
+      <header className="sticky top-0 z-30 h-16 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto h-full px-6 flex items-center justify-between gap-8">
+          <a
+            href="#top"
+            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          >
+            <span className="w-7 h-7 rounded-md bg-blue-600 flex items-center justify-center shrink-0">
+              <svg viewBox="0 0 32 32" className="w-4 h-4" fill="none" aria-hidden="true">
+                <path
+                  d="M7.5 20.5L12 12.5L16.5 19.5L20.5 13.5L24.5 20.5"
+                  stroke="#FFFFFF"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="24.5" cy="10.5" r="2.2" fill="#93C5FD" />
+              </svg>
+            </span>
+            NetPulse
+          </a>
 
-        <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5">
-          {([
-            { id: 'system', icon: Monitor, label: '跟随系统' },
-            { id: 'light', icon: Sun, label: '亮色' },
-            { id: 'dark', icon: Moon, label: '暗色' },
-          ] as const).map(({ id, icon: Icon, label }) => (
+          <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600 dark:text-slate-400">
+            <a href="#capabilities" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              核心能力
+            </a>
+            <a href="#architecture" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              网络架构
+            </a>
+            <a href="#security" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              安全机制
+            </a>
+            <a href="#deployment" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              快速部署
+            </a>
+          </nav>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ThemeMenu themePref={themePref} onChangeTheme={onChangeTheme} align="right" />
             <button
-              key={id}
               type="button"
-              onClick={() => onChangeTheme(id)}
-              title={label}
-              className={`px-2 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors ${
-                themePref === id
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
+              onClick={() => openLoginModal('login')}
+              className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
             >
-              <Icon className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{label}</span>
+              <span>登录控制台</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
-          ))}
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-6">
-        {entranceBlocked ? (
-          <div className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7">
-            <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 flex items-center justify-center mb-4">
-              <Lock className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            </div>
-            <h1 className="text-lg font-semibold tracking-tight mb-2">已启用安全入口保护</h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-5">
-              Enabling security entrance will only allow logging in to the panel through specified security entrance.
-              请通过管理员配置的安全入口路径（如 <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">https://host:port/&lt;entrance&gt;</code>）访问面板。
-            </p>
-            <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 text-xs font-mono text-slate-700 dark:text-slate-300 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-sans font-medium mb-1">
-                <Terminal className="w-3.5 h-3.5" />
-                宿主机应急恢复命令
+      <main id="top" className="flex-1">
+        {/* Hero Split Section */}
+        <section className="max-w-6xl mx-auto px-6 pt-14 pb-16 lg:pt-20 lg:pb-20">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center">
+              <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-4 tracking-wide">
+                自托管多云与双栈 DNS 基础设施控制台
+              </p>
+              <h1
+                className="font-bold tracking-tight text-slate-900 dark:text-white leading-[1.12] mb-5"
+                style={{ fontSize: 'clamp(2.15rem, 3.8vw, 3.35rem)', textWrap: 'balance' }}
+              >
+                在一个控制面调度全球主机、双栈解析与自动化运维
+              </h1>
+              <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl mb-8">
+                面向运维团队与独立基础设施工程师的 Go 单二进制控制台。集成批量 IPv4/IPv6 DNS 同步、Oracle Cloud 多区域实例自动化、OpenResty 站点与 TLS 生命周期管理。
+              </p>
+
+              <div className="flex flex-wrap items-center gap-4 mb-9">
+                <button
+                  type="button"
+                  onClick={() => openLoginModal('login')}
+                  className="h-11 px-6 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                >
+                  <span>进入控制台</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <a
+                  href="#capabilities"
+                  className="h-11 px-4 rounded-md text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  浏览能力矩阵
+                </a>
               </div>
-              <div>netpctl user-info</div>
-              <div>netpctl reset entrance</div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                <span>Go 单二进制</span>
+                <span aria-hidden="true">·</span>
+                <span>AES-256-GCM 静态加密</span>
+                <span aria-hidden="true">·</span>
+                <span>RBAC 多角色</span>
+                <span aria-hidden="true">·</span>
+                <span>零外部遥测</span>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6">
+              <div className="relative h-72 sm:h-96 lg:h-full lg:min-h-[420px] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900">
+                {!heroImgFailed ? (
+                  <img
+                    src={heroInfraImg}
+                    alt="NetPulse 云端服务器机廊与光纤骨干基础设施"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-800 to-blue-950 flex flex-col items-center justify-center text-slate-300 gap-3 p-6 text-center">
+                    <Server className="w-10 h-10 text-blue-400" />
+                    <span className="text-sm font-medium">NetPulse Edge Infrastructure</span>
+                  </div>
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
+                <div className="absolute bottom-0 inset-x-0 p-6 text-white">
+                  <div className="text-xs font-mono text-blue-200 mb-1">Dual-Stack Edge Control</div>
+                  <div className="text-sm font-medium leading-snug max-w-md">
+                    统一编排本机与远端 SSH 节点、容器堆栈及多区域公网出口策略。
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        ) : (
-          <div className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7">
-            <div className="mb-6">
-              <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 text-xs font-medium mb-1.5">
-                <ShieldCheck className="w-4 h-4" />
-                <span>管理员身份验证</span>
+
+          {/* Full-width Quantitative Metrics Strip */}
+          <div className="mt-14 pt-8 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 lg:grid-cols-4 gap-8">
+            <div>
+              <div className="text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                8+
               </div>
-              <h1 className="text-xl font-semibold tracking-tight">登录 NetPulse 控制面</h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                支持防爆破验证码、PoW 计算校验与安全入口防护
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                主流 DNS 与多云厂商原生对接
+              </div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                IPv4 / IPv6
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                双栈轮询、弹性 IP 切换与自动同步
+              </div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                100%
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                密钥本地 AES-256-GCM 加密存储
+              </div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                0
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                强制云端上报或外部依赖遥测
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Core Capabilities Bento Grid */}
+        <section
+          id="capabilities"
+          className="border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/30 py-20"
+        >
+          <div className="max-w-6xl mx-auto px-6">
+            <div className="max-w-2xl mb-12">
+              <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-2">
+                核心能力
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white" style={{ textWrap: 'balance' }}>
+                从域名解析到主机运维的完整闭环
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-3 leading-relaxed">
+                减少在多个云控制台、SSH 终端和定时脚本之间反复切换的运维摩擦。
               </p>
             </div>
 
-            {errorMsg && (
-              <div className="mb-4 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  用户名
-                </label>
-                <input
-                  type="text"
-                  autoComplete="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
-                  placeholder="admin"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  密码
-                </label>
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
-                  placeholder="输入管理员密码"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    安全验证码
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void loadCaptcha()}
-                    disabled={loadingCaptcha}
-                    className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingCaptcha ? 'animate-spin' : ''}`} />
-                    刷新
-                  </button>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Featured Wide Card */}
+              <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col">
+                <div className="relative h-56 sm:h-64 w-full bg-slate-900 overflow-hidden">
+                  {!edgeImgFailed ? (
+                    <img
+                      src={edgeGatewayImg}
+                      alt="模块化边缘网络路由与双栈节点集群"
+                      referrerPolicy="no-referrer"
+                      onError={() => setEdgeImgFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-slate-900 to-blue-950 flex items-center justify-center">
+                      <Globe className="w-10 h-10 text-blue-400" />
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
                 </div>
-                <div className="flex items-center gap-2.5">
-                  <input
-                    type="text"
-                    value={captchaAnswer}
-                    onChange={(e) => setCaptchaAnswer(e.target.value.toUpperCase())}
-                    className="flex-1 h-11 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
-                    placeholder="验证码"
-                    maxLength={8}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void loadCaptcha()}
-                    className="h-11 w-[144px] shrink-0 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 flex items-center justify-center"
-                    title="点击刷新验证码"
-                  >
-                    {challenge?.svg ? (
-                      <img
-                        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(challenge.svg)}`}
-                        alt="验证码"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <span className="text-xs text-slate-400">加载中...</span>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {challenge?.requireSlider && (
-                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="text-slate-600 dark:text-slate-400">
-                      请将滑块拖至目标位置：<strong className="font-mono text-blue-600 dark:text-blue-400">{challenge.sliderTarget}</strong>
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">{sliderValue}</span>
+                <div className="p-6 flex-1 flex flex-col justify-between">
+                  <div>
+                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-2">
+                      01. DNS & Cloud Automation
+                    </div>
+                    <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">
+                      批量双栈 DNS 同步与 Oracle Cloud 自动化
+                    </h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                      原生对接 Cloudflare、DNSPod、阿里云与 Route53，支持域名记录快照与过滤策略；结合 OCI API 实现多区域 ARM 实例创建重试、自适应 429 退避、IPv6 批量轮换及 DNS 联动回写。
+                    </p>
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={sliderValue}
-                    onChange={(e) => setSliderValue(Number(e.target.value))}
-                    className="w-full accent-blue-600"
-                  />
                 </div>
-              )}
+              </div>
 
+              {/* Right Companion Card */}
+              <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between">
+                <div>
+                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-2">
+                    02. Host & Container Ops
+                  </div>
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">
+                    多节点宿主机、容器与 OpenResty 面板
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
+                    统一纳管本机宿主机与远端 SSH 节点，内置 Docker Compose 堆栈管理、文件编辑器、ACME 证书自动签发与热重载，以及支持 Alt+T / Alt+F 快速呼出的悬浮终端与文件窗。
+                  </p>
+                </div>
+                <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-2.5 text-xs text-slate-600 dark:text-slate-400">
+                  <div className="flex items-center gap-2.5">
+                    <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>OpenResty 反向代理、Stream SNI 分流与自动 HTTPS</span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <Cpu className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>systemd 服务、监听端口、防火墙规则可视化运维</span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <Activity className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>容器状态巡检、镜像仓库与自定义 Compose 模板</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom 3-Column Clean Editorial Row */}
+              <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+                <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-2">
+                  03. Observability
+                </div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-2">
+                  主动拨测与多渠道告警
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  支持 HTTP / TCP / DNS 周期健康检查与 TLS 到期预警，异常与恢复事件可即时推送至邮件、Telegram、飞书、钉钉或 Webhook。
+                </p>
+              </div>
+
+              <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+                <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-2">
+                  04. Programmability
+                </div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-2">
+                  MCP 与令牌化 API 接入
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  提供按权限范围隔离的 MCP / REST API 令牌，所有调用均记录审计明细与来源 IP，便于安全接入自动化流水线。
+                </p>
+              </div>
+
+              <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+                <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-2">
+                  05. Governance
+                </div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-2">
+                  RBAC 权限与容量受控审计
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  支持管理员、运维、只读与自定义模块级权限矩阵，审计日志按 NDJSON 落盘并支持体积上限自动轮转清理。
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Architecture & Security Section */}
+        <section id="architecture" className="max-w-6xl mx-auto px-6 py-20">
+          <div id="security" className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start scroll-mt-24">
+            <div className="lg:col-span-5">
+              <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-2">
+                安全与可信架构
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mb-4" style={{ textWrap: 'balance' }}>
+                默认按公网暴露标准加固每一层入口
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
+                NetPulse 在认证、存储与传输三个层面内置纵深防护，支持按内网离线或公网托管场景灵活切换验证策略。
+              </p>
               <button
-                type="submit"
-                disabled={submitting}
-                className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                type="button"
+                onClick={() => openLoginModal('login')}
+                className="h-9 px-4 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors"
               >
-                {submitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    正在校验 PoW 并登录...
-                  </>
-                ) : (
-                  <>
-                    <span>登录控制面</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
+                <Shield className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                打开安全登录窗口
               </button>
-            </form>
+            </div>
 
-            {wimotekEnabled && (
-              <div className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <div className="lg:col-span-7 divide-y divide-slate-200 dark:divide-slate-800 border-y border-slate-200 dark:border-slate-800">
+              {[
+                {
+                  title: '无文本矢量混淆验证码与 Cloudflare Turnstile 二选一',
+                  desc: '本地验证码弃用 SVG 明文标签，改为随机扰动矢量路径、湍流位移滤镜、伪字形干扰与同色系曲线叠加；公网环境可一键切换仅使用 Cloudflare Turnstile，减少用户摩擦并阻断自动化识别。',
+                },
+                {
+                  title: '安全入口隐匿与应急恢复命令行',
+                  desc: '启用安全入口后，未授权路径无法访问登录表单；若遗忘入口路径或管理员密码，可在宿主机直接通过 netpctl 工具安全重置。',
+                },
+                {
+                  title: 'SHA-256 工作量证明、滑动限流与渐进锁定',
+                  desc: '每次登录挑战均绑定一次性随机盐值与过期时间，配合蜜罐字段、最小停留校验与 IP 级渐进式锁定抵御字典爆破。',
+                },
+                {
+                  title: 'AES-256-GCM 凭证加密与企业 SSO',
+                  desc: 'DNS Token、Cloud API 私钥、Turnstile Secret 与 SMTP 凭据仅在服务端加密存储，永不下发至前端；支持对接 Wimotek OAuth / OIDC 统一认证。',
+                },
+              ].map((item) => (
+                <div key={item.title} className="py-5 first:pt-5 last:pb-5">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-1.5">
+                    {item.title}
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {item.desc}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Deployment Section */}
+        <section
+          id="deployment"
+          className="border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/30 py-20 scroll-mt-16"
+        >
+          <div className="max-w-6xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+            <div className="lg:col-span-5">
+              <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-2">
+                快速部署
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mb-3" style={{ textWrap: 'balance' }}>
+                一条命令启动完整控制面
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
+                容器默认以非 root UID/GID 运行，自动初始化持久化加密目录与可选 ECDSA 自签名 HTTPS 证书。
+              </p>
+              <button
+                type="button"
+                onClick={() => openLoginModal('login')}
+                className="h-10 px-5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors"
+              >
+                <span>立即登录控制台</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-100 overflow-hidden">
+              <div className="h-10 px-4 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                <span className="font-mono">docker-compose.yml</span>
                 <button
                   type="button"
-                  disabled={oauthRedirecting}
-                  onClick={() => void handleWimotekLogin()}
-                  className="w-full h-10 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                  onClick={() => void handleCopyDeploy()}
+                  className="inline-flex items-center gap-1.5 text-xs text-slate-300 hover:text-white transition-colors"
                 >
-                  <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                  <span>{oauthRedirecting ? '正在跳转 Wimotek OAuth...' : '使用 Wimotek OAuth / OIDC 登录'}</span>
+                  {copiedDeploy ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>复制配置</span>
+                    </>
+                  )}
                 </button>
+              </div>
+              <pre className="p-5 text-xs font-mono leading-relaxed overflow-x-auto text-slate-200">
+                <code>{COMPOSE_SNIPPET}</code>
+              </pre>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+        <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-3">
+            <span className="font-semibold text-slate-900 dark:text-slate-100">NetPulse</span>
+            <span aria-hidden="true">·</span>
+            <span>Self-Hosted Cloud &amp; DNS Console</span>
+          </div>
+          <div className="flex items-center gap-6">
+            <a href="#capabilities" className="hover:text-slate-900 dark:hover:text-white transition-colors">
+              核心能力
+            </a>
+            <a href="#security" className="hover:text-slate-900 dark:hover:text-white transition-colors">
+              安全机制
+            </a>
+            <button
+              type="button"
+              onClick={() => openLoginModal('login')}
+              className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+            >
+              登录控制台
+            </button>
+            <span className="tabular-nums">© 2026 NetPulse</span>
+          </div>
+        </div>
+      </footer>
+
+      {/* ==================== LOGIN MODAL DIALOG ==================== */}
+      {loginModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="netpulse-login-modal-title"
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm transition-opacity"
+            onClick={() => setLoginModalOpen(false)}
+          />
+
+          <div className="relative z-10 w-full max-w-[440px] max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-7 shadow-2xl shadow-slate-950/30">
+            <button
+              type="button"
+              onClick={() => setLoginModalOpen(false)}
+              aria-label="关闭登录弹窗"
+              className="absolute top-4 right-4 w-8 h-8 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {entranceBlocked ? (
+              <div className="pt-1">
+                <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 flex items-center justify-center mb-4">
+                  <Lock className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                </div>
+                <h2 id="netpulse-login-modal-title" className="text-lg font-semibold tracking-tight mb-2">
+                  已启用安全入口保护
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-5">
+                  当前面板已开启安全入口隐匿策略。请通过管理员配置的专属路径（如{' '}
+                  <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                    https://host:port/&lt;entrance&gt;
+                  </code>
+                  ）访问登录窗口。
+                </p>
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 text-xs font-mono text-slate-700 dark:text-slate-300 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-sans font-medium mb-1">
+                    <Terminal className="w-3.5 h-3.5" />
+                    宿主机应急恢复命令
+                  </div>
+                  <div>netpctl user-info</div>
+                  <div>netpctl reset entrance</div>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="mb-5 pr-8">
+                  <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 text-xs font-medium mb-1.5">
+                    {mode === 'login' ? (
+                      <ShieldCheck className="w-4 h-4" />
+                    ) : (
+                      <Mail className="w-4 h-4" />
+                    )}
+                    <span>
+                      {mode === 'login'
+                        ? 'NetPulse 身份验证'
+                        : mode === 'forgot'
+                        ? '找回密码 · 第一步'
+                        : '重置密码 · 第二步'}
+                    </span>
+                  </div>
+                  <h2 id="netpulse-login-modal-title" className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                    {mode === 'login'
+                      ? '登录控制面'
+                      : mode === 'forgot'
+                      ? '申请密码重置口令'
+                      : '验证口令并设置新密码'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    {mode === 'login'
+                      ? humanVerifyMode === 'turnstile' && turnstileConfigured
+                        ? '当前已启用 Cloudflare Turnstile 人机校验'
+                        : humanVerifyMode === 'both' && turnstileConfigured
+                        ? '当前已启用混淆矢量验证码 + Turnstile 双重校验'
+                        : '当前已启用混淆矢量验证码与 PoW 安全校验'
+                      : mode === 'forgot'
+                      ? '输入账号用户名或绑定邮箱，验证后生成一次性重置口令'
+                      : '输入一次性重置口令与新密码，完成后将吊销该账号旧会话'}
+                  </p>
+                </div>
+
+                {errorMsg && (
+                  <div className="mb-4 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+
+                {successMsg && (
+                  <div className="mb-4 rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{successMsg}</span>
+                  </div>
+                )}
+
+                {mode === 'login' && (
+                  <>
+                    <form onSubmit={handleSubmit} className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          用户名 / 邮箱
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="username"
+                          autoFocus
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                          placeholder="admin 或 user@example.com"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            密码
+                          </label>
+                          {authStatus.forgotPasswordEnabled !== false && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setErrorMsg('');
+                                setSuccessMsg('');
+                                setResetIdentifier(username.trim());
+                                setTurnstileToken('');
+                                setMode('forgot');
+                              }}
+                              className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                            >
+                              忘记密码？
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                          placeholder="输入登录密码"
+                        />
+                      </div>
+
+                      {requireCaptchaOnLogin && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                              安全验证码（点击图片可刷新）
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => void loadCaptcha()}
+                              disabled={loadingCaptcha}
+                              className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${loadingCaptcha ? 'animate-spin' : ''}`} />
+                              换一张
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="text"
+                              value={captchaAnswer}
+                              onChange={(e) => setCaptchaAnswer(e.target.value.toUpperCase())}
+                              className="flex-1 h-12 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                              placeholder="输入图形字符"
+                              maxLength={8}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void loadCaptcha()}
+                              className="h-12 w-[162px] shrink-0 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                              title="点击刷新验证码"
+                            >
+                              {challenge?.svg ? (
+                                <img
+                                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(challenge.svg)}`}
+                                  alt="混淆安全验证码"
+                                  className="w-full h-full object-cover select-none"
+                                  draggable={false}
+                                />
+                              ) : (
+                                <span className="text-xs text-slate-400">加载中...</span>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {requireCaptchaOnLogin && challenge?.requireSlider && (
+                        <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+                          <div className="flex items-center justify-between text-xs mb-1.5">
+                            <span className="text-slate-600 dark:text-slate-400">
+                              请将滑块拖至目标位置：
+                              <strong className="font-mono text-blue-600 dark:text-blue-400">
+                                {challenge.sliderTarget}
+                              </strong>
+                            </span>
+                            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {sliderValue}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={sliderValue}
+                            onChange={(e) => setSliderValue(Number(e.target.value))}
+                            className="w-full accent-blue-600"
+                          />
+                        </div>
+                      )}
+
+                      {showTurnstileOnLogin && turnstileCfg?.siteKey && (
+                        <TurnstileWidget
+                          siteKey={turnstileCfg.siteKey}
+                          theme={turnstileCfg.theme || 'auto'}
+                          resetNonce={turnstileResetNonce}
+                          onToken={setTurnstileToken}
+                        />
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                      >
+                        {submitting ? (
+                          <>
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                            正在校验并登录...
+                          </>
+                        ) : (
+                          <>
+                            <span>登录控制面</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                      </button>
+                    </form>
+
+                    {wimotekEnabled && (
+                      <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                        <button
+                          type="button"
+                          disabled={oauthRedirecting}
+                          onClick={() => void handleWimotekLogin()}
+                          className="w-full h-10 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                          <span>
+                            {oauthRedirecting ? '正在跳转 Wimotek OAuth...' : '使用 Wimotek OAuth / OIDC 登录'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {mode === 'forgot' && (
+                  <form onSubmit={handleRequestReset} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        用户名或绑定邮箱
+                      </label>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={resetIdentifier}
+                        onChange={(e) => setResetIdentifier(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="输入用户名或邮箱地址"
+                      />
+                    </div>
+
+                    {showTurnstileOnForgot && turnstileCfg?.siteKey && (
+                      <TurnstileWidget
+                        siteKey={turnstileCfg.siteKey}
+                        theme={turnstileCfg.theme || 'auto'}
+                        resetNonce={turnstileResetNonce}
+                        onToken={setTurnstileToken}
+                      />
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                      <span>{submitting ? '正在处理...' : '获取重置口令'}</span>
+                    </button>
+
+                    <div className="flex items-center justify-between pt-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          setSuccessMsg('');
+                          setMode('login');
+                        }}
+                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" /> 返回登录
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          setSuccessMsg('');
+                          setMode('reset');
+                        }}
+                        className="text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        已有重置口令？直接重置
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {mode === 'reset' && (
+                  <form onSubmit={handleConfirmReset} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        用户名或邮箱
+                      </label>
+                      <input
+                        type="text"
+                        value={resetIdentifier}
+                        onChange={(e) => setResetIdentifier(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="输入用户名或邮箱"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        一次性重置口令
+                      </label>
+                      <input
+                        type="text"
+                        value={resetToken}
+                        onChange={(e) => setResetToken(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="输入重置口令 / Token"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        新密码（至少 8 位）
+                      </label>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="设置新密码"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        确认新密码
+                      </label>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="再次输入新密码"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                      <span>{submitting ? '正在重置...' : '确认重置密码'}</span>
+                    </button>
+
+                    <div className="flex items-center justify-between pt-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          setMode('forgot');
+                        }}
+                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" /> 重新获取口令
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          setSuccessMsg('');
+                          setMode('login');
+                        }}
+                        className="text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        返回登录
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
             )}
           </div>
-        )}
-      </main>
+        </div>
+      )}
     </div>
   );
 };

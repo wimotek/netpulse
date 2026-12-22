@@ -12,15 +12,68 @@ export type NavSection =
   | 'dns'
   | 'cloud'
   | 'ops'
+  | 'mcp'
+  | 'audit'
+  | 'users'
   | 'security';
+
+export type UserRole = 'admin' | 'operator' | 'viewer' | 'custom';
+
+export interface UserPermissionsMap {
+  overview?: 'none' | 'read' | 'write';
+  appstore?: 'none' | 'read' | 'write';
+  websites?: 'none' | 'read' | 'write';
+  databases?: 'none' | 'read' | 'write';
+  ssl?: 'none' | 'read' | 'write';
+  runtimes?: 'none' | 'read' | 'write';
+  containers?: 'none' | 'read' | 'write';
+  files?: 'none' | 'read' | 'write';
+  services?: 'none' | 'read' | 'write';
+  terminal?: 'none' | 'read' | 'write';
+  dns?: 'none' | 'read' | 'write';
+  cloud?: 'none' | 'read' | 'write';
+  ops?: 'none' | 'read' | 'write';
+  mcp?: 'none' | 'read' | 'write';
+  audit?: 'none' | 'read' | 'write';
+  users?: 'none' | 'read' | 'write';
+  security?: 'none' | 'read' | 'write';
+  [key: string]: 'none' | 'read' | 'write' | undefined;
+}
+
+export interface ManagedUserItem {
+  id: string;
+  username: string;
+  email?: string;
+  displayName?: string;
+  role: UserRole;
+  enabled: boolean;
+  permissions: UserPermissionsMap;
+  hasPassword?: boolean;
+  lastLoginAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  isPrimaryAdmin?: boolean;
+}
 
 export interface AuthStatus {
   authenticated: boolean;
+  userId?: string;
   username?: string;
+  email?: string;
+  role?: UserRole;
+  permissions?: UserPermissionsMap;
   loginMethod?: string;
   envManagedAdmin?: boolean;
   securityEntranceEnabled: boolean;
   entranceUnlocked: boolean;
+  turnstile?: {
+    enabled: boolean;
+    siteKey: string;
+    theme?: 'auto' | 'light' | 'dark';
+    mode?: 'always' | 'after_failures' | 'disabled';
+    failedAttempts?: number;
+  };
+  forgotPasswordEnabled?: boolean;
   wimotekOAuth?: {
     enabled: boolean;
     configured?: boolean;
@@ -44,6 +97,9 @@ export interface AuthStatus {
     powDifficulty: number;
     requireSliderVerify: boolean;
     minFormDwellMs: number;
+    humanVerifyMode?: 'captcha' | 'turnstile' | 'both';
+    requireCaptcha?: boolean;
+    requireTurnstile?: boolean;
   };
 }
 
@@ -130,6 +186,14 @@ export interface SecurityConfig {
   auditMaxMb: number;
   auditRetentionDays: number;
   securityEntrance: string;
+  turnstileEnabled?: boolean;
+  turnstileSiteKey?: string;
+  turnstileSecretKey?: string;
+  hasTurnstileSecret?: boolean;
+  turnstileSecretPreview?: string;
+  turnstileTheme?: 'auto' | 'light' | 'dark';
+  turnstileMode?: 'always' | 'after_failures' | 'disabled';
+  humanVerifyMode?: 'captcha' | 'turnstile' | 'both';
 }
 
 // ==================== DNS & Managed IPs (1:1 Go store/dns_models.go) ====================
@@ -582,7 +646,64 @@ export interface DockerContainerItem {
 export interface ContainerPrefs {
   pinned: string[];
   hidden: string[];
+  autoUpdate?: string[];
   remarks: Record<string, string>;
+}
+
+export interface DockerRepositoryItem {
+  id: string;
+  name: string;
+  type: 'dockerhub' | 'ghcr' | 'aliyun' | 'harbor' | 'quay' | 'custom' | string;
+  url: string;
+  namespace?: string;
+  authRequired?: boolean;
+  username?: string;
+  hasPassword?: boolean;
+  passwordPreview?: string;
+  isDefault?: boolean;
+  enabled: boolean;
+  status?: string;
+  lastCheckedAt?: string;
+  remark?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ComposeTemplateItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  composeYaml: string;
+  envHint?: string;
+  builtin?: boolean;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface DockerDaemonSettings {
+  running: boolean;
+  enabled: boolean;
+  version: string;
+  registryMirrors: string[];
+  insecureRegistries: string[];
+  ipv6: boolean;
+  logOptionEnabled: boolean;
+  logDriver: string;
+  logMaxSize: string;
+  logMaxFile: string;
+  iptables: boolean;
+  nvidiaGpuSupport: boolean;
+  liveRestore: boolean;
+  cgroupDriver: 'cgroupfs' | 'systemd';
+  unixSocket: string;
+  dataRoot: string;
+  storageDriver: string;
+  dns: string[];
+  defaultAddressPools: string[];
+  rawJson?: string;
+  updatedAt?: string;
 }
 
 export interface DockerImageItem {
@@ -1025,6 +1146,9 @@ export interface McpTokenItem {
   prefix?: string;
   scopes: string[];
   enabled: boolean;
+  ownerUserId?: string;
+  ownerUsername?: string;
+  ownerRole?: string;
   expiresAt?: string;
   lastUsedAt?: string;
   lastUsedIp?: string;
@@ -1036,6 +1160,8 @@ export interface McpAccessLogItem {
   id: string;
   tokenId: string;
   tokenName: string;
+  ownerUserId?: string;
+  ownerUsername?: string;
   method: string;
   toolOrResource?: string;
   status: string;

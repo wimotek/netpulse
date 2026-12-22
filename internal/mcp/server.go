@@ -185,6 +185,27 @@ func (s *Server) HandleRPC(ctx context.Context, req RPCRequest, tok store.Stored
 	status := "ok"
 	summary := ""
 
+	effectiveScopes := tok.Scopes
+	if !isPlayground && tok.OwnerUserID != "" && tok.OwnerUserID != "admin" {
+		if owner, ok := s.store.GetLocalUser(tok.OwnerUserID); !ok || !owner.IsEnabled() {
+			effectiveScopes = nil
+		} else {
+			ownerPerms := s.store.GetUserPermissions(owner.ID, owner.Role)
+			allowed := store.AllowedMcpScopesForPerms(owner.Role, ownerPerms)
+			allowMap := make(map[string]bool, len(allowed))
+			for _, sc := range allowed {
+				allowMap[sc] = true
+			}
+			filtered := make([]string, 0, len(tok.Scopes))
+			for _, sc := range tok.Scopes {
+				if allowMap["*"] || allowMap[sc] {
+					filtered = append(filtered, sc)
+				}
+			}
+			effectiveScopes = filtered
+		}
+	}
+
 	switch req.Method {
 	case "initialize":
 		resp.Result = map[string]any{
@@ -231,7 +252,7 @@ func (s *Server) HandleRPC(ctx context.Context, req RPCRequest, tok store.Stored
 			summary = "Unknown tool"
 			break
 		}
-		if !isPlayground && !hasScope(tok.Scopes, def.RequiredScope) {
+		if !isPlayground && !hasScope(effectiveScopes, def.RequiredScope) {
 			resp.Error = &RPCError{Code: -32003, Message: fmt.Sprintf("insufficient scope: requires %q", def.RequiredScope)}
 			status = "denied"
 			summary = "Scope denied: " + def.RequiredScope
@@ -271,7 +292,7 @@ func (s *Server) HandleRPC(ctx context.Context, req RPCRequest, tok store.Stored
 			summary = "Unknown resource"
 			break
 		}
-		if !isPlayground && !hasScope(tok.Scopes, resDef.RequiredScope) {
+		if !isPlayground && !hasScope(effectiveScopes, resDef.RequiredScope) {
 			resp.Error = &RPCError{Code: -32003, Message: fmt.Sprintf("insufficient scope: requires %q", resDef.RequiredScope)}
 			status = "denied"
 			summary = "Scope denied: " + resDef.RequiredScope
@@ -304,14 +325,16 @@ func (s *Server) HandleRPC(ctx context.Context, req RPCRequest, tok store.Stored
 		s.store.TouchMcpToken(tok.ID, ip)
 	}
 	s.store.AppendMcpAccessLog(store.McpAccessLog{
-		TokenID:    tok.ID,
-		TokenName:  tok.Name,
-		Method:     req.Method,
-		ToolOrRes:  toolOrRes,
-		Status:     status,
-		DurationMs: time.Since(start).Milliseconds(),
-		IP:         ip,
-		Summary:    summary,
+		TokenID:       tok.ID,
+		TokenName:     tok.Name,
+		OwnerUserID:   tok.OwnerUserID,
+		OwnerUsername: tok.OwnerUsername,
+		Method:        req.Method,
+		ToolOrRes:     toolOrRes,
+		Status:        status,
+		DurationMs:    time.Since(start).Milliseconds(),
+		IP:            ip,
+		Summary:       summary,
 	})
 	return resp
 }
