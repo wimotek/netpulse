@@ -371,34 +371,6 @@ export const OpsView: React.FC = () => {
     };
   }, [showProbeHelp]);
 
-  const monitorStats = useMemo(() => {
-    const total = monitors.length;
-    const up = monitors.filter((m) => m.status === 'up').length;
-    const issues = monitors.filter((m) => m.status === 'down' || m.status === 'degraded').length;
-    const paused = monitors.filter((m) => !m.enabled).length;
-    const latencies = monitors.filter((m) => typeof m.lastLatencyMs === 'number' && m.lastLatencyMs > 0).map((m) => m.lastLatencyMs as number);
-    const avgLatency = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
-    return { total, up, issues, paused, avgLatency };
-  }, [monitors]);
-
-  useEffect(() => {
-    if (!showProbeHelp) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (probeHelpRef.current && !probeHelpRef.current.contains(e.target as Node)) {
-        setShowProbeHelp(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowProbeHelp(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [showProbeHelp]);
-
   const openMonModal = (m?: ServiceMonitor) => {
     if (m) {
       setEditingMon(m);
