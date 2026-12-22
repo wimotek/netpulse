@@ -172,8 +172,8 @@ func (m *Manager) detectLocalHostDataDir(ctx context.Context, dataDir string, do
 		return ""
 	}
 	tmpl := fmt.Sprintf(`{{range .Mounts}}{{if eq .Destination "%s"}}{{.Source}}{{end}}{{end}}`, dataDir)
-	res, err := m.RunLocalBin(ctx, "docker", []string{"inspect", "--format", tmpl, cid}, "", nil, 6*time.Second)
-	if err != nil || res.ExitCode != 0 {
+	res := m.RunLocalBin(ctx, "docker", []string{"inspect", "--format", tmpl, cid}, "", nil, 6*time.Second)
+	if res.ExitCode != 0 {
 		return ""
 	}
 	src := strings.TrimSpace(res.Stdout)
