@@ -63,6 +63,26 @@ type PanelWebsite struct {
 	UpdatedAt     string   `json:"updatedAt"`
 }
 
+// PanelRuntimeEnvironment persists a managed multi-language runtime environment (PHP/Java/Node.js/Go/Python/.NET).
+type PanelRuntimeEnvironment struct {
+	ID            string   `json:"id"`
+	NodeID        string   `json:"nodeId"`
+	Language      string   `json:"language"` // php | java | node | go | python | dotnet
+	Name          string   `json:"name"`
+	Directory     string   `json:"directory"`
+	Source        string   `json:"source"` // appstore | local | build
+	Version       string   `json:"version"`
+	Image         string   `json:"image"`
+	Port          string   `json:"port"`
+	ContainerName string   `json:"containerName,omitempty"`
+	Status        string   `json:"status"` // running | stopped | building | error
+	Extensions    []string `json:"extensions"`
+	Logs          string   `json:"logs,omitempty"`
+	Remark        string   `json:"remark,omitempty"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
+}
+
 // PanelContainerPrefs persists per-node container pinning, hiding, auto-update flags, and custom remarks.
 type PanelContainerPrefs struct {
 	Pinned     []string          `json:"pinned"`
@@ -1260,4 +1280,79 @@ func maskSecretPreview(secret string) string {
 		return "****"
 	}
 	return secret[:2] + "****" + secret[len(secret)-2:]
+}
+
+// =========================================================================
+// Multi-language Runtime Environments
+// =========================================================================
+
+// ListPanelRuntimes returns persisted runtime environments, optionally filtered by nodeId.
+func (s *Store) ListPanelRuntimes(nodeID string) []PanelRuntimeEnvironment {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PanelRuntimeEnvironment, 0, len(s.state.PanelRuntimes))
+	for _, rt := range s.state.PanelRuntimes {
+		if nodeID != "" && rt.NodeID != nodeID {
+			continue
+		}
+		if rt.Extensions == nil {
+			rt.Extensions = []string{}
+		}
+		out = append(out, rt)
+	}
+	return out
+}
+
+// GetPanelRuntime retrieves a runtime environment by ID.
+func (s *Store) GetPanelRuntime(id string) (PanelRuntimeEnvironment, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rt := range s.state.PanelRuntimes {
+		if rt.ID == id {
+			if rt.Extensions == nil {
+				rt.Extensions = []string{}
+			}
+			return rt, true
+		}
+	}
+	return PanelRuntimeEnvironment{}, false
+}
+
+// UpsertPanelRuntime creates or updates a runtime environment record.
+func (s *Store) UpsertPanelRuntime(rt PanelRuntimeEnvironment) (PanelRuntimeEnvironment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if rt.ID == "" {
+		rt.ID = "rt-" + crypto.RandomHex(5)
+	}
+	if rt.Extensions == nil {
+		rt.Extensions = []string{}
+	}
+	if rt.CreatedAt == "" {
+		rt.CreatedAt = now
+	}
+	rt.UpdatedAt = now
+	for i := range s.state.PanelRuntimes {
+		if s.state.PanelRuntimes[i].ID == rt.ID {
+			rt.CreatedAt = s.state.PanelRuntimes[i].CreatedAt
+			s.state.PanelRuntimes[i] = rt
+			return rt, s.saveStateLocked()
+		}
+	}
+	s.state.PanelRuntimes = append([]PanelRuntimeEnvironment{rt}, s.state.PanelRuntimes...)
+	return rt, s.saveStateLocked()
+}
+
+// DeletePanelRuntime deletes a runtime environment record by ID.
+func (s *Store) DeletePanelRuntime(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.PanelRuntimes {
+		if s.state.PanelRuntimes[i].ID == id {
+			s.state.PanelRuntimes = append(s.state.PanelRuntimes[:i], s.state.PanelRuntimes[i+1:]...)
+			return true, s.saveStateLocked()
+		}
+	}
+	return false, nil
 }

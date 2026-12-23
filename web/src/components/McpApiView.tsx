@@ -17,6 +17,7 @@ import {
 import { apiRequest } from '../lib/api';
 import { allowedMcpScopesForAuth, roleLabel } from '../lib/permissions';
 import type { AuthStatus, McpAccessLogItem, McpTokenItem } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 interface McpApiViewProps {
   authStatus: AuthStatus | null;
@@ -381,20 +382,11 @@ export const McpApiView: React.FC<McpApiViewProps> = ({ authStatus }) => {
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`rounded-md border px-3.5 py-2 text-xs flex items-center justify-between gap-2 ${
-            feedback.type === 'error'
-              ? 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
-              : feedback.type === 'success'
-              ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-              : 'border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="hover:underline">关闭</button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback?.text}
+        type={feedback?.type || 'info'}
+        onClose={() => setFeedback(null)}
+      />
 
       {newlyCreatedToken && (
         <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 p-4 space-y-2 text-xs">

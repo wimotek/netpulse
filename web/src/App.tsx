@@ -52,6 +52,7 @@ import { McpApiView } from './components/McpApiView';
 import { CommandPalette } from './components/CommandPalette';
 import { FloatingWindow } from './components/FloatingWindow';
 import { ThemeMenu } from './components/ThemeMenu';
+import { FloatingNotice } from './components/FloatingNotice';
 
 interface NavItemDef {
   id: NavSection;
@@ -564,11 +565,11 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {globalNotice && (
-          <div className="bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900/60 px-6 py-2 text-xs text-blue-800 dark:text-blue-200">
-            {globalNotice}
-          </div>
-        )}
+        <FloatingNotice
+          message={globalNotice}
+          type="auto"
+          onClose={() => setGlobalNotice('')}
+        />
 
         <main className="flex-1 p-4 sm:p-6 w-full">
           {section === 'overview' && (

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { AppStoreSettings, AppStoreTemplate, NavSection, PanelNode } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 interface AppStoreViewProps {
   nodeId: string;
@@ -391,22 +392,11 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`flex items-center justify-between gap-3 px-4 py-2 rounded-md border text-xs ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
-              : feedback.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
-              : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300'
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback?.msg}
+        type={feedback?.type || 'info'}
+        onClose={() => setFeedback(null)}
+      />
 
       {/* Primary Top Tabs (matching 1Panel: All | Installed | Updates | Settings) */}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 inline-flex flex-wrap items-center gap-1">

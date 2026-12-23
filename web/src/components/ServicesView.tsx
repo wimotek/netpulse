@@ -28,6 +28,7 @@ import type {
   PortEntryItem,
   ServiceEntryItem,
 } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 interface ServicesViewProps {
   nodeId: string;
@@ -284,12 +285,11 @@ export const ServicesView: React.FC<ServicesViewProps> = ({ nodeId, nodes, onCha
         </div>
       </div>
 
-      {feedback && (
-        <div className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 px-3.5 py-2 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-3">
-          <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback('')} className="hover:underline shrink-0">关闭</button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback}
+        type="auto"
+        onClose={() => setFeedback('')}
+      />
 
       <div className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-5 text-xs font-medium overflow-x-auto">
         {([

@@ -36,6 +36,7 @@ import {
   OciProfile,
   SniperTask,
 } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 type CloudTab = 'hosts' | 'sniper' | 'oci' | 'accounts';
 
@@ -1314,22 +1315,11 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
 
   return (
     <div className="space-y-5">
-      {banner && (
-        <div
-          className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border text-xs ${
-            banner.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
-              : banner.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
-              : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300'
-          }`}
-        >
-          <span>{banner.msg}</span>
-          <button onClick={() => setBanner(null)} className="opacity-70 hover:opacity-100">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <FloatingNotice
+        message={banner?.msg}
+        type={banner?.type || 'info'}
+        onClose={() => setBanner(null)}
+      />
       {/* Header & Tabs */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div>

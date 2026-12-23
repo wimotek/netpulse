@@ -28,6 +28,7 @@ import type {
   SecurityConfig,
   TLSStatus,
 } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 type SecurityTab = 'policy' | 'oauth' | 'redis';
 
@@ -539,22 +540,11 @@ export const SecurityView: React.FC = () => {
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`rounded-md border px-4 py-2.5 text-xs flex items-center justify-between gap-2 ${
-            feedback.type === 'error'
-              ? 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-200'
-              : feedback.type === 'success'
-              ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
-              : 'border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-200'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="hover:underline shrink-0">
-            关闭
-          </button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback?.text}
+        type={feedback?.type || 'info'}
+        onClose={() => setFeedback(null)}
+      />
 
       {/* ==================== TAB 1: POLICY / ENTRANCE / TLS / PASSWORD ==================== */}
       {tab === 'policy' && (

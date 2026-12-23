@@ -220,6 +220,7 @@ type AppState struct {
 	PanelStacks           []PanelComposeStack             `json:"panelStacks"`
 	PanelOpenRestyConfigs map[string]PanelOpenRestyConfig `json:"panelOpenRestyConfigs"`
 	PanelWebsites         []PanelWebsite                  `json:"panelWebsites"`
+	PanelRuntimes         []PanelRuntimeEnvironment       `json:"panelRuntimes"`
 	PanelContainerPrefs   map[string]PanelContainerPrefs  `json:"panelContainerPrefs"`
 	DockerRepos           []StoredDockerRepo              `json:"dockerRepos"`
 	ComposeTemplates      []ComposeTemplate               `json:"composeTemplates"`
@@ -314,6 +315,7 @@ func Open(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *c
 			PanelStacks:           []PanelComposeStack{},
 			PanelOpenRestyConfigs: make(map[string]PanelOpenRestyConfig),
 			PanelWebsites:         []PanelWebsite{},
+			PanelRuntimes:         []PanelRuntimeEnvironment{},
 			PanelContainerPrefs:   make(map[string]PanelContainerPrefs),
 			DockerRepos:           []StoredDockerRepo{},
 			ComposeTemplates:      []ComposeTemplate{},
@@ -498,6 +500,13 @@ func (s *Store) loadState(maxAuditBytes int64) error {
 			s.state.PanelWebsites = list
 		}
 		delete(all, "panelWebsites")
+	}
+	if v, ok := all["panelRuntimes"]; ok {
+		var list []PanelRuntimeEnvironment
+		if json.Unmarshal(v, &list) == nil {
+			s.state.PanelRuntimes = list
+		}
+		delete(all, "panelRuntimes")
 	}
 	if v, ok := all["panelContainerPrefs"]; ok {
 		var m map[string]PanelContainerPrefs
@@ -694,6 +703,7 @@ func (s *Store) buildStateMapLocked() map[string]any {
 		out["panelOpenRestyConfigs"] = s.state.PanelOpenRestyConfigs
 	}
 	out["panelWebsites"] = nonNilSlice(s.state.PanelWebsites)
+	out["panelRuntimes"] = nonNilSlice(s.state.PanelRuntimes)
 	if s.state.PanelContainerPrefs == nil {
 		out["panelContainerPrefs"] = map[string]PanelContainerPrefs{}
 	} else {

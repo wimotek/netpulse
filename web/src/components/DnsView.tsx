@@ -36,6 +36,7 @@ import type {
   OciVnicSummary,
   CloudHost,
 } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 type DnsTab = 'records' | 'providers' | 'bound';
 
@@ -1160,14 +1161,11 @@ export const DnsView: React.FC = () => {
         </div>
       </div>
 
-      {feedback && (
-        <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 px-3.5 py-2 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-3">
-          <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback('')} className="text-blue-600 dark:text-blue-400 hover:underline shrink-0">
-            关闭
-          </button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback}
+        type="auto"
+        onClose={() => setFeedback('')}
+      />
 
       {/* ==================== TAB 1: DOMAIN DNS RECORDS (LEVEL 1: DOMAIN LIST / LEVEL 2: RECORDS) ==================== */}
       {tab === 'records' && !activeDomainCtx && (

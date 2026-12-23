@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { NavSection, OverviewData, PanelSystemMetrics } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 interface OverviewViewProps {
   nodeId: string;
@@ -136,11 +137,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </div>
 
-      {error && (
-        <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      )}
+      <FloatingNotice
+        message={error}
+        type="error"
+        onClose={() => setError('')}
+      />
 
       {/* Host Live Resource Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

@@ -22,6 +22,7 @@ import type {
   RuntimeExtensionTemplate,
   RuntimeLanguage,
 } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 interface RuntimesViewProps {
   nodeId: string;
@@ -64,7 +65,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
     source: 'appstore',
     version: '8.3',
     image: 'php:8.3-fpm-alpine',
-    directory: '/opt/netpulse/runtimes/php/app-1',
+    directory: '/data/runtimes/php/app-1',
     port: '9000',
     extensionsRaw: '',
     remark: '',
@@ -86,6 +87,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
       ]);
       setItems(rtRes.runtimes || []);
       setExtTemplates(extRes.templates || []);
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
     } catch (err) {
       setFeedback({ type: 'error', msg: err instanceof Error ? err.message : '加载运行环境失败' });
     } finally {
@@ -126,7 +128,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
       source: 'appstore',
       version: meta.defaultVersion,
       image: meta.defaultImage,
-      directory: `/opt/netpulse/runtimes/${lang}/${lang}-runtime-${filtered.length + 1}`,
+      directory: `/data/runtimes/${lang}/${lang}-runtime-${filtered.length + 1}`,
       port: meta.defaultPort,
       extensionsRaw: lang === 'php' ? 'bcmath, gd, pdo_mysql, redis, opcache' : '',
       remark: '',
@@ -175,7 +177,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
     setBusy(`${action}-${rt.id}`);
     try {
       if (action === 'delete') {
-        await apiRequest(`/api/panel/runtimes/${encodeURIComponent(rt.id)}`, { method: 'DELETE' });
+        await apiRequest(`/api/panel/runtimes/${encodeURIComponent(rt.id)}?nodeId=${encodeURIComponent(nodeId)}`, { method: 'DELETE' });
         setFeedback({ type: 'success', msg: `已删除 ${rt.name}` });
       } else {
         await apiRequest(`/api/panel/runtimes/${encodeURIComponent(rt.id)}/${action}`, {
@@ -238,22 +240,11 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
         </select>
       </div>
 
-      {feedback && (
-        <div
-          className={`flex items-center justify-between gap-3 px-4 py-2 rounded-md border text-xs ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
-              : feedback.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
-              : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300'
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback?.msg}
+        type={feedback?.type || 'info'}
+        onClose={() => setFeedback(null)}
+      />
 
       {/* Language Tabs (matching 1Panel screenshot: PHP | Java | Node.js | Go | Python | .NET) */}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 flex flex-wrap items-center gap-1">
@@ -384,10 +375,12 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
                             ? 'text-emerald-600 dark:text-emerald-400'
                             : rt.status === 'building'
                             ? 'text-amber-600 dark:text-amber-400'
+                            : rt.status === 'error'
+                            ? 'text-rose-600 dark:text-rose-400'
                             : 'text-slate-400'
                         }`}
                       >
-                        ● {rt.status === 'running' ? '运行中' : rt.status === 'building' ? '构建中' : '已停止'}
+                        ● {rt.status === 'running' ? '运行中' : rt.status === 'building' ? '构建中' : rt.status === 'error' ? '异常' : '已停止'}
                       </span>
                     </td>
                     <td className="py-3 px-3">

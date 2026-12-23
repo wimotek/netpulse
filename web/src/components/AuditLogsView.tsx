@@ -15,6 +15,7 @@ import {
 import { apiRequest } from '../lib/api';
 import { canWriteSection } from '../lib/permissions';
 import type { AuditLogEntry, AuthStatus } from '../types';
+import { FloatingNotice } from './FloatingNotice';
 
 interface AuditStats {
   totalEntries?: number;
@@ -321,12 +322,11 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ authStatus }) => {
         </div>
       </div>
 
-      {feedback && (
-        <div className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 px-3.5 py-2 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-2">
-          <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback('')} className="hover:underline">关闭</button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback}
+        type="auto"
+        onClose={() => setFeedback('')}
+      />
 
       {/* Filter Toolbar */}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap items-center gap-2.5">

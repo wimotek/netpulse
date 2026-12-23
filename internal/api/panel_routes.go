@@ -89,6 +89,14 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Delete("/api/panel/websites/{id}", s.handlePanelDeleteWebsite)
 	r.Get("/api/panel/appstore", s.handlePanelAppStore)
 
+	// Multi-language Runtime Environments (PHP / Java / Node.js / Go / Python / .NET)
+	r.Get("/api/panel/runtimes", s.handlePanelListRuntimes)
+	r.Get("/api/panel/runtimes/extensions", s.handlePanelRuntimeExtensions)
+	r.Post("/api/panel/runtimes", s.handlePanelCreateRuntime)
+	r.Post("/api/panel/runtimes/clean-cache", s.handlePanelCleanRuntimeCache)
+	r.Post("/api/panel/runtimes/{id}/{action}", s.handlePanelRuntimeAction)
+	r.Delete("/api/panel/runtimes/{id}", s.handlePanelDeleteRuntime)
+
 	// Enterprise SSL & ACME Certificate Management
 	r.Get("/api/panel/ssl/accounts", s.handleSslListAccounts)
 	r.Post("/api/panel/ssl/accounts", s.handleSslCreateAccount)

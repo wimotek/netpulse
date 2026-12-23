@@ -40,6 +40,7 @@ import type {
   SslCertificateItem,
 } from '../types';
 import { StreamSniPanel, NginxTunerPanel } from './StreamSniPanel';
+import { FloatingNotice } from './FloatingNotice';
 
 type WebsiteTab = 'openresty' | 'ssl' | 'databases';
 
@@ -89,7 +90,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; msg: string } | null>(null);
 
-  // OpenResty init config
+  // OpenResty init config & deploy progress/result modal
   const [initOpenRestyModal, setInitOpenRestyModal] = useState(false);
   const [initOrForm, setInitOrForm] = useState({
     httpPort: 80,
@@ -98,6 +99,14 @@ export const PanelView: React.FC<PanelViewProps> = ({
     hostMountDir: '',
     image: 'openresty/openresty:alpine',
   });
+  const [deployModal, setDeployModal] = useState<{
+    open: boolean;
+    title: string;
+    phase: 'running' | 'success' | 'error';
+    summary: string;
+    rawOutput: string;
+    showRaw: boolean;
+  }>({ open: false, title: '', phase: 'running', summary: '', rawOutput: '', showRaw: false });
 
   // Website Create/Edit modal
   const [siteModalOpen, setSiteModalOpen] = useState(false);
@@ -294,10 +303,56 @@ export const PanelView: React.FC<PanelViewProps> = ({
     setInitOpenRestyModal(true);
   };
 
+  const formatDeployLog = (raw: string): string => {
+    if (!raw) return '';
+    // Strip ANSI escape codes and split on CR/LF
+    const cleaned = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+    const tokens = cleaned
+      .replace(/(\[=*>?\s*\]\s*[\d.]+[kMGT]?B\/[\d.]+[kMGT]?B\s+[a-f0-9]+\s+(?:Downloading|Extracting|Verifying Checksum))/g, '\n$1\n')
+      .replace(/\s+(Container\s+\S+\s+(?:Creating|Created|Starting|Started|Stopping|Stopped|Removing|Removed|Recreate|Recreated|Healthy|Running))/g, '\n$1')
+      .replace(/\s+([a-zA-Z0-9._-]+\s+(?:Pulling|Pulled))/g, '\n$1')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const out: string[] = [];
+    const lastLayerIdx = new Map<string, number>();
+    for (const line of tokens) {
+      const layerMatch = line.match(/\b([a-f0-9]{10,12})\b\s+(Downloading|Extracting|Pull complete|Waiting|Verifying Checksum|Download complete)/i);
+      const isBar = line.includes('[===') || /\[[=>\s]+\]/.test(line);
+      if (layerMatch) {
+        const layerId = layerMatch[1];
+        const compact = `${layerId} ${layerMatch[2]}`;
+        const prevIdx = lastLayerIdx.get(layerId);
+        if (prevIdx !== undefined) {
+          out[prevIdx] = compact;
+        } else {
+          lastLayerIdx.set(layerId, out.length);
+          out.push(compact);
+        }
+        continue;
+      }
+      if (isBar) continue;
+      if (out[out.length - 1] !== line) out.push(line);
+    }
+    return out.join('\n').trim() || cleaned.trim();
+  };
+
   const handleInitOpenResty = async () => {
+    const isRebuild = Boolean(openresty?.installed);
+    const title = isRebuild ? '重建 / 调整 OpenResty' : '安装 OpenResty（Host 网络）';
+    setInitOpenRestyModal(false);
+    setDeployModal({
+      open: true,
+      title,
+      phase: 'running',
+      summary: '正在创建目录、生成配置并拉取启动容器，首次拉取镜像可能需要数十秒…',
+      rawOutput: '',
+      showRaw: false,
+    });
     setBusy('init-or');
     try {
-      const res = await apiRequest<{ output?: string; error?: string }>('/api/panel/openresty/init', {
+      const res = await apiRequest<{ output?: string; error?: string; message?: string }>('/api/panel/openresty/init', {
         method: 'POST',
         body: JSON.stringify({
           nodeId,
@@ -308,11 +363,28 @@ export const PanelView: React.FC<PanelViewProps> = ({
           image: initOrForm.image.trim(),
         }),
       });
-      notify('success', res.output || 'OpenResty (Host 网络模式) 初始化并启动完成');
-      setInitOpenRestyModal(false);
+      const rawOut = res.output || res.message || '';
+      setDeployModal({
+        open: true,
+        title,
+        phase: 'success',
+        summary: isRebuild ? 'OpenResty 配置已重建并成功启动' : 'OpenResty 已成功安装并启动（Host 网络模式）',
+        rawOutput: rawOut,
+        showRaw: false,
+      });
+      notify('success', isRebuild ? 'OpenResty 已重建并启动' : 'OpenResty 安装并启动成功');
       await loadData();
     } catch (e: any) {
-      notify('error', e?.message || 'OpenResty 初始化失败');
+      const errMsg = e?.message || 'OpenResty 初始化失败';
+      setDeployModal({
+        open: true,
+        title,
+        phase: 'error',
+        summary: errMsg,
+        rawOutput: errMsg,
+        showRaw: false,
+      });
+      notify('error', isRebuild ? 'OpenResty 重建失败，请查看弹窗详情' : 'OpenResty 安装失败，请查看弹窗详情');
     } finally {
       setBusy(null);
     }
@@ -968,22 +1040,24 @@ export const PanelView: React.FC<PanelViewProps> = ({
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border text-xs ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
-              : feedback.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
-              : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300'
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <FloatingNotice
+        message={feedback?.msg}
+        type={feedback?.type || 'info'}
+        onClose={() => setFeedback(null)}
+        onViewDetail={
+          feedback
+            ? () =>
+                setDeployModal({
+                  open: true,
+                  title: '执行输出详情',
+                  phase: feedback.type === 'error' ? 'error' : 'success',
+                  summary: feedback.type === 'error' ? '操作返回错误' : '操作已完成',
+                  rawOutput: feedback.msg,
+                  showRaw: false,
+                })
+            : undefined
+        }
+      />
 
       {/* Tabs (shown only when PanelView is not pinned to a dedicated top-level mode) */}
       {!mode && (
@@ -1051,7 +1125,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 数据目录归于 <span className="font-mono">./data/openresty</span>（容器内 <span className="font-mono">{openresty?.baseDir || '/data/openresty'}</span>），集中存放 conf/ · http.d/ · sites/ · stream.d/ · certs/ · logs/ 与 docker-compose.yml，支持共用 443 端口 SNI 分流
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 lg:justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => openPopupFiles(openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty')}
@@ -1678,6 +1752,110 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {busy === 'init-or' ? '部署中...' : openresty?.installed ? '确认重建' : '确认安装并启动'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: OPENRESTY DEPLOY PROGRESS / RESULT ==================== */}
+      {deployModal.open && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl shadow-2xl overflow-hidden text-xs">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2 font-semibold text-sm text-slate-900 dark:text-white">
+                {deployModal.phase === 'running' && (
+                  <RefreshCw className="w-4 h-4 text-indigo-500 animate-spin shrink-0" />
+                )}
+                {deployModal.phase === 'success' && (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                )}
+                {deployModal.phase === 'error' && (
+                  <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                )}
+                <span>{deployModal.title}</span>
+              </div>
+              {deployModal.phase !== 'running' && (
+                <button
+                  type="button"
+                  onClick={() => setDeployModal((prev) => ({ ...prev, open: false }))}
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  aria-label="关闭弹窗"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div
+                className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                  deployModal.phase === 'success'
+                    ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                    : deployModal.phase === 'error'
+                    ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'
+                    : 'border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/60 dark:bg-indigo-950/25 text-indigo-800 dark:text-indigo-200'
+                }`}
+              >
+                {deployModal.summary}
+              </div>
+
+              {deployModal.phase === 'running' ? (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-4 py-8 text-center space-y-2">
+                  <RefreshCw className="w-5 h-5 text-indigo-500 animate-spin mx-auto" />
+                  <p className="text-slate-600 dark:text-slate-300 font-medium">正在执行 Docker Compose 部署…</p>
+                  <p className="text-[11px] text-slate-400">
+                    正在创建 <span className="font-mono">{initOrForm.baseDir}</span> 目录结构、写入 nginx.conf 并启动容器，请勿关闭页面。
+                  </p>
+                </div>
+              ) : deployModal.rawOutput ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>{deployModal.showRaw ? '原始部署日志' : '精简部署摘要'}</span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setDeployModal((prev) => ({ ...prev, showRaw: !prev.showRaw }))}
+                        className="hover:text-slate-800 dark:hover:text-slate-200 underline"
+                      >
+                        {deployModal.showRaw ? '显示精简摘要' : '查看原始日志'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyText(deployModal.rawOutput, '部署日志')}
+                        className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200"
+                      >
+                        <Copy className="w-3 h-3" /> 复制
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="rounded-lg border border-slate-800 bg-slate-950 text-slate-100 p-3.5 text-[11px] leading-relaxed font-mono max-h-72 overflow-y-auto overflow-x-auto whitespace-pre-wrap break-all">
+                    {deployModal.showRaw ? deployModal.rawOutput : formatDeployLog(deployModal.rawOutput)}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
+              {deployModal.phase === 'error' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeployModal((prev) => ({ ...prev, open: false }));
+                    setInitOpenRestyModal(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800"
+                >
+                  返回修改配置
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deployModal.phase === 'running'}
+                onClick={() => setDeployModal((prev) => ({ ...prev, open: false }))}
+                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {deployModal.phase === 'running' ? '部署中…' : '完成'}
               </button>
             </div>
           </div>
