@@ -615,14 +615,56 @@ export interface OpenRestyStatus {
   };
 }
 
+export type WebsiteProjectType =
+  | 'deployment'
+  | 'runtime'
+  | 'static'
+  | 'proxy'
+  | 'subsite'
+  | 'redirect'
+  | 'tcp_udp';
+
+export type WebsiteRuntimeLanguage = 'php' | 'java' | 'node' | 'go' | 'python' | 'dotnet';
+
+export interface WebsiteDomainEntry {
+  domain: string;
+  hostname?: string;
+  port: number;
+  allowFirewall?: boolean;
+  ssl?: boolean;
+}
+
+export interface WebsiteGroup {
+  id: string;
+  name: string;
+  color?: string;
+  remark?: string;
+  siteCount?: number;
+  createdAt?: string;
+}
+
 export interface PanelWebsite {
   id: string;
   nodeId: string;
   name: string;
   primaryDomain: string;
   aliases?: string[];
-  type: 'proxy' | 'static' | 'redirect';
+  domainEntries?: WebsiteDomainEntry[];
+  type: 'proxy' | 'static' | 'redirect' | 'tcp_udp' | 'subsite';
+  projectType?: WebsiteProjectType;
+  runtimeLanguage?: WebsiteRuntimeLanguage;
+  runtimeMode?: 'traditional' | 'swoole' | 'thinkphp' | 'async';
+  runtimeId?: string;
+  runtimeName?: string;
+  appId?: string;
+  appName?: string;
+  appSource?: 'installed' | 'new';
+  groupId?: string;
+  groupName?: string;
+  alias?: string;
   enabled: boolean;
+  listenIpv6?: boolean;
+  allowFirewall?: boolean;
   httpPort: number;
   httpsEnabled: boolean;
   httpsPort: number;
@@ -633,12 +675,29 @@ export interface PanelWebsite {
   proxyPass?: string;
   redirectUrl?: string;
   redirectCode?: number;
+  subsitePath?: string;
+  parentSiteId?: string;
+  tcpProtocol?: 'tcp' | 'udp' | 'tcp_udp';
+  tcpListenPort?: number;
+  tcpTarget?: string;
   rootDir?: string;
   confPath?: string;
   certDir?: string;
   sslCertId?: string;
   indexFiles?: string;
+  rewritePreset?: string;
+  rewriteConf?: string;
+  fastcgiPass?: string;
+  runCommand?: string;
+  runDir?: string;
+  hsts?: boolean;
+  clientMaxBodySize?: string;
+  databaseId?: string;
+  databaseName?: string;
+  ftpAccount?: string;
   remark?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface DockerContainerItem {

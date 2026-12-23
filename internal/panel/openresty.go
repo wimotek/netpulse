@@ -258,9 +258,9 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 		hostDataDir = m.detectLocalHostDataDir(ctx, dataDir, dockerCheck.permissionOk)
 		hostMountDir = resolveOpenRestyHostMountDir(paths.BaseDir, dataDir, hostDataDir)
 	}
-	mountSpec := ".:/data/openresty"
+	mountSpec := "./{conf:ro,certs:ro,sites,logs} → /data/openresty/*"
 	if hostMountDir != "" {
-		mountSpec = hostMountDir + ":/data/openresty"
+		mountSpec = strings.TrimSuffix(hostMountDir, "/") + "/{conf:ro,certs:ro,sites,logs} → /data/openresty/*"
 	}
 
 	status := OpenRestyStatus{
@@ -472,26 +472,56 @@ func (m *Manager) ReloadOpenResty(ctx context.Context, nodeID string) (string, e
 
 // SaveWebsiteInput carries frontend website create/update payload.
 type SaveWebsiteInput struct {
-	ID            string   `json:"id"`
-	NodeID        string   `json:"nodeId"`
-	Name          string   `json:"name"`
-	PrimaryDomain string   `json:"primaryDomain"`
-	Aliases       []string `json:"aliases"`
-	Type          string   `json:"type"`
-	Enabled       *bool    `json:"enabled"`
-	HTTPPort      int      `json:"httpPort"`
-	HTTPSEnabled  bool     `json:"httpsEnabled"`
-	HTTPSPort     int      `json:"httpsPort"`
-	ForceHTTPS    bool     `json:"forceHttps"`
-	HTTP2         *bool    `json:"http2"`
-	Gzip          *bool    `json:"gzip"`
-	WebSocket     *bool    `json:"websocket"`
-	SslCertID     string   `json:"sslCertId"`
-	ProxyPass     string   `json:"proxyPass"`
-	RedirectURL   string   `json:"redirectUrl"`
-	RedirectCode  int      `json:"redirectCode"`
-	IndexFiles    string   `json:"indexFiles"`
-	Remark        string   `json:"remark"`
+	ID              string                          `json:"id"`
+	NodeID          string                          `json:"nodeId"`
+	Name            string                          `json:"name"`
+	PrimaryDomain   string                          `json:"primaryDomain"`
+	Aliases         []string                        `json:"aliases"`
+	DomainEntries   []store.PanelWebsiteDomainEntry `json:"domainEntries,omitempty"`
+	Type            string                          `json:"type"`
+	ProjectType     string                          `json:"projectType,omitempty"`
+	RuntimeLanguage string                          `json:"runtimeLanguage,omitempty"`
+	RuntimeMode     string                          `json:"runtimeMode,omitempty"`
+	RuntimeID       string                          `json:"runtimeId,omitempty"`
+	RuntimeName     string                          `json:"runtimeName,omitempty"`
+	AppID           string                          `json:"appId,omitempty"`
+	AppName         string                          `json:"appName,omitempty"`
+	AppSource       string                          `json:"appSource,omitempty"`
+	GroupID         string                          `json:"groupId,omitempty"`
+	GroupName       string                          `json:"groupName,omitempty"`
+	Alias           string                          `json:"alias,omitempty"`
+	Enabled         *bool                           `json:"enabled"`
+	ListenIPv6      *bool                           `json:"listenIpv6,omitempty"`
+	AllowFirewall   bool                            `json:"allowFirewall,omitempty"`
+	HTTPPort        int                             `json:"httpPort"`
+	HTTPSEnabled    bool                            `json:"httpsEnabled"`
+	HTTPSPort       int                             `json:"httpsPort"`
+	ForceHTTPS      bool                            `json:"forceHttps"`
+	HTTP2           *bool                           `json:"http2"`
+	Gzip            *bool                           `json:"gzip"`
+	WebSocket       *bool                           `json:"websocket"`
+	SslCertID       string                          `json:"sslCertId"`
+	ProxyPass       string                          `json:"proxyPass"`
+	RedirectURL     string                          `json:"redirectUrl"`
+	RedirectCode    int                             `json:"redirectCode"`
+	SubsitePath     string                          `json:"subsitePath,omitempty"`
+	ParentSiteID    string                          `json:"parentSiteId,omitempty"`
+	TcpProtocol     string                          `json:"tcpProtocol,omitempty"`
+	TcpListenPort   int                             `json:"tcpListenPort,omitempty"`
+	TcpTarget       string                          `json:"tcpTarget,omitempty"`
+	RootDir         string                          `json:"rootDir,omitempty"`
+	IndexFiles        string                          `json:"indexFiles"`
+	RewritePreset     string                          `json:"rewritePreset,omitempty"`
+	RewriteConf       string                          `json:"rewriteConf,omitempty"`
+	FastcgiPass       string                          `json:"fastcgiPass,omitempty"`
+	RunCommand        string                          `json:"runCommand,omitempty"`
+	RunDir            string                          `json:"runDir,omitempty"`
+	HSTS              bool                            `json:"hsts,omitempty"`
+	ClientMaxBodySize string                          `json:"clientMaxBodySize,omitempty"`
+	DatabaseID        string                          `json:"databaseId,omitempty"`
+	DatabaseName      string                          `json:"databaseName,omitempty"`
+	FtpAccount        string                          `json:"ftpAccount,omitempty"`
+	Remark            string                          `json:"remark"`
 }
 
 // SaveWebsite validates inputs against Nginx directive injection, writes site conf, and reloads OpenResty.
@@ -521,12 +551,13 @@ func (m *Manager) SaveWebsite(ctx context.Context, input SaveWebsiteInput) (stor
 		siteType = "proxy"
 	}
 	switch siteType {
-	case "static", "proxy", "redirect":
+	case "static", "proxy", "redirect", "subsite", "tcp_udp":
 	default:
-		return store.PanelWebsite{}, "", errors.New("站点类型仅支持 static / proxy / redirect")
+		return store.PanelWebsite{}, "", errors.New("站点类型仅支持 static / proxy / redirect / subsite / tcp_udp")
 	}
 
-	if siteType == "proxy" {
+	isPhpFpm := input.ProjectType == "runtime" && input.RuntimeLanguage == "php" && (input.RuntimeMode == "" || input.RuntimeMode == "traditional")
+	if siteType == "proxy" && !isPhpFpm {
 		if err := validateNginxURL(input.ProxyPass); err != nil {
 			return store.PanelWebsite{}, "", fmt.Errorf("反向代理地址无效: %w", err)
 		}
@@ -581,30 +612,60 @@ func (m *Manager) SaveWebsite(ctx context.Context, input SaveWebsiteInput) (stor
 		name = primaryDomain
 	}
 
+	listenIPv6 := input.ListenIPv6 == nil || *input.ListenIPv6
 	site := store.PanelWebsite{
-		ID:            input.ID,
-		NodeID:        nodeID,
-		Name:          name,
-		PrimaryDomain: primaryDomain,
-		Aliases:       aliases,
-		Type:          siteType,
-		Enabled:       enabled,
-		HTTPPort:      httpPort,
-		HTTPSEnabled:  input.HTTPSEnabled,
-		HTTPSPort:     httpsPort,
-		ForceHTTPS:    input.ForceHTTPS,
-		HTTP2:         http2,
-		Gzip:          gzip,
-		WebSocket:     ws,
-		RootDir:       rootDir,
-		ConfPath:      confPath,
-		CertDir:       certDir,
-		SslCertID:     strings.TrimSpace(input.SslCertID),
-		ProxyPass:     strings.TrimSpace(input.ProxyPass),
-		RedirectURL:   strings.TrimSpace(input.RedirectURL),
-		RedirectCode:  redirectCode,
-		IndexFiles:    indexFiles,
-		Remark:        strings.TrimSpace(input.Remark),
+		ID:              input.ID,
+		NodeID:          nodeID,
+		Name:            name,
+		PrimaryDomain:   primaryDomain,
+		Aliases:         aliases,
+		DomainEntries:   input.DomainEntries,
+		Type:            siteType,
+		ProjectType:     strings.TrimSpace(input.ProjectType),
+		RuntimeLanguage: strings.TrimSpace(input.RuntimeLanguage),
+		RuntimeMode:     strings.TrimSpace(input.RuntimeMode),
+		RuntimeID:       strings.TrimSpace(input.RuntimeID),
+		RuntimeName:     strings.TrimSpace(input.RuntimeName),
+		AppID:           strings.TrimSpace(input.AppID),
+		AppName:         strings.TrimSpace(input.AppName),
+		AppSource:       strings.TrimSpace(input.AppSource),
+		GroupID:         strings.TrimSpace(input.GroupID),
+		GroupName:       strings.TrimSpace(input.GroupName),
+		Alias:           strings.TrimSpace(input.Alias),
+		Enabled:         enabled,
+		ListenIPv6:      listenIPv6,
+		AllowFirewall:   input.AllowFirewall,
+		HTTPPort:        httpPort,
+		HTTPSEnabled:    input.HTTPSEnabled,
+		HTTPSPort:       httpsPort,
+		ForceHTTPS:      input.ForceHTTPS,
+		HTTP2:           http2,
+		Gzip:            gzip,
+		WebSocket:       ws,
+		RootDir:         rootDir,
+		ConfPath:        confPath,
+		CertDir:         certDir,
+		SslCertID:       strings.TrimSpace(input.SslCertID),
+		ProxyPass:       strings.TrimSpace(input.ProxyPass),
+		RedirectURL:     strings.TrimSpace(input.RedirectURL),
+		RedirectCode:    redirectCode,
+		SubsitePath:     strings.TrimSpace(input.SubsitePath),
+		ParentSiteID:    strings.TrimSpace(input.ParentSiteID),
+		TcpProtocol:     strings.TrimSpace(input.TcpProtocol),
+		TcpListenPort:   input.TcpListenPort,
+		TcpTarget:       strings.TrimSpace(input.TcpTarget),
+		IndexFiles:        indexFiles,
+		RewritePreset:     strings.TrimSpace(input.RewritePreset),
+		RewriteConf:       strings.TrimSpace(input.RewriteConf),
+		FastcgiPass:       strings.TrimSpace(input.FastcgiPass),
+		RunCommand:        strings.TrimSpace(input.RunCommand),
+		RunDir:            strings.TrimSpace(input.RunDir),
+		HSTS:              input.HSTS,
+		ClientMaxBodySize: strings.TrimSpace(input.ClientMaxBodySize),
+		DatabaseID:        strings.TrimSpace(input.DatabaseID),
+		DatabaseName:      strings.TrimSpace(input.DatabaseName),
+		FtpAccount:        strings.TrimSpace(input.FtpAccount),
+		Remark:            strings.TrimSpace(input.Remark),
 	}
 
 	if err := m.MakeDirectory(ctx, nodeID, paths.SitesConfDir); err != nil {
@@ -774,12 +835,12 @@ stream {
 }
 
 func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort int, hostMountDir string) string {
-	// Single-directory OpenResty mount consolidating conf/, sites/, certs/, logs/, and docker-compose.yml.
-	// When NetPulse runs inside a container (./data:/data) and spawns OpenResty via host Docker socket,
-	// hostMountDir points to the real host path (e.g., /path/to/data/openresty) so the host daemon mounts correctly.
+	// Per-subdirectory mounts under the unified /data/openresty root:
+	// - conf/ and certs/ are read-only (:ro) inside OpenResty for least-privilege isolation
+	// - sites/ and logs/ are independently mountable (e.g., can be moved to another disk later)
 	volumeSrc := "."
 	if strings.TrimSpace(hostMountDir) != "" {
-		volumeSrc = strings.ReplaceAll(strings.TrimSpace(hostMountDir), "'", "''")
+		volumeSrc = strings.ReplaceAll(strings.TrimSuffix(strings.TrimSpace(hostMountDir), "/"), "'", "''")
 	}
 	return fmt.Sprintf(`services:
   openresty:
@@ -789,24 +850,102 @@ func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort 
     network_mode: host
     # Default site listen ports: HTTP %d / HTTPS %d (configured in /data/openresty/conf/sites/*.conf)
     volumes:
-      - '%s:/data/openresty'
+      - '%s/conf:/data/openresty/conf:ro'
+      - '%s/certs:/data/openresty/certs:ro'
+      - '%s/sites:/data/openresty/sites'
+      - '%s/logs:/data/openresty/logs'
     command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
-`, image, containerName, httpPort, httpsPort, volumeSrc)
+`, image, containerName, httpPort, httpsPort, volumeSrc, volumeSrc, volumeSrc, volumeSrc)
+}
+
+func rewriteSnippetForPreset(preset string) string {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "spa":
+		return "location / {\n        try_files $uri $uri/ /index.html;\n    }\n"
+	case "wordpress":
+		return "location / {\n        try_files $uri $uri/ /index.php?$args;\n    }\n    rewrite /wp-admin$ $scheme://$host$uri/ permanent;\n"
+	case "laravel":
+		return "location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n"
+	case "thinkphp":
+		return "location / {\n        if (!-e $request_filename) {\n            rewrite ^(.*)$ /index.php?s=/$1 last;\n            break;\n        }\n    }\n"
+	default:
+		return "location / {\n        try_files $uri $uri/ =404;\n    }\n"
+	}
 }
 
 func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
-	serverNames := append([]string{site.PrimaryDomain}, site.Aliases...)
-	safeName := strings.ReplaceAll(site.PrimaryDomain, "*", "_wildcard_")
-	containerRoot := "/data/openresty/sites/" + safeName
-	containerCertDir := "/data/openresty/certs/" + safeName
 	_ = paths
+	if site.Type == "tcp_udp" || site.ProjectType == "tcp_udp" {
+		port := site.TcpListenPort
+		if port <= 0 {
+			port = 3306
+		}
+		target := firstNonEmpty(strings.TrimSpace(site.TcpTarget), "127.0.0.1:3306")
+		proto := ""
+		if site.TcpProtocol == "udp" {
+			proto = " udp"
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("# Managed by NetPulse Stream — %s\n", firstNonEmpty(site.Name, site.PrimaryDomain)))
+		sb.WriteString("server {\n")
+		sb.WriteString(fmt.Sprintf("    listen %d%s;\n", port, proto))
+		if site.ListenIPv6 {
+			sb.WriteString(fmt.Sprintf("    listen [::]:%d%s;\n", port, proto))
+		}
+		if site.TcpProtocol == "tcp_udp" {
+			sb.WriteString(fmt.Sprintf("    listen %d udp;\n", port))
+			if site.ListenIPv6 {
+				sb.WriteString(fmt.Sprintf("    listen [::]:%d udp;\n", port))
+			}
+		}
+		sb.WriteString(fmt.Sprintf("    proxy_pass %s;\n", target))
+		sb.WriteString("    proxy_connect_timeout 5s;\n")
+		sb.WriteString("    proxy_timeout 600s;\n")
+		sb.WriteString("}\n")
+		return sb.String()
+	}
+
+	serverNames := append([]string{site.PrimaryDomain}, site.Aliases...)
+	safeName := firstNonEmpty(strings.TrimSpace(site.Alias), strings.ReplaceAll(site.PrimaryDomain, "*", "_wildcard_"))
+	containerRoot := firstNonEmpty(strings.TrimSpace(site.RootDir), "/data/openresty/sites/"+safeName)
+	containerCertDir := "/data/openresty/certs/" + safeName
+
+	// Collect distinct HTTP listen ports from DomainEntries
+	portSeen := map[int]bool{}
+	httpPorts := []int{}
+	for _, entry := range site.DomainEntries {
+		p := entry.Port
+		if p <= 0 || p > 65535 {
+			p = 80
+		}
+		if site.HTTPSEnabled && p == site.HTTPSPort {
+			continue
+		}
+		if !portSeen[p] {
+			portSeen[p] = true
+			httpPorts = append(httpPorts, p)
+		}
+	}
+	if len(httpPorts) == 0 {
+		p := site.HTTPPort
+		if p <= 0 {
+			p = 80
+		}
+		httpPorts = append(httpPorts, p)
+	}
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# Managed by NetPulse OpenResty — %s\n", site.PrimaryDomain))
 	b.WriteString("server {\n")
-	b.WriteString(fmt.Sprintf("    listen %d;\n", site.HTTPPort))
-	b.WriteString(fmt.Sprintf("    listen [::]:%d;\n", site.HTTPPort))
+	for _, p := range httpPorts {
+		b.WriteString(fmt.Sprintf("    listen %d;\n", p))
+		if site.ListenIPv6 {
+			b.WriteString(fmt.Sprintf("    listen [::]:%d;\n", p))
+		}
+	}
 	b.WriteString(fmt.Sprintf("    server_name %s;\n", strings.Join(serverNames, " ")))
+	b.WriteString(fmt.Sprintf("    access_log /data/openresty/logs/%s.access.log;\n", safeName))
+	b.WriteString(fmt.Sprintf("    error_log  /data/openresty/logs/%s.error.log;\n", safeName))
 	b.WriteString("    location /.well-known/acme-challenge/ {\n")
 	b.WriteString(fmt.Sprintf("        root %s;\n", containerRoot))
 	b.WriteString("    }\n")
@@ -828,13 +967,20 @@ func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 		}
 		b.WriteString("server {\n")
 		b.WriteString(fmt.Sprintf("    listen %d ssl%s;\n", site.HTTPSPort, http2Token))
-		b.WriteString(fmt.Sprintf("    listen [::]:%d ssl%s;\n", site.HTTPSPort, http2Token))
+		if site.ListenIPv6 {
+			b.WriteString(fmt.Sprintf("    listen [::]:%d ssl%s;\n", site.HTTPSPort, http2Token))
+		}
 		b.WriteString(fmt.Sprintf("    server_name %s;\n", strings.Join(serverNames, " ")))
+		b.WriteString(fmt.Sprintf("    access_log /data/openresty/logs/%s.access.log;\n", safeName))
+		b.WriteString(fmt.Sprintf("    error_log  /data/openresty/logs/%s.error.log;\n", safeName))
 		b.WriteString(fmt.Sprintf("    ssl_certificate %s/fullchain.pem;\n", containerCertDir))
 		b.WriteString(fmt.Sprintf("    ssl_certificate_key %s/privkey.pem;\n", containerCertDir))
 		b.WriteString("    ssl_protocols TLSv1.2 TLSv1.3;\n")
 		b.WriteString("    ssl_ciphers HIGH:!aNULL:!MD5;\n")
 		b.WriteString("    ssl_prefer_server_ciphers on;\n")
+		if site.HSTS {
+			b.WriteString("    add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;\n")
+		}
 		writeWebsiteBody(&b, site, containerRoot)
 		b.WriteString("}\n")
 	}
@@ -842,28 +988,32 @@ func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 }
 
 func writeWebsiteBody(b *strings.Builder, site store.PanelWebsite, containerRoot string) {
+	maxBody := firstNonEmpty(strings.TrimSpace(site.ClientMaxBodySize), "50m")
+	b.WriteString(fmt.Sprintf("    client_max_body_size %s;\n", maxBody))
 	if site.Gzip {
 		b.WriteString("    gzip on;\n")
 	} else {
 		b.WriteString("    gzip off;\n")
 	}
-	switch site.Type {
-	case "static":
-		b.WriteString(fmt.Sprintf("    root %s;\n", containerRoot))
-		b.WriteString(fmt.Sprintf("    index %s;\n", site.IndexFiles))
-		b.WriteString("    location / {\n")
-		b.WriteString("        try_files $uri $uri/ /index.html;\n")
-		b.WriteString("    }\n")
-	case "redirect":
+
+	isPhpFpm := site.ProjectType == "runtime" && site.RuntimeLanguage == "php" && (site.RuntimeMode == "" || site.RuntimeMode == "traditional")
+	isAsync := site.ProjectType == "runtime" && !isPhpFpm
+
+	if site.Type == "redirect" {
 		code := site.RedirectCode
 		if code != 301 && code != 302 {
 			code = 301
 		}
-		b.WriteString("    location / {\n")
-		b.WriteString(fmt.Sprintf("        return %d %s;\n", code, site.RedirectURL))
-		b.WriteString("    }\n")
-	default: // proxy
-		b.WriteString("    location / {\n")
+		b.WriteString(fmt.Sprintf("    return %d %s$request_uri;\n", code, site.RedirectURL))
+		return
+	}
+
+	if site.Type == "subsite" {
+		subPath := firstNonEmpty(strings.TrimSpace(site.SubsitePath), "/app/")
+		if !strings.HasPrefix(subPath, "/") {
+			subPath = "/" + subPath
+		}
+		b.WriteString(fmt.Sprintf("    location %s {\n", subPath))
 		b.WriteString(fmt.Sprintf("        proxy_pass %s;\n", site.ProxyPass))
 		b.WriteString("        proxy_set_header Host $host;\n")
 		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
@@ -875,7 +1025,61 @@ func writeWebsiteBody(b *strings.Builder, site store.PanelWebsite, containerRoot
 			b.WriteString("        proxy_set_header Connection \"upgrade\";\n")
 		}
 		b.WriteString("    }\n")
+		return
 	}
+
+	if isPhpFpm {
+		idxFiles := firstNonEmpty(strings.TrimSpace(site.IndexFiles), "index.php index.html index.htm")
+		fpm := firstNonEmpty(strings.TrimSpace(site.FastcgiPass), strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(site.ProxyPass), "http://"), "https://"), "127.0.0.1:9000")
+		rewrite := strings.TrimSpace(site.RewriteConf)
+		if rewrite == "" {
+			rewrite = rewriteSnippetForPreset(site.RewritePreset)
+		}
+		b.WriteString(fmt.Sprintf("    root %s;\n", containerRoot))
+		b.WriteString(fmt.Sprintf("    index %s;\n", idxFiles))
+		b.WriteString("    " + rewrite)
+		b.WriteString("    location ~ \\.php$ {\n")
+		b.WriteString(fmt.Sprintf("        fastcgi_pass %s;\n", fpm))
+		b.WriteString("        fastcgi_index index.php;\n")
+		b.WriteString("        include fastcgi_params;\n")
+		b.WriteString("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n")
+		b.WriteString("    }\n")
+		b.WriteString("    location ~ /\\.(?!well-known) {\n        deny all;\n    }\n")
+		return
+	}
+
+	if site.Type == "static" {
+		rewrite := strings.TrimSpace(site.RewriteConf)
+		if rewrite == "" {
+			rewrite = rewriteSnippetForPreset(site.RewritePreset)
+		}
+		b.WriteString(fmt.Sprintf("    root %s;\n", containerRoot))
+		b.WriteString(fmt.Sprintf("    index %s;\n", firstNonEmpty(strings.TrimSpace(site.IndexFiles), "index.html index.htm")))
+		b.WriteString("    " + rewrite)
+		b.WriteString("    location ~* \\.(js|css|png|jpg|jpeg|gif|ico|svg|webp|woff2?)$ {\n        expires 30d;\n        access_log off;\n    }\n")
+		return
+	}
+
+	if isAsync {
+		b.WriteString(fmt.Sprintf("    root %s;\n", containerRoot))
+		b.WriteString("    location ~* \\.(js|css|png|jpg|jpeg|gif|ico|svg|webp|woff2?)$ {\n        try_files $uri @backend;\n        expires 7d;\n        access_log off;\n    }\n")
+		b.WriteString("    location / {\n        try_files $uri @backend;\n    }\n")
+		b.WriteString("    location @backend {\n")
+	} else {
+		b.WriteString("    location / {\n")
+	}
+	b.WriteString(fmt.Sprintf("        proxy_pass %s;\n", site.ProxyPass))
+	b.WriteString("        proxy_set_header Host $host;\n")
+	b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+	b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+	b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+	if site.WebSocket {
+		b.WriteString("        proxy_http_version 1.1;\n")
+		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
+		b.WriteString("        proxy_set_header Connection \"upgrade\";\n")
+		b.WriteString("        proxy_read_timeout 300s;\n")
+	}
+	b.WriteString("    }\n")
 }
 
 // =========================================================================
@@ -889,10 +1093,10 @@ func AppStoreTemplates() []AppTemplate {
 			ID:                 "openresty",
 			Name:               "OpenResty",
 			Category:           "webserver",
-			Description:        "高性能 Web 服务器与反向代理（Host 网络模式 + 单目录挂载 .:/data/openresty）",
+			Description:        "高性能 Web 服务器与反向代理（Host 网络模式，统一 /data/openresty 目录分卷挂载，conf/certs 只读隔离）",
 			Image:              "openresty/openresty:alpine",
 			DefaultPort:        "80 / 443 (Host)",
-			SingleMountSummary: ".:/data/openresty",
+			SingleMountSummary: "./{conf:ro,certs:ro,sites,logs} → /data/openresty/*",
 			DefaultName:        "openresty",
 			ComposeTemplate: `services:
   openresty:
@@ -900,7 +1104,10 @@ func AppStoreTemplates() []AppTemplate {
     restart: unless-stopped
     network_mode: host
     volumes:
-      - .:/data/openresty
+      - ./conf:/data/openresty/conf:ro
+      - ./certs:/data/openresty/certs:ro
+      - ./sites:/data/openresty/sites
+      - ./logs:/data/openresty/logs
     command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
 `,
 		},

@@ -21,8 +21,16 @@ import {
   Box,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import type { AppStoreSettings, AppStoreTemplate, NavSection, PanelNode } from '../types';
+import type {
+  AppStoreSettings,
+  AppStoreTemplate,
+  NavSection,
+  OpenRestyStatus,
+  PanelNode,
+  StreamSniConfig,
+} from '../types';
 import { FloatingNotice } from './FloatingNotice';
+import { HelpTip } from './HelpTip';
 
 interface AppStoreViewProps {
   nodeId: string;
@@ -128,6 +136,73 @@ function matchesCategory(appCategory: string, selected: string): boolean {
   return c.includes(s);
 }
 
+function syncComposeParams(
+  yaml: string,
+  params: {
+    name?: string;
+    version?: string;
+    port?: string;
+    isOpenResty?: boolean;
+    httpPort?: number;
+    httpsPort?: number;
+    streamSni?: StreamSniConfig | null;
+  }
+): string {
+  let out = yaml || '';
+  if (!out.trim()) return out;
+
+  // Sync container_name
+  if (params.name && params.name.trim()) {
+    const cleanName = params.name.trim();
+    if (/^\s*container_name:\s*.+$/m.test(out)) {
+      out = out.replace(/^(\s*container_name:\s*).+$/m, `$1${cleanName}`);
+    } else if (/^(\s*image:\s*.+)$/m.test(out)) {
+      out = out.replace(/^(\s*)image:\s*(.+)$/m, `$1image: $2\n$1container_name: ${cleanName}`);
+    }
+  }
+
+  // Sync image tag from version selector
+  if (params.version && params.version.trim()) {
+    const ver = params.version.trim();
+    out = out.replace(/^(\s*image:\s*)([^\s:]+)(?::([^\s]+))?$/m, (_m, prefix, repo, curTag) => {
+      if (params.isOpenResty) {
+        const nextTag = ver.includes('alpine') ? ver : `${ver}-0-alpine`;
+        return `${prefix}${repo}:${nextTag}`;
+      }
+      if (curTag && curTag.endsWith('-alpine') && !ver.includes('alpine')) {
+        return `${prefix}${repo}:${ver}-alpine`;
+      }
+      return `${prefix}${repo}:${ver}`;
+    });
+  }
+
+  // Sync first host port mapping for bridge apps (OpenResty uses network_mode: host)
+  if (!params.isOpenResty && params.port && /^\d+$/.test(params.port.trim())) {
+    const p = params.port.trim();
+    out = out.replace(
+      /^(\s*-\s*["']?)(?:(127\.0\.0\.1|0\.0\.0\.0):)?\d+:(\d+(?:\/(?:tcp|udp))?["']?)$/m,
+      (_m, prefix, bindIp, containerPort) => `${prefix}${bindIp ? `${bindIp}:` : ''}${p}:${containerPort}`
+    );
+  }
+
+  // For OpenResty Host mode, update the explanatory comment header with live HTTP / HTTPS / SNI ports
+  if (params.isOpenResty) {
+    const hp = params.httpPort || 80;
+    const sp = params.httpsPort || 443;
+    const sniText = params.streamSni?.enabled
+      ? `SNI 共用 :${params.streamSni.listenPort} → 内部 HTTPS :${params.streamSni.defaultPort}`
+      : `HTTPS :${sp}`;
+    const portLine = `# - 当前监听：HTTP :${hp} / ${sniText}（由站点配置动态控制）`;
+    if (/^#\s*-\s*当前监听：.*$/m.test(out)) {
+      out = out.replace(/^#\s*-\s*当前监听：.*$/m, portLine);
+    } else if (/^#\s*-\s*实际站点监听端口.*$/m.test(out)) {
+      out = out.replace(/^#\s*-\s*实际站点监听端口.*$/m, `${portLine}\n# - 实际站点监听端口由 conf/sites/*.conf 与 conf/stream.d/443-sni.conf 控制`);
+    }
+  }
+
+  return out;
+}
+
 export const AppStoreView: React.FC<AppStoreViewProps> = ({
   nodeId,
   nodes,
@@ -137,6 +212,8 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
 }) => {
   const [tab, setTab] = useState<StoreTab>('all');
   const [apps, setApps] = useState<AppStoreTemplate[]>([]);
+  const [openrestyStatus, setOpenrestyStatus] = useState<OpenRestyStatus | null>(null);
+  const [streamSni, setStreamSni] = useState<StreamSniConfig | null>(null);
   const [settings, setSettings] = useState<AppStoreSettings>({
     repoUrl: 'https://apps-assets.fit2cloud.com/stable/1panel.json.zip',
     localDir: '/opt/netpulse/apps/local',
@@ -165,6 +242,13 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
     siteDomain: '',
     composeYaml: '',
   });
+  const [composeManuallyEdited, setComposeManuallyEdited] = useState(false);
+
+  // Directory picker modal (reads accessible node/mounted filesystem)
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
+  const [dirPickerPath, setDirPickerPath] = useState('/data');
+  const [dirPickerEntries, setDirPickerEntries] = useState<Array<{ name: string; path: string; isDir: boolean }>>([]);
+  const [dirPickerLoading, setDirPickerLoading] = useState(false);
 
   // AI / MCP Prompt Modal
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -173,14 +257,22 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [appRes, cfgRes] = await Promise.all([
+      const [appRes, cfgRes, orRes, sniRes] = await Promise.all([
         apiRequest<{ templates?: AppStoreTemplate[] }>(`/api/panel/appstore?nodeId=${encodeURIComponent(nodeId)}`),
         apiRequest<{ settings?: AppStoreSettings }>('/api/panel/appstore/settings').catch(() => ({
           settings: undefined,
         })),
+        apiRequest<{ status?: OpenRestyStatus }>(`/api/panel/openresty?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          status: undefined,
+        })),
+        apiRequest<{ config?: StreamSniConfig }>(`/api/panel/openresty/stream?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          config: undefined,
+        })),
       ]);
       setApps(appRes.templates || []);
       if (cfgRes.settings) setSettings(cfgRes.settings);
+      setOpenrestyStatus(orRes.status || null);
+      setStreamSni(sniRes.config || null);
     } catch (err) {
       setFeedback({ type: 'error', msg: err instanceof Error ? err.message : '加载应用商店失败' });
     } finally {
@@ -237,16 +329,75 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
     }
   };
 
+  const openDirPicker = async (startPath: string) => {
+    const target = startPath && startPath.startsWith('/') ? startPath : '/data';
+    setDirPickerOpen(true);
+    setDirPickerPath(target);
+    setDirPickerLoading(true);
+    try {
+      const res = await apiRequest<{ path: string; entries: Array<{ name: string; path: string; isDir: boolean }> }>(
+        `/api/panel/files?path=${encodeURIComponent(target)}`
+      );
+      setDirPickerPath(res.path || target);
+      setDirPickerEntries((res.entries || []).filter((e) => e.isDir));
+    } catch {
+      setDirPickerEntries([]);
+    } finally {
+      setDirPickerLoading(false);
+    }
+  };
+
   const openInstall = (app: AppStoreTemplate) => {
+    const isOr = app.id === 'openresty';
+    const nextName = isOr
+      ? openrestyStatus?.containerName || app.installedName || 'netpulse-openresty'
+      : app.installedName || app.defaultName || app.id;
+    const nextVer = app.installedVersion || app.latestVersion || app.version || 'latest';
+    const nextPort = isOr
+      ? ''
+      : app.port
+      ? String(app.port)
+      : app.defaultPort.replace(/[^0-9].*/, '') || '';
+    const nextWorkDir = isOr
+      ? openrestyStatus?.baseDir || '/data/openresty'
+      : `/data/apps/${app.defaultName || app.id}`;
+    const syncedYaml = syncComposeParams(app.composeTemplate, {
+      name: nextName,
+      version: nextVer,
+      port: nextPort,
+      isOpenResty: isOr,
+      httpPort: openrestyStatus?.httpPort || 80,
+      httpsPort: openrestyStatus?.httpsPort || 443,
+      streamSni,
+    });
+    setComposeManuallyEdited(false);
     setInstallApp(app);
     setInstallForm({
-      name: app.installedName || app.defaultName || app.id,
-      version: app.latestVersion || app.version || 'latest',
-      port: app.port ? String(app.port) : app.defaultPort.replace(/[^0-9].*/, '') || '',
-      workDir: `/opt/netpulse/apps/${app.defaultName || app.id}`,
+      name: nextName,
+      version: nextVer,
+      port: nextPort,
+      workDir: nextWorkDir,
       autoCreateSite: false,
       siteDomain: '',
-      composeYaml: app.composeTemplate,
+      composeYaml: syncedYaml,
+    });
+  };
+
+  const updateInstallField = (patch: Partial<typeof installForm>) => {
+    setInstallForm((prev) => {
+      const next = { ...prev, ...patch };
+      if (!composeManuallyEdited && installApp) {
+        next.composeYaml = syncComposeParams(prev.composeYaml, {
+          name: next.name,
+          version: next.version,
+          port: next.port,
+          isOpenResty: installApp.id === 'openresty',
+          httpPort: openrestyStatus?.httpPort || 80,
+          httpsPort: openrestyStatus?.httpsPort || 443,
+          streamSni,
+        });
+      }
+      return next;
     });
   };
 
@@ -356,10 +507,8 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
           <h1 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
             <Store className="w-5 h-5 text-blue-600 dark:text-blue-400" />
             应用商店
+            <HelpTip text="基于 Docker Compose 一键部署与持久化挂载，原生开放 MCP API 与 AI 提示词实现自动安装、升级及联动反代。" />
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            1Panel 风格一键 Docker Compose 部署（单目录持久化），原生开放 MCP API 与 AI 提示词实现全自动管理
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -514,15 +663,12 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
             </div>
           </div>
 
-          {/* Info Tip Bar */}
-          <div className="rounded-md bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
-            <span>所有应用均采用单目录 Compose 卷挂载（./data），方便备份与迁移；点击「AI 自动管理」可通过 MCP 一键安装、升级及联动反代。</span>
-            {settings.lastSyncAt && (
-              <span className="font-mono text-[11px] text-slate-400">
-                上次同步: {new Date(settings.lastSyncAt).toLocaleString()}
-              </span>
-            )}
-          </div>
+          {/* Last Sync Timestamp */}
+          {settings.lastSyncAt && (
+            <div className="text-[11px] text-slate-400 font-mono text-right">
+              上次同步: {new Date(settings.lastSyncAt).toLocaleString()}
+            </div>
+          )}
 
           {/* App Cards Grid (3 columns like 1Panel screenshot) */}
           {loading ? (
@@ -741,6 +887,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                 <h3 className="text-sm font-semibold">MCP API 快速接入</h3>
+                <HelpTip text="将以下配置粘贴到 Claude Desktop / Cursor / Cline 的 MCP 设置中，即可用自然语言自动安装、升级、卸载应用并联动网站反代与 Stream 443 分流。" />
               </div>
               <button
                 type="button"
@@ -750,9 +897,6 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                 打开全部 AI 提示词 <ExternalLink className="w-3 h-3" />
               </button>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              将以下配置粘贴到 Claude Desktop / Cursor / Cline 的 MCP 设置中，即可用自然语言自动安装、升级、卸载应用并联动网站反代与 Stream 443 分流。
-            </p>
             <div className="relative">
               <pre className="rounded-md bg-slate-950 text-slate-100 p-3 text-[11px] font-mono overflow-x-auto leading-relaxed">
                 {mcpSnippet}
@@ -785,7 +929,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                   {installApp.installed ? `管理应用 · ${installApp.name}` : `安装应用 · ${installApp.name}`}
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  单卷挂载：{installApp.singleMountSummary} · 镜像：{installApp.image}
+                  挂载：{installApp.singleMountSummary} · 镜像：{installApp.image}
                 </p>
               </div>
               <button type="button" onClick={() => setInstallApp(null)} className="text-slate-400 hover:text-slate-600">
@@ -798,7 +942,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                   <label className="block text-slate-600 dark:text-slate-300 mb-1">容器 / Stack 名称</label>
                   <input
                     value={installForm.name}
-                    onChange={(e) => setInstallForm({ ...installForm, name: e.target.value })}
+                    onChange={(e) => updateInstallField({ name: e.target.value })}
                     className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
                   />
                 </div>
@@ -806,7 +950,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                   <label className="block text-slate-600 dark:text-slate-300 mb-1">版本</label>
                   <select
                     value={installForm.version}
-                    onChange={(e) => setInstallForm({ ...installForm, version: e.target.value })}
+                    onChange={(e) => updateInstallField({ version: e.target.value })}
                     className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
                   >
                     {(installApp.versions && installApp.versions.length > 0
@@ -820,22 +964,52 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-300 mb-1">宿主机端口</label>
-                  <input
-                    value={installForm.port}
-                    onChange={(e) => setInstallForm({ ...installForm, port: e.target.value })}
-                    placeholder={installApp.defaultPort}
-                    className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
-                  />
+                  <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 mb-1">
+                    <span>{installApp.id === 'openresty' ? '监听端口 (Host 网络)' : '宿主机端口'}</span>
+                    {installApp.id === 'openresty' && (
+                      <HelpTip
+                        align="right"
+                        text="OpenResty 使用 Host 网络模式，HTTP / HTTPS / 共用 443（SNI）端口由「网站」页面与各站点配置动态决定，无需在 Compose 中写 ports 映射。"
+                      />
+                    )}
+                  </label>
+                  {installApp.id === 'openresty' ? (
+                    <div className="h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950/70 font-mono flex items-center text-[11px] text-slate-700 dark:text-slate-200 truncate">
+                      {streamSni?.enabled
+                        ? `HTTP :${openrestyStatus?.httpPort || 80} / SNI :${streamSni.listenPort}→:${streamSni.defaultPort}`
+                        : `HTTP :${openrestyStatus?.httpPort || 80} / HTTPS :${openrestyStatus?.httpsPort || 443}`}
+                    </div>
+                  ) : (
+                    <input
+                      value={installForm.port}
+                      onChange={(e) => updateInstallField({ port: e.target.value })}
+                      placeholder={installApp.defaultPort}
+                      className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+                    />
+                  )}
                 </div>
               </div>
               <div>
-                <label className="block text-slate-600 dark:text-slate-300 mb-1">单目录部署路径</label>
-                <input
-                  value={installForm.workDir}
-                  onChange={(e) => setInstallForm({ ...installForm, workDir: e.target.value })}
-                  className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
-                />
+                <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 mb-1">
+                  <span>数据存储目录</span>
+                  <HelpTip text="存放应用配置、数据与 docker-compose.yml。容器化部署时仅显示 NetPulse 已挂载的目录；通常保持默认即可。" />
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={installForm.workDir}
+                    onChange={(e) => setInstallForm({ ...installForm, workDir: e.target.value })}
+                    className="flex-1 h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void openDirPicker(installForm.workDir)}
+                    className="h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 shrink-0"
+                    title="浏览并选择目录"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    选择
+                  </button>
+                </div>
               </div>
               {!installApp.installed && (
                 <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
@@ -858,12 +1032,58 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                 </div>
               )}
               <div>
-                <label className="block text-slate-600 dark:text-slate-300 mb-1">docker-compose.yml 编排预览 / 编辑</label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                    <span>docker-compose.yml</span>
+                    <HelpTip text="上方表单修改会自动同步到此文件；你也可以直接手动编辑 YAML。如需恢复表单自动同步，点击右侧「按参数重置」。" />
+                    {composeManuallyEdited && (
+                      <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900 text-[10px]">
+                        手动编辑中
+                      </span>
+                    )}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setComposeManuallyEdited(false);
+                        setInstallForm((prev) => ({
+                          ...prev,
+                          composeYaml: syncComposeParams(installApp.composeTemplate, {
+                            name: prev.name,
+                            version: prev.version,
+                            port: prev.port,
+                            isOpenResty: installApp.id === 'openresty',
+                            httpPort: openrestyStatus?.httpPort || 80,
+                            httpsPort: openrestyStatus?.httpsPort || 443,
+                            streamSni,
+                          }),
+                        }));
+                      }}
+                      className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      按参数重置
+                    </button>
+                    {onOpenFloatingFiles && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFloatingFiles(installForm.workDir, `${installForm.workDir}/docker-compose.yml`)}
+                        className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                      >
+                        <FolderOpen className="w-3 h-3" /> 打开目录
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <textarea
                   value={installForm.composeYaml}
-                  onChange={(e) => setInstallForm({ ...installForm, composeYaml: e.target.value })}
-                  rows={10}
-                  className="w-full p-3 rounded border border-slate-200 dark:border-slate-700 bg-slate-950 text-slate-100 font-mono text-[11px] leading-relaxed focus:outline-none focus:border-blue-500"
+                  onChange={(e) => {
+                    setComposeManuallyEdited(true);
+                    setInstallForm({ ...installForm, composeYaml: e.target.value });
+                  }}
+                  rows={12}
+                  spellCheck={false}
+                  className="w-full p-3 rounded border border-slate-200 dark:border-slate-700 bg-slate-950 text-emerald-200 font-mono text-[11px] leading-relaxed focus:outline-none focus:border-blue-500"
                 />
               </div>
             </div>
@@ -884,6 +1104,87 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {busy === 'install' ? '部署中...' : installApp.installed ? '保存并重新部署' : '确认安装'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Directory Picker Modal */}
+      {dirPickerOpen && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4" onClick={() => setDirPickerOpen(false)}>
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h4 className="font-semibold text-slate-900 dark:text-white">选择数据存储目录</h4>
+              <button type="button" onClick={() => setDirPickerOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parent = dirPickerPath.split('/').slice(0, -1).join('/') || '/';
+                    void openDirPicker(parent);
+                  }}
+                  className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  上级
+                </button>
+                <input
+                  value={dirPickerPath}
+                  onChange={(e) => setDirPickerPath(e.target.value)}
+                  className="flex-1 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => void openDirPicker(dirPickerPath)}
+                  className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  跳转
+                </button>
+              </div>
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {dirPickerLoading ? (
+                  <div className="p-6 text-center text-slate-400">正在读取目录...</div>
+                ) : dirPickerEntries.length === 0 ? (
+                  <div className="p-6 text-center text-slate-400">当前目录下无子文件夹</div>
+                ) : (
+                  dirPickerEntries.map((entry) => (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      onClick={() => void openDirPicker(entry.path)}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 font-mono"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="truncate">{entry.name}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDirPickerOpen(false)}
+                  className="px-3 py-1.5 rounded border border-slate-200 dark:border-slate-700"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInstallForm((prev) => ({ ...prev, workDir: dirPickerPath }));
+                    setDirPickerOpen(false);
+                  }}
+                  className="px-3.5 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-500 font-medium"
+                >
+                  使用此目录
+                </button>
+              </div>
             </div>
           </div>
         </div>

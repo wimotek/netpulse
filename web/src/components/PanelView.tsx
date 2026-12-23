@@ -31,16 +31,21 @@ import {
 import { apiRequest } from '../lib/api';
 import type {
   AcmeAccountItem,
+  AppStoreTemplate,
   DnsProvider,
   NavSection,
   OpenRestyStatus,
   PanelDatabaseItem,
   PanelNode,
   PanelWebsite,
+  RuntimeEnvironmentItem,
   SslCertificateItem,
+  StreamSniConfig,
+  WebsiteGroup,
 } from '../types';
 import { StreamSniPanel, NginxTunerPanel } from './StreamSniPanel';
 import { FloatingNotice } from './FloatingNotice';
+import { WebsitesView } from './WebsitesView';
 
 type WebsiteTab = 'openresty' | 'ssl' | 'databases';
 
@@ -80,12 +85,18 @@ export const PanelView: React.FC<PanelViewProps> = ({
     if (mode) setTab(mode);
   }, [mode]);
   const [openresty, setOpenresty] = useState<OpenRestyStatus | null>(null);
+  const [streamSni, setStreamSni] = useState<StreamSniConfig | null>(null);
   const [websites, setWebsites] = useState<PanelWebsite[]>([]);
   const [allWebsites, setAllWebsites] = useState<PanelWebsite[]>([]);
   const [certs, setCerts] = useState<SslCertificateItem[]>([]);
   const [acmeAccounts, setAcmeAccounts] = useState<AcmeAccountItem[]>([]);
   const [dnsProviders, setDnsProviders] = useState<DnsProvider[]>([]);
   const [databases, setDatabases] = useState<PanelDatabaseItem[]>([]);
+  const [websiteGroups, setWebsiteGroups] = useState<WebsiteGroup[]>([
+    { id: 'grp-default', name: '默认分组', color: '#6366f1' },
+  ]);
+  const [runtimes, setRuntimes] = useState<RuntimeEnvironmentItem[]>([]);
+  const [appTemplates, setAppTemplates] = useState<AppStoreTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; msg: string } | null>(null);
@@ -239,14 +250,26 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [orRes, siteRes, allSiteRes, certRes, acmeRes, dbRes, dnsRes] = await Promise.all([
+      const [orRes, sniRes, siteRes, allSiteRes, grpRes, rtRes, appRes, certRes, acmeRes, dbRes, dnsRes] = await Promise.all([
         apiRequest<{ status: OpenRestyStatus }>(`/api/panel/openresty?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
           status: null as unknown as OpenRestyStatus,
+        })),
+        apiRequest<{ config: StreamSniConfig }>(`/api/panel/openresty/stream?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          config: null as unknown as StreamSniConfig,
         })),
         apiRequest<{ websites: PanelWebsite[] }>(`/api/panel/websites?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
           websites: [],
         })),
         apiRequest<{ websites: PanelWebsite[] }>('/api/panel/websites/all').catch(() => ({ websites: [] })),
+        apiRequest<{ groups: WebsiteGroup[] }>('/api/panel/website-groups').catch(() => ({
+          groups: [{ id: 'grp-default', name: '默认分组', color: '#6366f1' }],
+        })),
+        apiRequest<{ runtimes: RuntimeEnvironmentItem[] }>(`/api/panel/runtimes?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          runtimes: [],
+        })),
+        apiRequest<{ templates: AppStoreTemplate[] }>('/api/panel/appstore').catch(() => ({
+          templates: [],
+        })),
         apiRequest<{ certificates: SslCertificateItem[] }>('/api/panel/ssl/certificates').catch(() => ({
           certificates: [],
         })),
@@ -257,6 +280,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
         apiRequest<DnsProvider[]>('/api/dns/providers').catch(() => []),
       ]);
       setOpenresty(orRes.status || null);
+      setStreamSni(sniRes.config || null);
       if (orRes.status) {
         setInitOrForm((prev) => ({
           ...prev,
@@ -269,6 +293,9 @@ export const PanelView: React.FC<PanelViewProps> = ({
       }
       setWebsites(siteRes.websites || []);
       setAllWebsites(allSiteRes.websites || siteRes.websites || []);
+      setWebsiteGroups(grpRes.groups?.length ? grpRes.groups : [{ id: 'grp-default', name: '默认分组', color: '#6366f1' }]);
+      setRuntimes(rtRes.runtimes || []);
+      setAppTemplates(appRes.templates || []);
       setCerts(certRes.certificates || []);
       setAcmeAccounts(acmeRes.accounts || []);
       setDatabases(dbRes.databases || []);
@@ -417,7 +444,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
         name: site.name,
         primaryDomain: site.primaryDomain,
         aliasesRaw: (site.aliases || []).join(', '),
-        type: site.type,
+        type: (site.type === 'static' || site.type === 'redirect' ? site.type : 'proxy'),
         enabled: site.enabled,
         httpPort: site.httpPort || 80,
         httpsEnabled: site.httpsEnabled,
@@ -1089,271 +1116,27 @@ export const PanelView: React.FC<PanelViewProps> = ({
 
       {/* ==================== TAB 1: OPENRESTY & WEBSITES ==================== */}
       {tab === 'openresty' && (
-        <div className="space-y-4">
-          {/* OpenResty Status Bar */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Server className="w-4 h-4 text-indigo-500" />
-                <span className="font-semibold text-sm text-slate-900 dark:text-white">
-                  OpenResty 网关引擎
-                </span>
-                <span
-                  className={`text-xs font-medium ${
-                    openresty?.running
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  ● {openresty?.running ? '运行中' : openresty?.installed ? '已安装未启动' : '未初始化'}
-                </span>
-                {openresty?.networkMode && (
-                  <span className="text-xs font-mono text-slate-500">
-                    network={openresty.networkMode}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-slate-500 dark:text-slate-400">
-                <span>容器: {openresty?.containerName || 'netpulse-openresty'}</span>
-                <span>目录: {openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty'}</span>
-                <span>挂载: {openresty?.mountSpec || './data/openresty:/data/openresty'}</span>
-                <span>
-                  监听: HTTP :{openresty?.httpPort || 80} / HTTPS :{openresty?.httpsPort || 443}
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                数据目录归于 <span className="font-mono">./data/openresty</span>（容器内 <span className="font-mono">{openresty?.baseDir || '/data/openresty'}</span>），集中存放 conf/ · http.d/ · sites/ · stream.d/ · certs/ · logs/ 与 docker-compose.yml，支持共用 443 端口 SNI 分流
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 lg:justify-end shrink-0">
-              <button
-                type="button"
-                onClick={() => openPopupFiles(openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <FolderOpen className="w-3.5 h-3.5" /> 弹出配置目录
-              </button>
-              <button
-                type="button"
-                onClick={() => setNginxTunerModal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <FileCode2 className="w-3.5 h-3.5" /> 优化 nginx.conf
-              </button>
-              <button
-                type="button"
-                onClick={() => setSharedPort443Modal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 whitespace-nowrap"
-              >
-                <Layers className="w-3.5 h-3.5" /> 共用443端口
-              </button>
-              <button
-                onClick={handleReloadOpenResty}
-                disabled={busy === 'reload-or'}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <RotateCw className={`w-3.5 h-3.5 ${busy === 'reload-or' ? 'animate-spin' : ''}`} />
-                校验并热重载
-              </button>
-              <button
-                onClick={openInitOpenRestyModal}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 whitespace-nowrap"
-              >
-                <Network className="w-3.5 h-3.5" />
-                {openresty?.installed ? '重建 / 调整端口' : '安装 OpenResty'}
-              </button>
-              <button
-                onClick={() => openSiteModal()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" /> 新建网站
-              </button>
-            </div>
-          </div>
-
-          {/* Not-installed prompt + host Docker permission pre-check */}
-          {!loading && openresty && !openresty.installed && (
-            <div
-              className={`rounded-xl border p-4 space-y-3 ${
-                openresty.dockerPermissionOk === false
-                  ? 'border-amber-300 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/25'
-                  : 'border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/20'
-              }`}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
-                    {openresty.dockerPermissionOk === false ? (
-                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    )}
-                    <span>检测到当前节点尚未安装 OpenResty</span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    {openresty.dockerPermissionOk === false
-                      ? '安装前检测宿主机 Docker 权限未通过，请先按以下步骤修复权限后再直接安装：'
-                      : `宿主机 Docker 权限检测通过${openresty.dockerVersion ? `（Docker ${openresty.dockerVersion}）` : ''}，可一键在宿主机 ./data/openresty 部署 Host 网络模式的 OpenResty 网关。`}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void loadData()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> 重新检测
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openInitOpenRestyModal}
-                    disabled={openresty.dockerPermissionOk === false}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" /> 直接安装 OpenResty
-                  </button>
-                </div>
-              </div>
-
-              {openresty.dockerPermissionOk === false && (
-                <div className="space-y-1.5 pt-2 border-t border-amber-200/80 dark:border-amber-900/50 text-xs">
-                  {openresty.dockerError && (
-                    <div className="font-mono text-[11px] text-amber-800 dark:text-amber-300 break-all">
-                      检测详情：{openresty.dockerError}
-                    </div>
-                  )}
-                  <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-200">
-                    {(openresty.dockerFixSteps || []).map((step, idx) => (
-                      <li key={idx}>{step}</li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Websites Table */}
-          {websites.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
-              <Globe className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">当前节点尚无托管网站</p>
-              <p className="text-xs text-slate-500 mt-1">支持反向代理 (含 WebSocket)、静态网站与 301/302 重定向，自动关联 SSL 证书</p>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                  <tr>
-                    <th className="py-2.5 px-4 font-medium">主域名 / 别名</th>
-                    <th className="py-2.5 px-4 font-medium">类型与目标</th>
-                    <th className="py-2.5 px-4 font-medium">HTTPS / 特性</th>
-                    <th className="py-2.5 px-4 font-medium">状态</th>
-                    <th className="py-2.5 px-4 font-medium text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {websites.map((site) => (
-                    <tr key={site.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4">
-                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                          {site.primaryDomain}
-                        </div>
-                        {site.aliases && site.aliases.length > 0 && (
-                          <div className="font-mono text-[11px] text-slate-400">
-                            别名: {site.aliases.join(', ')}
-                          </div>
-                        )}
-                        {site.remark && <div className="text-[11px] text-slate-500">{site.remark}</div>}
-                      </td>
-                      <td className="py-3 px-4 font-mono">
-                        <div className="uppercase text-indigo-600 dark:text-indigo-400">{site.type}</div>
-                        <div className="text-slate-600 dark:text-slate-300 truncate max-w-xs">
-                          {site.type === 'proxy'
-                            ? site.proxyPass
-                            : site.type === 'redirect'
-                            ? `${site.redirectCode || 301} -> ${site.redirectUrl}`
-                            : site.rootDir || '-'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-300">
-                        <div>
-                          {site.httpsEnabled ? `HTTPS :${site.httpsPort}` : `HTTP :${site.httpPort}`}
-                          {site.forceHttps ? ' · 强制 HTTPS' : ''}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {[site.http2 && 'H2', site.gzip && 'Gzip', site.websocket && 'WS']
-                            .filter(Boolean)
-                            .join(' / ')}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`font-medium ${
-                            site.enabled
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          ● {site.enabled ? '运行中' : '已停用'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
-                              openPopupFiles(site.rootDir || `${base}/sites/${site.primaryDomain}`);
-                            }}
-                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="弹出窗口浏览站点目录"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const base = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
-                              const confPath = site.confPath || `${base}/conf/sites/${site.primaryDomain}.conf`;
-                              const confDir = confPath.slice(0, confPath.lastIndexOf('/')) || `${base}/conf/sites`;
-                              openPopupFiles(confDir, confPath);
-                            }}
-                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="弹出窗口编辑 Nginx 配置"
-                          >
-                            <FileCode2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleToggleWebsite(site)}
-                            disabled={busy === `toggle-site-${site.id}`}
-                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title={site.enabled ? '停用' : '启用'}
-                          >
-                            <Power className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => openSiteModal(site)}
-                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="编辑站点"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteWebsite(site)}
-                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                            title="删除站点"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        <WebsitesView
+          nodeId={nodeId}
+          loading={loading}
+          openresty={openresty}
+          streamSni={streamSni}
+          websites={websites}
+          groups={websiteGroups}
+          certs={certs}
+          databases={databases}
+          runtimes={runtimes}
+          appTemplates={appTemplates}
+          busy={busy}
+          setBusy={setBusy}
+          onReloadData={loadData}
+          onNotify={notify}
+          onOpenPopupFiles={openPopupFiles}
+          onOpenInitOpenResty={openInitOpenRestyModal}
+          onOpenNginxTuner={() => setNginxTunerModal(true)}
+          onOpenSharedPort443={() => setSharedPort443Modal(true)}
+          onReloadOpenResty={handleReloadOpenResty}
+        />
       )}
 
       {/* ==================== TAB 2: SSL / ACME CERTIFICATES ==================== */}

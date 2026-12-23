@@ -34,33 +34,80 @@ type PanelOpenRestyConfig struct {
 	UpdatedAt     string `json:"updatedAt"`
 }
 
+// PanelWebsiteDomainEntry describes one domain/port listener row for a managed website.
+type PanelWebsiteDomainEntry struct {
+	Domain        string `json:"domain"`
+	Hostname      string `json:"hostname,omitempty"`
+	Port          int    `json:"port"`
+	AllowFirewall bool   `json:"allowFirewall,omitempty"`
+	SSL           bool   `json:"ssl,omitempty"`
+}
+
+// PanelWebsiteGroup organizes managed websites into custom categories.
+type PanelWebsiteGroup struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Color     string `json:"color,omitempty"`
+	Remark    string `json:"remark,omitempty"`
+	CreatedAt string `json:"createdAt"`
+}
+
 // PanelWebsite persists a managed OpenResty/Nginx virtual host.
 type PanelWebsite struct {
-	ID            string   `json:"id"`
-	NodeID        string   `json:"nodeId"`
-	Name          string   `json:"name"`
-	PrimaryDomain string   `json:"primaryDomain"`
-	Aliases       []string `json:"aliases"`
-	Type          string   `json:"type"` // "static" | "proxy" | "redirect"
-	Enabled       bool     `json:"enabled"`
-	HTTPPort      int      `json:"httpPort"`
-	HTTPSEnabled  bool     `json:"httpsEnabled"`
-	HTTPSPort     int      `json:"httpsPort"`
-	ForceHTTPS    bool     `json:"forceHttps"`
-	HTTP2         bool     `json:"http2"`
-	Gzip          bool     `json:"gzip"`
-	WebSocket     bool     `json:"websocket"`
-	RootDir       string   `json:"rootDir"`
-	ConfPath      string   `json:"confPath"`
-	CertDir       string   `json:"certDir"`
-	SslCertID     string   `json:"sslCertId,omitempty"`
-	ProxyPass     string   `json:"proxyPass,omitempty"`
-	RedirectURL   string   `json:"redirectUrl,omitempty"`
-	RedirectCode  int      `json:"redirectCode,omitempty"`
-	IndexFiles    string   `json:"indexFiles,omitempty"`
-	Remark        string   `json:"remark,omitempty"`
-	CreatedAt     string   `json:"createdAt"`
-	UpdatedAt     string   `json:"updatedAt"`
+	ID              string                    `json:"id"`
+	NodeID          string                    `json:"nodeId"`
+	Name            string                    `json:"name"`
+	PrimaryDomain   string                    `json:"primaryDomain"`
+	Aliases         []string                  `json:"aliases"`
+	DomainEntries   []PanelWebsiteDomainEntry `json:"domainEntries,omitempty"`
+	Type            string                    `json:"type"` // "static" | "proxy" | "redirect" | "subsite" | "tcp_udp"
+	ProjectType     string                    `json:"projectType,omitempty"`
+	RuntimeLanguage string                    `json:"runtimeLanguage,omitempty"`
+	RuntimeMode     string                    `json:"runtimeMode,omitempty"`
+	RuntimeID       string                    `json:"runtimeId,omitempty"`
+	RuntimeName     string                    `json:"runtimeName,omitempty"`
+	AppID           string                    `json:"appId,omitempty"`
+	AppName         string                    `json:"appName,omitempty"`
+	AppSource       string                    `json:"appSource,omitempty"`
+	GroupID         string                    `json:"groupId,omitempty"`
+	GroupName       string                    `json:"groupName,omitempty"`
+	Alias           string                    `json:"alias,omitempty"`
+	Enabled         bool                      `json:"enabled"`
+	ListenIPv6      bool                      `json:"listenIpv6,omitempty"`
+	AllowFirewall   bool                      `json:"allowFirewall,omitempty"`
+	HTTPPort        int                       `json:"httpPort"`
+	HTTPSEnabled    bool                      `json:"httpsEnabled"`
+	HTTPSPort       int                       `json:"httpsPort"`
+	ForceHTTPS      bool                      `json:"forceHttps"`
+	HTTP2           bool                      `json:"http2"`
+	Gzip            bool                      `json:"gzip"`
+	WebSocket       bool                      `json:"websocket"`
+	RootDir         string                    `json:"rootDir"`
+	ConfPath        string                    `json:"confPath"`
+	CertDir         string                    `json:"certDir"`
+	SslCertID       string                    `json:"sslCertId,omitempty"`
+	ProxyPass       string                    `json:"proxyPass,omitempty"`
+	RedirectURL     string                    `json:"redirectUrl,omitempty"`
+	RedirectCode    int                       `json:"redirectCode,omitempty"`
+	SubsitePath     string                    `json:"subsitePath,omitempty"`
+	ParentSiteID    string                    `json:"parentSiteId,omitempty"`
+	TcpProtocol     string                    `json:"tcpProtocol,omitempty"`
+	TcpListenPort   int                       `json:"tcpListenPort,omitempty"`
+	TcpTarget       string                    `json:"tcpTarget,omitempty"`
+	IndexFiles        string                    `json:"indexFiles,omitempty"`
+	RewritePreset     string                    `json:"rewritePreset,omitempty"`
+	RewriteConf       string                    `json:"rewriteConf,omitempty"`
+	FastcgiPass       string                    `json:"fastcgiPass,omitempty"`
+	RunCommand        string                    `json:"runCommand,omitempty"`
+	RunDir            string                    `json:"runDir,omitempty"`
+	HSTS              bool                      `json:"hsts,omitempty"`
+	ClientMaxBodySize string                    `json:"clientMaxBodySize,omitempty"`
+	DatabaseID        string                    `json:"databaseId,omitempty"`
+	DatabaseName      string                    `json:"databaseName,omitempty"`
+	FtpAccount        string                    `json:"ftpAccount,omitempty"`
+	Remark            string                    `json:"remark,omitempty"`
+	CreatedAt         string                    `json:"createdAt"`
+	UpdatedAt         string                    `json:"updatedAt"`
 }
 
 // PanelRuntimeEnvironment persists a managed multi-language runtime environment (PHP/Java/Node.js/Go/Python/.NET).
