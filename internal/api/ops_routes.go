@@ -67,6 +67,11 @@ func (s *Server) registerOpsRoutes(pr chi.Router) {
 	pr.Post("/api/system/redis/test", s.handleTestRedis)
 	pr.Post("/api/system/redis/flush-cache", s.handleFlushRedisCache)
 
+	// ---- System Global SMTP Configuration ----
+	pr.Get("/api/system/smtp/config", s.handleGetSMTPConfig)
+	pr.Put("/api/system/smtp/config", s.handleUpdateSMTPConfig)
+	pr.Post("/api/system/smtp/test", s.handleTestSMTPConfig)
+
 	// ---- Data Migration & Backup Manager ----
 	pr.Get("/api/backups/scopes", s.handleBackupScopes)
 	pr.Get("/api/backups/archives", s.handleListBackupArchives)
@@ -103,49 +108,56 @@ func (s *Server) handleListNotificationChannels(w http.ResponseWriter, _ *http.R
 
 func (s *Server) handleCreateNotificationChannel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name              string   `json:"name"`
-		Type              string   `json:"type"`
-		Enabled           *bool    `json:"enabled"`
-		Events            []string `json:"events"`
-		SMTPHost          string   `json:"smtpHost"`
-		SMTPPort          int      `json:"smtpPort"`
-		SMTPSecure        bool     `json:"smtpSecure"`
-		SMTPUser          string   `json:"smtpUser"`
-		EmailFrom         string   `json:"emailFrom"`
-		EmailTo           string   `json:"emailTo"`
-		ServerChanVersion string   `json:"serverChanVersion"`
-		Target            string   `json:"target"`
-		Secret            string   `json:"secret"`
+		Name       string   `json:"name"`
+		Type       string   `json:"type"`
+		Enabled    *bool    `json:"enabled"`
+		Events     []string `json:"events"`
+		SMTPHost   string   `json:"smtpHost"`
+		SMTPPort   int      `json:"smtpPort"`
+		SMTPSecure bool     `json:"smtpSecure"`
+		SMTPUser   string   `json:"smtpUser"`
+		EmailFrom  string   `json:"emailFrom"`
+		EmailTo    string   `json:"emailTo"`
+		Target     string   `json:"target"`
+		Secret     string   `json:"secret"`
 	}
 	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.Type) == "" {
+	chType := strings.ToLower(strings.TrimSpace(body.Type))
+	if strings.TrimSpace(body.Name) == "" || chType == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name and type are required"})
+		return
+	}
+	if chType == "serverchan" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Server酱渠道已移除，请改用 wimotek/notify Push Key"})
 		return
 	}
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
+	if chType == "email" && enabled && !s.store.IsSMTPReady() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → 邮件服务 (SMTP)」中完成配置后再启用"})
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	ch := store.StoredNotificationChannel{
-		ID:                "ntf-" + crypto.RandomHex(5),
-		Name:              strings.TrimSpace(body.Name),
-		Type:              strings.ToLower(strings.TrimSpace(body.Type)),
-		Enabled:           enabled,
-		Events:            body.Events,
-		SMTPHost:          strings.TrimSpace(body.SMTPHost),
-		SMTPPort:          body.SMTPPort,
-		SMTPSecure:        body.SMTPSecure,
-		SMTPUser:          strings.TrimSpace(body.SMTPUser),
-		EmailFrom:         strings.TrimSpace(body.EmailFrom),
-		EmailTo:           strings.TrimSpace(body.EmailTo),
-		ServerChanVersion: body.ServerChanVersion,
-		Target:            strings.TrimSpace(body.Target),
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ID:         "ntf-" + crypto.RandomHex(5),
+		Name:       strings.TrimSpace(body.Name),
+		Type:       chType,
+		Enabled:    enabled,
+		Events:     body.Events,
+		SMTPHost:   strings.TrimSpace(body.SMTPHost),
+		SMTPPort:   body.SMTPPort,
+		SMTPSecure: body.SMTPSecure,
+		SMTPUser:   strings.TrimSpace(body.SMTPUser),
+		EmailFrom:  strings.TrimSpace(body.EmailFrom),
+		EmailTo:    strings.TrimSpace(body.EmailTo),
+		Target:     strings.TrimSpace(body.Target),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	var secPtr *string
 	if body.Secret != "" {
@@ -167,19 +179,18 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 		return
 	}
 	var body struct {
-		Name              *string  `json:"name"`
-		Type              *string  `json:"type"`
-		Enabled           *bool    `json:"enabled"`
-		Events            []string `json:"events"`
-		SMTPHost          *string  `json:"smtpHost"`
-		SMTPPort          *int     `json:"smtpPort"`
-		SMTPSecure        *bool    `json:"smtpSecure"`
-		SMTPUser          *string  `json:"smtpUser"`
-		EmailFrom         *string  `json:"emailFrom"`
-		EmailTo           *string  `json:"emailTo"`
-		ServerChanVersion *string  `json:"serverChanVersion"`
-		Target            *string  `json:"target"`
-		Secret            *string  `json:"secret"`
+		Name       *string  `json:"name"`
+		Type       *string  `json:"type"`
+		Enabled    *bool    `json:"enabled"`
+		Events     []string `json:"events"`
+		SMTPHost   *string  `json:"smtpHost"`
+		SMTPPort   *int     `json:"smtpPort"`
+		SMTPSecure *bool    `json:"smtpSecure"`
+		SMTPUser   *string  `json:"smtpUser"`
+		EmailFrom  *string  `json:"emailFrom"`
+		EmailTo    *string  `json:"emailTo"`
+		Target     *string  `json:"target"`
+		Secret     *string  `json:"secret"`
 	}
 	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -189,10 +200,19 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 		ch.Name = strings.TrimSpace(*body.Name)
 	}
 	if body.Type != nil {
-		ch.Type = strings.ToLower(strings.TrimSpace(*body.Type))
+		nextType := strings.ToLower(strings.TrimSpace(*body.Type))
+		if nextType == "serverchan" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Server酱渠道已移除，请改用 wimotek/notify Push Key"})
+			return
+		}
+		ch.Type = nextType
 	}
 	if body.Enabled != nil {
 		ch.Enabled = *body.Enabled
+	}
+	if ch.Type == "email" && ch.Enabled && !s.store.IsSMTPReady() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → 邮件服务 (SMTP)」中完成配置后再启用"})
+		return
 	}
 	if body.Events != nil {
 		ch.Events = body.Events
@@ -214,9 +234,6 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 	}
 	if body.EmailTo != nil {
 		ch.EmailTo = strings.TrimSpace(*body.EmailTo)
-	}
-	if body.ServerChanVersion != nil {
-		ch.ServerChanVersion = *body.ServerChanVersion
 	}
 	if body.Target != nil {
 		ch.Target = strings.TrimSpace(*body.Target)
@@ -603,6 +620,107 @@ func (s *Server) handleRunCronJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
+// ==================== Global SMTP Configuration ====================
+
+func (s *Server) handleGetSMTPConfig(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.store.GetSMTPConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":     cfg.ToPublic(),
+		"configured": cfg.IsReady(),
+	})
+}
+
+func (s *Server) handleUpdateSMTPConfig(w http.ResponseWriter, r *http.Request) {
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改 SMTP 配置"})
+		return
+	}
+	var body struct {
+		Enabled       *bool   `json:"enabled"`
+		Host          *string `json:"host"`
+		Port          *int    `json:"port"`
+		Secure        *bool   `json:"secure"`
+		Username      *string `json:"username"`
+		Password      *string `json:"password"`
+		ClearPassword bool    `json:"clearPassword"`
+		FromAddress   *string `json:"fromAddress"`
+		FromName      *string `json:"fromName"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	cfg := s.store.GetSMTPConfig()
+	if body.Enabled != nil {
+		cfg.Enabled = *body.Enabled
+	}
+	if body.Host != nil {
+		host := strings.TrimSpace(*body.Host)
+		if host != "" && (strings.Contains(host, "://") || strings.ContainsAny(host, " /\t")) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SMTP 主机名格式不正确，请勿包含协议、端口或空格"})
+			return
+		}
+		cfg.Host = host
+	}
+	if body.Port != nil {
+		if *body.Port < 1 || *body.Port > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SMTP 端口须在 1-65535 之间"})
+			return
+		}
+		cfg.Port = *body.Port
+	}
+	if body.Secure != nil {
+		cfg.Secure = *body.Secure
+	}
+	if body.Username != nil {
+		cfg.Username = strings.TrimSpace(*body.Username)
+	}
+	if body.FromAddress != nil {
+		cfg.FromAddress = strings.TrimSpace(*body.FromAddress)
+	}
+	if body.FromName != nil {
+		cfg.FromName = strings.TrimSpace(*body.FromName)
+	}
+	saved, err := s.store.SaveSMTPConfig(cfg, body.Password, body.ClearPassword)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "security",
+		Severity: "warning",
+		Action:   "SMTP_CONFIG_UPDATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Details:  fmt.Sprintf("Updated global SMTP config (enabled=%v, host=%s:%d)", saved.Enabled, saved.Host, saved.Port),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"config":     saved.ToPublic(),
+		"configured": saved.IsReady(),
+	})
+}
+
+func (s *Server) handleTestSMTPConfig(w http.ResponseWriter, r *http.Request) {
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可发送测试邮件"})
+		return
+	}
+	var body struct {
+		To string `json:"to"`
+	}
+	if err := decodeJSON(w, r, &body, 8*1024); err != nil || strings.TrimSpace(body.To) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写收件测试邮箱地址"})
+		return
+	}
+	msg, err := s.notifier.SendSystemEmail(strings.TrimSpace(body.To), "[NetPulse] SMTP 邮件服务测试", "恭喜，您的 NetPulse 系统全局 SMTP 邮件配置已联通，可用于告警邮件渠道与邮箱验证码校验。")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "测试邮件已发送：" + msg})
+}
+
 // ==================== Redis Backend ====================
 
 func (s *Server) handleGetRedisConfig(w http.ResponseWriter, r *http.Request) {
@@ -944,7 +1062,32 @@ func (s *Server) handleCreateBackupSchedule(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.syncBackupScheduleToCronJob(sc)
 	writeJSON(w, http.StatusCreated, map[string]any{"schedule": sc})
+}
+
+func (s *Server) syncBackupScheduleToCronJob(sc store.BackupSchedule) {
+	cronID := "cron-bk-" + sc.ID
+	now := time.Now().UTC()
+	nextRun := ""
+	if n, err := scheduler.NextCronRun(sc.CronExpression, now); err == nil {
+		nextRun = n
+	}
+	existing, found := s.store.GetCronJob(cronID)
+	if !found {
+		existing = store.CronJob{
+			ID:        cronID,
+			CreatedAt: sc.CreatedAt,
+		}
+	}
+	existing.Name = "[定时备份] " + sc.Name
+	existing.Type = "backup_schedule"
+	existing.Expression = sc.CronExpression
+	existing.TargetIDs = []string{sc.ID}
+	existing.Enabled = sc.Enabled
+	existing.NextRunAt = nextRun
+	existing.UpdatedAt = now.Format(time.RFC3339)
+	_ = s.store.SaveCronJob(existing)
 }
 
 func (s *Server) handleUpdateBackupSchedule(w http.ResponseWriter, r *http.Request) {
@@ -1003,14 +1146,17 @@ func (s *Server) handleUpdateBackupSchedule(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.syncBackupScheduleToCronJob(sc)
 	writeJSON(w, http.StatusOK, map[string]any{"schedule": sc})
 }
 
 func (s *Server) handleDeleteBackupSchedule(w http.ResponseWriter, r *http.Request) {
-	if !s.store.DeleteBackupSchedule(chi.URLParam(r, "id")) {
+	id := chi.URLParam(r, "id")
+	if !s.store.DeleteBackupSchedule(id) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Backup schedule not found"})
 		return
 	}
+	_, _ = s.store.DeleteCronJob("cron-bk-" + id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

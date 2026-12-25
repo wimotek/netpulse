@@ -313,17 +313,17 @@ func RunOciSniperAttempt(ctx context.Context, st *store.Store, taskID, actor, ip
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	pem := st.GetOciPrivateKey(profile.ID)
-	if pem == "" || !strings.Contains(pem, "BEGIN") {
-		adList := task.AvailabilityDomains
-		if len(adList) == 0 {
-			adList = profile.AvailabilityDomains
+	pem, hasEncKey, pemErr := st.InspectOciPrivateKey(profile.ID)
+	if pemErr != nil || pem == "" || !strings.Contains(pem, "BEGIN") {
+		var msg string
+		switch {
+		case hasEncKey && pemErr != nil:
+			msg = fmt.Sprintf("未发送 LaunchInstance 请求：OCI 私钥解密失败（%v）。这通常发生在 APP_ENCRYPTION_KEY 变更或数据迁移后，请在「云账号凭据 (%q)」中重新上传 PEM 私钥。", pemErr, profile.Name)
+		case !hasEncKey:
+			msg = fmt.Sprintf("未发送 LaunchInstance 请求：云账号凭据 (%q / %s) 尚未保存 OCI API PEM 私钥，请上传后再执行抢机。", profile.Name, profile.Region)
+		default:
+			msg = fmt.Sprintf("未发送 LaunchInstance 请求：云账号凭据 (%q / %s) 中的私钥格式无效（缺少 PEM BEGIN 头），请重新上传。", profile.Name, profile.Region)
 		}
-		adTarget := "AD-1"
-		if len(adList) > 0 {
-			adTarget = adList[task.Attempts%len(adList)]
-		}
-		msg := fmt.Sprintf("Preflight check passed for %s/%s (%s %dC/%dG). Upload OCI PEM Private Key in 云账号凭据 (%q) to send live LaunchInstance API requests.", profile.Region, adTarget, task.Shape, task.OCPUs, task.MemoryInGBs, profile.Name)
 		_, _ = st.UpdateSniperTask(task.ID, func(t *store.StoredOciSniperTask) error {
 			t.Attempts++
 			t.LastAttemptAt = now
@@ -338,8 +338,8 @@ func RunOciSniperAttempt(ctx context.Context, st *store.Store, taskID, actor, ip
 		})
 		st.AppendAudit(store.AuditLogEntry{
 			Category: "oci",
-			Severity: "info",
-			Action:   "OCI_SNIPER_PREFLIGHT",
+			Severity: "warning",
+			Action:   "OCI_SNIPER_KEY_ERROR",
 			Actor:    actor,
 			IP:       ip,
 			Target:   fmt.Sprintf("%s (%s)", task.Name, profile.Region),

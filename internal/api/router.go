@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -111,6 +112,47 @@ func NewServer(cfg *config.Config, cm *crypto.Manager, st *store.Store, tm *tlsm
 	redisMgr := redisclient.NewManager(st)
 	backupMgr := backup.NewManager(st, cm, notifSvc)
 	sched.SetBackupRunner(backupMgr.RunSchedule)
+	sched.SetContainerUpdateRunner(func(ctx context.Context, nodeID string) {
+		report, runErr := panelMgr.RunNodeAutoUpdate(ctx, nodeID, nil, nil, nil)
+		if runErr != nil {
+			st.AppendAudit(store.AuditLogEntry{
+				Category: "panel",
+				Severity: "warning",
+				Action:   "DOCKER_AUTO_UPDATE_SCHEDULED",
+				Actor:    "scheduler",
+				IP:       "127.0.0.1",
+				Target:   nodeID,
+				Details:  runErr.Error(),
+			})
+			return
+		}
+		sev := "info"
+		if report.Errors > 0 {
+			sev = "warning"
+		} else if report.Updated > 0 {
+			sev = "success"
+		}
+		st.AppendAudit(store.AuditLogEntry{
+			Category: "panel",
+			Severity: sev,
+			Action:   "DOCKER_AUTO_UPDATE_SCHEDULED",
+			Actor:    "scheduler",
+			IP:       "127.0.0.1",
+			Target:   nodeID,
+			Details:  report.Message,
+		})
+		if notifSvc != nil && (report.Updated > 0 || report.Errors > 0) {
+			go notifSvc.EmitEvent(context.Background(), notifier.EmitInput{
+				Event:    "container_state",
+				Severity: sev,
+				Title:    fmt.Sprintf("容器定时自动更新完成 (%s)", nodeID),
+				Message:  report.Message,
+				Source:   "scheduler:docker_auto_update",
+				Actor:    "scheduler",
+				IP:       "127.0.0.1",
+			})
+		}
+	})
 	mcpSrv := mcp.NewServer(st, panelMgr, dbMgr, monSvc, sched, backupMgr, notifSvc, version)
 
 	return &Server{

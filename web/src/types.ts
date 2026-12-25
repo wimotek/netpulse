@@ -11,8 +11,10 @@ export type NavSection =
   | 'terminal'
   | 'dns'
   | 'cloud'
+  | 'monitors'
   | 'ops'
   | 'mcp'
+  | 'notifications'
   | 'audit'
   | 'users'
   | 'security';
@@ -32,8 +34,10 @@ export interface UserPermissionsMap {
   terminal?: 'none' | 'read' | 'write';
   dns?: 'none' | 'read' | 'write';
   cloud?: 'none' | 'read' | 'write';
+  monitors?: 'none' | 'read' | 'write';
   ops?: 'none' | 'read' | 'write';
   mcp?: 'none' | 'read' | 'write';
+  notifications?: 'none' | 'read' | 'write';
   audit?: 'none' | 'read' | 'write';
   users?: 'none' | 'read' | 'write';
   security?: 'none' | 'read' | 'write';
@@ -738,10 +742,34 @@ export interface DockerContainerItem {
   networks?: string[] | string;
 }
 
+export interface ContainerAutoUpdateResult {
+  id: string;
+  name: string;
+  image: string;
+  mode?: 'compose' | 'recreate' | string;
+  status: 'updated' | 'up_to_date' | 'skipped' | 'error' | string;
+  oldImageId?: string;
+  newImageId?: string;
+  message: string;
+  updatedAt?: string;
+}
+
+export interface ContainerAutoUpdateConfig {
+  enabled: boolean;
+  cronExpression: string;
+  onlyIfChanged: boolean;
+  cleanupOld: boolean;
+  lastRunAt?: string;
+  lastStatus?: 'success' | 'partial' | 'error' | 'skipped' | string;
+  lastSummary?: string;
+  lastResults?: ContainerAutoUpdateResult[];
+}
+
 export interface ContainerPrefs {
   pinned: string[];
   hidden: string[];
   autoUpdate?: string[];
+  autoUpdateConfig?: ContainerAutoUpdateConfig;
   remarks: Record<string, string>;
 }
 
@@ -1139,7 +1167,7 @@ export interface CronIpSyncPolicy {
 export interface CronJobItem {
   id: string;
   name: string;
-  type: 'oci_ip_dns_policy' | 'dns_batch_sync' | 'oci_sniper_sweep' | 'cloud_ip_refresh' | 'monitor_sweep' | 'audit_cleanup' | string;
+  type: 'oci_ip_dns_policy' | 'dns_batch_sync' | 'oci_sniper_sweep' | 'cloud_ip_refresh' | 'monitor_sweep' | 'audit_cleanup' | 'backup_schedule' | 'docker_auto_update' | string;
   expression: string;
   targetIds: string[];
   ipPolicy?: CronIpSyncPolicy;
@@ -1155,7 +1183,7 @@ export interface CronJobItem {
 export interface NotificationChannel {
   id: string;
   name: string;
-  type: 'email' | 'serverchan' | 'telegram' | 'bark' | 'discord' | 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | string;
+  type: 'email' | 'notify' | 'telegram' | 'bark' | 'discord' | 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | string;
   enabled: boolean;
   events: string[];
   smtpHost?: string;
@@ -1164,7 +1192,6 @@ export interface NotificationChannel {
   smtpUser?: string;
   emailFrom?: string;
   emailTo?: string;
-  serverChanVersion?: string;
   target?: string;
   hasSecret?: boolean;
   secretPreview?: string;

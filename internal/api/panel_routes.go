@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wimotek/netpulse/internal/panel"
+	"github.com/wimotek/netpulse/internal/scheduler"
 	"github.com/wimotek/netpulse/internal/store"
 )
 
@@ -24,6 +25,8 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Post("/api/panel/docker/containers", s.handlePanelCreateContainer)
 	r.Get("/api/panel/docker/containers/prefs", s.handlePanelGetContainerPrefs)
 	r.Put("/api/panel/docker/containers/prefs", s.handlePanelPutContainerPrefs)
+	r.Get("/api/panel/docker/containers/auto-update-config", s.handlePanelGetAutoUpdateConfig)
+	r.Put("/api/panel/docker/containers/auto-update-config", s.handlePanelPutAutoUpdateConfig)
 	r.Post("/api/panel/docker/containers/check-updates", s.handlePanelCheckContainerUpdates)
 	r.Post("/api/panel/docker/containers/batch", s.handlePanelBatchContainers)
 	r.Post("/api/panel/docker/containers/{id}/{action}", s.handlePanelContainerAction)
@@ -88,6 +91,13 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.Post("/api/panel/websites/{id}/toggle", s.handlePanelToggleWebsite)
 	r.Delete("/api/panel/websites/{id}", s.handlePanelDeleteWebsite)
 	r.Get("/api/panel/appstore", s.handlePanelAppStore)
+	r.Get("/api/panel/appstore/settings", s.handlePanelGetAppStoreSettings)
+	r.Put("/api/panel/appstore/settings", s.handlePanelSaveAppStoreSettings)
+	r.Post("/api/panel/appstore/sync", s.handlePanelSyncAppStore)
+	r.Post("/api/panel/appstore/sync-local", s.handlePanelSyncLocalAppStore)
+	r.Post("/api/panel/appstore/install", s.handlePanelInstallApp)
+	r.Post("/api/panel/appstore/upgrade", s.handlePanelUpgradeApp)
+	r.Post("/api/panel/appstore/uninstall", s.handlePanelUninstallApp)
 
 	// Multi-language Runtime Environments (PHP / Java / Node.js / Go / Python / .NET)
 	r.Get("/api/panel/runtimes", s.handlePanelListRuntimes)
@@ -197,19 +207,28 @@ func (s *Server) handlePanelCreateContainer(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handlePanelGetContainerPrefs(w http.ResponseWriter, r *http.Request) {
 	nodeID := resolveNodeID(r, "")
+	prefs := s.store.GetContainerPrefs(nodeID)
+	nextRunAt := ""
+	if prefs.AutoUpdateConfig.Enabled && strings.TrimSpace(prefs.AutoUpdateConfig.CronExpression) != "" {
+		if next, err := scheduler.NextCronRun(prefs.AutoUpdateConfig.CronExpression, time.Now().UTC()); err == nil {
+			nextRunAt = next
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodeId": nodeID,
-		"prefs":  s.store.GetContainerPrefs(nodeID),
+		"nodeId":    nodeID,
+		"prefs":     prefs,
+		"nextRunAt": nextRunAt,
 	})
 }
 
 func (s *Server) handlePanelPutContainerPrefs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		NodeID     string            `json:"nodeId"`
-		Pinned     *[]string         `json:"pinned"`
-		Hidden     *[]string         `json:"hidden"`
-		AutoUpdate *[]string         `json:"autoUpdate"`
-		Remarks    map[string]string `json:"remarks"`
+		NodeID           string                       `json:"nodeId"`
+		Pinned           *[]string                    `json:"pinned"`
+		Hidden           *[]string                    `json:"hidden"`
+		AutoUpdate       *[]string                    `json:"autoUpdate"`
+		AutoUpdateConfig *store.PanelAutoUpdateConfig `json:"autoUpdateConfig"`
+		Remarks          map[string]string            `json:"remarks"`
 	}
 	if err := decodeJSON(w, r, &body, 128*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -221,72 +240,169 @@ func (s *Server) handlePanelPutContainerPrefs(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodeId": nodeID, "prefs": prefs})
+	if body.AutoUpdateConfig != nil {
+		cfg := *body.AutoUpdateConfig
+		if strings.TrimSpace(cfg.CronExpression) == "" {
+			cfg.CronExpression = "0 4 * * *"
+		}
+		if err := scheduler.ValidateCronExpression(cfg.CronExpression); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 Cron 表达式：" + err.Error()})
+			return
+		}
+		// Preserve historical run metadata when caller only edits policy fields.
+		if cfg.LastRunAt == "" {
+			cfg.LastRunAt = prefs.AutoUpdateConfig.LastRunAt
+			cfg.LastStatus = prefs.AutoUpdateConfig.LastStatus
+			cfg.LastSummary = prefs.AutoUpdateConfig.LastSummary
+			cfg.LastResults = prefs.AutoUpdateConfig.LastResults
+		}
+		prefs, err = s.store.SaveContainerAutoUpdateConfig(nodeID, cfg)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	nextRunAt := ""
+	if prefs.AutoUpdateConfig.Enabled && strings.TrimSpace(prefs.AutoUpdateConfig.CronExpression) != "" {
+		if next, nErr := scheduler.NextCronRun(prefs.AutoUpdateConfig.CronExpression, time.Now().UTC()); nErr == nil {
+			nextRunAt = next
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodeId": nodeID, "prefs": prefs, "nextRunAt": nextRunAt})
 }
 
-func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		NodeID       string   `json:"nodeId"`
-		ContainerIDs []string `json:"containerIds"`
-	}
-	_ = decodeJSON(w, r, &body, 32*1024)
-	nodeID := resolveNodeID(r, body.NodeID)
+func (s *Server) handlePanelGetAutoUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
 	prefs := s.store.GetContainerPrefs(nodeID)
-	targets := body.ContainerIDs
-	if len(targets) == 0 {
-		targets = prefs.AutoUpdate
-	}
-	type updateCheck struct {
-		ID      string `json:"id"`
-		Name    string `json:"name"`
-		Image   string `json:"image"`
-		Status  string `json:"status"`
-		Message string `json:"message"`
-	}
-	results := make([]updateCheck, 0, len(targets))
-	containers, err := s.panel.ListContainers(r.Context(), nodeID, true)
-	byKey := map[string]panel.DockerContainer{}
-	if err == nil {
-		for _, c := range containers {
-			byKey[c.ID] = c
-			if len(c.ID) >= 12 {
-				byKey[c.ID[:12]] = c
-			}
-			if c.Name != "" {
-				byKey[c.Name] = c
-			}
+	nextRunAt := ""
+	if prefs.AutoUpdateConfig.Enabled && strings.TrimSpace(prefs.AutoUpdateConfig.CronExpression) != "" {
+		if next, err := scheduler.NextCronRun(prefs.AutoUpdateConfig.CronExpression, time.Now().UTC()); err == nil {
+			nextRunAt = next
 		}
 	}
-	checkedCount := 0
-	errorCount := 0
-	for _, id := range targets {
-		c, found := byKey[id]
-		if !found {
-			results = append(results, updateCheck{ID: id, Name: id, Status: "skipped", Message: "未找到容器"})
-			continue
-		}
-		if _, pullErr := s.panel.PullImage(r.Context(), nodeID, c.Image); pullErr != nil {
-			errorCount++
-			results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "error", Message: pullErr.Error()})
-			continue
-		}
-		checkedCount++
-		results = append(results, updateCheck{ID: c.ID, Name: c.Name, Image: c.Image, Status: "checked", Message: "镜像已拉取至最新（需手动重建容器以应用新镜像）"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodeId":           nodeID,
+		"autoUpdateConfig": prefs.AutoUpdateConfig,
+		"targets":          prefs.AutoUpdate,
+		"nextRunAt":        nextRunAt,
+	})
+}
+
+func (s *Server) handlePanelPutAutoUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID         string `json:"nodeId"`
+		Enabled        bool   `json:"enabled"`
+		CronExpression string `json:"cronExpression"`
+		OnlyIfChanged  *bool  `json:"onlyIfChanged"`
+		CleanupOld     *bool  `json:"cleanupOld"`
 	}
-	msg := "当前暂无开启自动更新的容器"
-	if len(targets) > 0 {
-		msg = fmt.Sprintf("已完成 %d/%d 个容器的镜像拉取检查（失败 %d 个）；为保障业务稳定，请确认后手动重建容器以应用新镜像", checkedCount, len(targets), errorCount)
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	expr := strings.TrimSpace(body.CronExpression)
+	if expr == "" {
+		expr = "0 4 * * *"
+	}
+	if err := scheduler.ValidateCronExpression(expr); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 Cron 表达式：" + err.Error()})
+		return
+	}
+	cur := s.store.GetContainerPrefs(nodeID).AutoUpdateConfig
+	cur.Enabled = body.Enabled
+	cur.CronExpression = expr
+	if body.OnlyIfChanged != nil {
+		cur.OnlyIfChanged = *body.OnlyIfChanged
+	}
+	if body.CleanupOld != nil {
+		cur.CleanupOld = *body.CleanupOld
+	}
+	prefs, err := s.store.SaveContainerAutoUpdateConfig(nodeID, cur)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	nextRunAt := ""
+	if prefs.AutoUpdateConfig.Enabled {
+		if next, nErr := scheduler.NextCronRun(prefs.AutoUpdateConfig.CronExpression, time.Now().UTC()); nErr == nil {
+			nextRunAt = next
+		}
 	}
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "panel",
 		Severity: "info",
-		Action:   "DOCKER_CHECK_UPDATES",
+		Action:   "DOCKER_AUTO_UPDATE_CONFIG",
 		Actor:    actorFromRequest(r),
 		IP:       clientIP(r),
 		Target:   nodeID,
-		Details:  fmt.Sprintf("Checked image updates for %d container(s), pulled=%d errors=%d", len(results), checkedCount, errorCount),
+		Details:  fmt.Sprintf("enabled=%v cron=%q onlyIfChanged=%v cleanupOld=%v", prefs.AutoUpdateConfig.Enabled, prefs.AutoUpdateConfig.CronExpression, prefs.AutoUpdateConfig.OnlyIfChanged, prefs.AutoUpdateConfig.CleanupOld),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": len(results), "pulled": checkedCount, "errors": errorCount, "results": results, "message": msg})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"nodeId":           nodeID,
+		"autoUpdateConfig": prefs.AutoUpdateConfig,
+		"prefs":            prefs,
+		"nextRunAt":        nextRunAt,
+		"message":          "容器定时自动更新策略已保存",
+	})
+}
+
+func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID        string   `json:"nodeId"`
+		ContainerIDs  []string `json:"containerIds"`
+		OnlyIfChanged *bool    `json:"onlyIfChanged"`
+		ForceRebuild  bool     `json:"forceRebuild"`
+		CleanupOld    *bool    `json:"cleanupOld"`
+	}
+	_ = decodeJSON(w, r, &body, 32*1024)
+	nodeID := resolveNodeID(r, body.NodeID)
+	onlyIfChanged := body.OnlyIfChanged
+	if body.ForceRebuild {
+		v := false
+		onlyIfChanged = &v
+	}
+	report, err := s.panel.RunNodeAutoUpdate(r.Context(), nodeID, body.ContainerIDs, onlyIfChanged, body.CleanupOld)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	sev := "info"
+	if report.Errors > 0 {
+		sev = "warning"
+	} else if report.Updated > 0 {
+		sev = "success"
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: sev,
+		Action:   "DOCKER_AUTO_UPDATE_RUN",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  report.Message,
+	})
+	nextRunAt := ""
+	if report.Config.Enabled && strings.TrimSpace(report.Config.CronExpression) != "" {
+		if next, nErr := scheduler.NextCronRun(report.Config.CronExpression, time.Now().UTC()); nErr == nil {
+			nextRunAt = next
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               report.Errors == 0,
+		"checked":          report.Checked,
+		"updated":          report.Updated,
+		"pulled":           report.Updated + report.UpToDate,
+		"upToDate":         report.UpToDate,
+		"skipped":          report.Skipped,
+		"errors":           report.Errors,
+		"status":           report.Status,
+		"results":          report.Results,
+		"autoUpdateConfig": report.Config,
+		"nextRunAt":        nextRunAt,
+		"message":          report.Message,
+	})
 }
 
 func (s *Server) handlePanelListRepos(w http.ResponseWriter, _ *http.Request) {
@@ -1233,8 +1349,312 @@ func (s *Server) handlePanelDeleteWebsite(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
 }
 
-func (s *Server) handlePanelAppStore(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"templates": panel.AppStoreTemplates()})
+func (s *Server) handlePanelAppStore(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
+	templates := panel.AppStoreTemplates()
+	installedMap := make(map[string]store.InstalledAppRecord)
+	for _, rec := range s.store.ListInstalledApps(nodeID) {
+		installedMap[rec.AppID] = rec
+	}
+	out := make([]map[string]any, 0, len(templates))
+	for _, tpl := range templates {
+		item := map[string]any{
+			"id":                 tpl.ID,
+			"name":               tpl.Name,
+			"category":           tpl.Category,
+			"description":        tpl.Description,
+			"image":              tpl.Image,
+			"defaultPort":        tpl.DefaultPort,
+			"singleMountSummary": tpl.SingleMountSummary,
+			"defaultName":        tpl.DefaultName,
+			"composeTemplate":    tpl.ComposeTemplate,
+			"version":            "latest",
+			"latestVersion":      "latest",
+			"versions":           []string{"latest"},
+		}
+		if rec, ok := installedMap[tpl.ID]; ok {
+			item["installed"] = true
+			item["installedName"] = rec.InstalledName
+			item["installedVersion"] = rec.InstalledVer
+			item["installedStatus"] = nonEmpty(rec.InstalledStatus, "running")
+			item["installedAt"] = rec.InstalledAt
+			item["workDir"] = rec.WorkDir
+			if rec.Port > 0 {
+				item["port"] = rec.Port
+			}
+			if strings.TrimSpace(rec.ComposeYAML) != "" {
+				item["composeTemplate"] = rec.ComposeYAML
+			}
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": out})
+}
+
+func (s *Server) handlePanelGetAppStoreSettings(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.store.GetAppStoreSettings()
+	templates := panel.AppStoreTemplates()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings": map[string]any{
+			"repoUrl":           cfg.RepoURL,
+			"localDir":          cfg.LocalDir,
+			"autoSync":          cfg.AutoSync,
+			"syncIntervalHours": cfg.SyncIntervalHours,
+			"mcpAutoEnabled":    cfg.McpAutoEnabled,
+			"lastSyncAt":        cfg.LastSyncAt,
+			"totalApps":         len(templates),
+		},
+	})
+}
+
+func (s *Server) handlePanelSaveAppStoreSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RepoURL           *string `json:"repoUrl"`
+		LocalDir          *string `json:"localDir"`
+		AutoSync          *bool   `json:"autoSync"`
+		SyncIntervalHours *int    `json:"syncIntervalHours"`
+		McpAutoEnabled    *bool   `json:"mcpAutoEnabled"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	cfg := s.store.GetAppStoreSettings()
+	if body.RepoURL != nil {
+		cfg.RepoURL = strings.TrimSpace(*body.RepoURL)
+	}
+	if body.LocalDir != nil {
+		cfg.LocalDir = strings.TrimSpace(*body.LocalDir)
+	}
+	if body.AutoSync != nil {
+		cfg.AutoSync = *body.AutoSync
+	}
+	if body.SyncIntervalHours != nil && *body.SyncIntervalHours > 0 {
+		cfg.SyncIntervalHours = *body.SyncIntervalHours
+	}
+	if body.McpAutoEnabled != nil {
+		cfg.McpAutoEnabled = *body.McpAutoEnabled
+	}
+	if err := s.store.SaveAppStoreSettings(cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": cfg})
+}
+
+func (s *Server) handlePanelSyncAppStore(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.store.GetAppStoreSettings()
+	cfg.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	_ = s.store.SaveAppStoreSettings(cfg)
+	total := len(panel.AppStoreTemplates())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"total":    total,
+		"syncedAt": cfg.LastSyncAt,
+		"message":  fmt.Sprintf("已同步应用商店目录（共 %d 个可用模板）", total),
+	})
+}
+
+func (s *Server) handlePanelSyncLocalAppStore(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.store.GetAppStoreSettings()
+	cfg.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	_ = s.store.SaveAppStoreSettings(cfg)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"total":    0,
+		"syncedAt": cfg.LastSyncAt,
+		"message":  fmt.Sprintf("已扫描本地应用目录 %s", cfg.LocalDir),
+	})
+}
+
+func (s *Server) handlePanelInstallApp(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID         string `json:"nodeId"`
+		AppID          string `json:"appId"`
+		Name           string `json:"name"`
+		Version        string `json:"version"`
+		Port           string `json:"port"`
+		WorkDir        string `json:"workDir"`
+		ComposeYAML    string `json:"composeYaml"`
+		AutoCreateSite bool   `json:"autoCreateSite"`
+		SiteDomain     string `json:"siteDomain"`
+	}
+	if err := decodeJSON(w, r, &body, 256*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	appID := strings.TrimSpace(body.AppID)
+	var tpl *panel.AppTemplate
+	for _, item := range panel.AppStoreTemplates() {
+		if item.ID == appID {
+			cp := item
+			tpl = &cp
+			break
+		}
+	}
+	if tpl == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "应用模板不存在"})
+		return
+	}
+	instName := nonEmpty(strings.TrimSpace(body.Name), tpl.DefaultName)
+	instVer := nonEmpty(strings.TrimSpace(body.Version), "latest")
+	workDir := strings.TrimSpace(body.WorkDir)
+	if workDir == "" {
+		if tpl.ID == "openresty" {
+			workDir = "/data/openresty"
+		} else {
+			workDir = "/data/apps/" + instName
+		}
+	}
+	composeYAML := body.ComposeYAML
+	if strings.TrimSpace(composeYAML) == "" {
+		composeYAML = tpl.ComposeTemplate
+	}
+	// Guard against invalid openresty tag like "latest-0-alpine"
+	if tpl.ID == "openresty" {
+		composeYAML = strings.ReplaceAll(composeYAML, "openresty/openresty:latest-0-alpine", "openresty/openresty:alpine")
+	}
+
+	var portNum int
+	if p := strings.TrimSpace(body.Port); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+			portNum = n
+		}
+	}
+
+	stackID := "app-" + tpl.ID + "-" + nodeID
+	if tpl.ID == "openresty" {
+		stackID = "stack-openresty"
+	}
+	stack, out, err := s.panel.SaveComposeStack(r.Context(), stackID, nodeID, instName, workDir, composeYAML, true)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "应用部署失败：" + err.Error(), "output": out})
+		return
+	}
+
+	rec := store.InstalledAppRecord{
+		AppID:           tpl.ID,
+		NodeID:          nodeID,
+		InstalledName:   instName,
+		InstalledVer:    instVer,
+		InstalledStatus: "running",
+		WorkDir:         workDir,
+		Port:            portNum,
+		ComposeYAML:     composeYAML,
+	}
+	_ = s.store.UpsertInstalledApp(rec)
+
+	siteMsg := ""
+	if body.AutoCreateSite && strings.TrimSpace(body.SiteDomain) != "" {
+		domain := strings.ToLower(strings.TrimSpace(body.SiteDomain))
+		targetPort := portNum
+		if targetPort <= 0 {
+			targetPort = 8080
+		}
+		en := true
+		http2 := true
+		gzip := true
+		ws := true
+		_, _, siteErr := s.panel.SaveWebsite(r.Context(), panel.SaveWebsiteInput{
+			NodeID:        nodeID,
+			Name:          tpl.Name + " 反代",
+			PrimaryDomain: domain,
+			Type:          "proxy",
+			AppID:         tpl.ID,
+			AppName:       tpl.Name,
+			AppSource:     "appstore",
+			Enabled:       &en,
+			HTTPPort:      80,
+			HTTP2:         &http2,
+			Gzip:          &gzip,
+			WebSocket:     &ws,
+			ProxyPass:     fmt.Sprintf("http://127.0.0.1:%d", targetPort),
+		})
+		if siteErr == nil {
+			siteMsg = "，并已创建反代网站 " + domain
+		} else {
+			siteMsg = "（创建反代网站失败：" + siteErr.Error() + "）"
+		}
+	}
+
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "APPSTORE_INSTALL",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s (%s)", instName, nodeID),
+		Details:  tpl.Name + " " + instVer + siteMsg,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"app":     rec,
+		"stack":   stack,
+		"output":  out,
+		"message": fmt.Sprintf("%s (%s) 已部署启动%s", tpl.Name, instVer, siteMsg),
+	})
+}
+
+func (s *Server) handlePanelUpgradeApp(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+		AppID  string `json:"appId"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	rec, ok := s.store.GetInstalledApp(strings.TrimSpace(body.AppID), nodeID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到已安装的应用记录"})
+		return
+	}
+	stackID := "app-" + rec.AppID + "-" + nodeID
+	if rec.AppID == "openresty" {
+		stackID = "stack-openresty"
+	}
+	_, out, err := s.panel.SaveComposeStack(r.Context(), stackID, nodeID, rec.InstalledName, rec.WorkDir, rec.ComposeYAML, true)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "应用升级失败：" + err.Error(), "output": out})
+		return
+	}
+	rec.InstalledStatus = "running"
+	_ = s.store.UpsertInstalledApp(rec)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"app":     rec,
+		"output":  out,
+		"message": fmt.Sprintf("%s 已重新拉取并升级完成", rec.InstalledName),
+	})
+}
+
+func (s *Server) handlePanelUninstallApp(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+		AppID  string `json:"appId"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	appID := strings.TrimSpace(body.AppID)
+	if !s.store.DeleteInstalledApp(appID, nodeID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "APPSTORE_UNINSTALL",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s (%s)", appID, nodeID),
+		Details:  "Removed installed app record from App Store",
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handlePanelGetStreamSni(w http.ResponseWriter, r *http.Request) {

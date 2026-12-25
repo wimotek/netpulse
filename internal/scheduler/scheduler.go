@@ -37,26 +37,29 @@ func NextCronRun(expr string, from time.Time) (string, error) {
 	return sched.Next(from.UTC()).UTC().Format(time.RFC3339), nil
 }
 
-// Scheduler coordinates cron jobs, availability monitors, and scheduled backups in one unified goroutine.
+// Scheduler coordinates cron jobs, availability monitors, scheduled backups, and container auto-updates in one unified goroutine.
 type Scheduler struct {
-	store        *store.Store
-	monitor      *MonitorService
-	notifier     *notifier.Service
-	backupRunner func(ctx context.Context, scheduleID string)
-	mu           sync.Mutex
-	runningJobs  map[string]bool
-	runningMon   map[string]bool
-	lastBackupMin map[string]string
+	store                  *store.Store
+	monitor                *MonitorService
+	notifier               *notifier.Service
+	backupRunner           func(ctx context.Context, scheduleID string)
+	containerUpdateRunner  func(ctx context.Context, nodeID string)
+	mu                     sync.Mutex
+	runningJobs            map[string]bool
+	runningMon             map[string]bool
+	lastBackupMin          map[string]string
+	lastContainerUpdateMin map[string]string
 }
 
 func NewScheduler(st *store.Store, mon *MonitorService, notif *notifier.Service) *Scheduler {
 	return &Scheduler{
-		store:         st,
-		monitor:       mon,
-		notifier:      notif,
-		runningJobs:   make(map[string]bool),
-		runningMon:    make(map[string]bool),
-		lastBackupMin: make(map[string]string),
+		store:                  st,
+		monitor:                mon,
+		notifier:               notif,
+		runningJobs:            make(map[string]bool),
+		runningMon:             make(map[string]bool),
+		lastBackupMin:          make(map[string]string),
+		lastContainerUpdateMin: make(map[string]string),
 	}
 }
 
@@ -65,6 +68,13 @@ func (s *Scheduler) SetBackupRunner(fn func(ctx context.Context, scheduleID stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.backupRunner = fn
+}
+
+// SetContainerUpdateRunner registers the scheduled Docker container auto-update callback (avoiding circular imports).
+func (s *Scheduler) SetContainerUpdateRunner(fn func(ctx context.Context, nodeID string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.containerUpdateRunner = fn
 }
 
 // Start runs the background scheduler loop until ctx is canceled.
@@ -80,6 +90,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.tickCronJobs(ctx, now.UTC())
 			s.tickMonitors(ctx, now.UTC())
 			s.tickBackupSchedules(ctx, now.UTC())
+			s.tickContainerAutoUpdates(ctx, now.UTC())
 		}
 	}
 }
@@ -87,7 +98,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 func (s *Scheduler) tickCronJobs(ctx context.Context, now time.Time) {
 	jobs := s.store.ListCronJobs()
 	for _, job := range jobs {
-		if !job.Enabled {
+		if !job.Enabled || job.Type == "backup_schedule" {
 			continue
 		}
 		if job.NextRunAt == "" {
@@ -194,6 +205,44 @@ func (s *Scheduler) tickBackupSchedules(ctx context.Context, now time.Time) {
 	}
 }
 
+func (s *Scheduler) tickContainerAutoUpdates(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	runner := s.containerUpdateRunner
+	s.mu.Unlock()
+	if runner == nil {
+		return
+	}
+
+	minuteKey := now.Format("2006-01-02T15:04")
+	prevMinute := now.Truncate(time.Minute).Add(-time.Second)
+
+	for _, nodeID := range s.store.ListContainerPrefsNodeIDs() {
+		prefs := s.store.GetContainerPrefs(nodeID)
+		cfg := prefs.AutoUpdateConfig
+		if !cfg.Enabled || len(prefs.AutoUpdate) == 0 || strings.TrimSpace(cfg.CronExpression) == "" {
+			continue
+		}
+		parsed, err := stdCronParser.Parse(strings.TrimSpace(cfg.CronExpression))
+		if err != nil {
+			continue
+		}
+		next := parsed.Next(prevMinute)
+		if next.Format("2006-01-02T15:04") != minuteKey {
+			continue
+		}
+		s.mu.Lock()
+		if s.lastContainerUpdateMin[nodeID] == minuteKey {
+			s.mu.Unlock()
+			continue
+		}
+		s.lastContainerUpdateMin[nodeID] = minuteKey
+		s.mu.Unlock()
+
+		targetNode := nodeID
+		go runner(ctx, targetNode)
+	}
+}
+
 // RunCronJobNow executes a cron job immediately and updates its run metadata & nextRunAt.
 func (s *Scheduler) RunCronJobNow(ctx context.Context, jobID, actor, ip string) (store.CronJob, error) {
 	job, ok := s.store.GetCronJob(jobID)
@@ -236,6 +285,46 @@ func (s *Scheduler) RunCronJobNow(ctx context.Context, jobID, actor, ip string) 
 		stats := s.store.EnforceAuditCap()
 		status = "success"
 		summary = fmt.Sprintf("Audit log size %d/%d bytes (%d entries)", stats.FileSizeBytes, stats.MaxSizeBytes, stats.TotalEntries)
+	case "docker_auto_update":
+		s.mu.Lock()
+		runner := s.containerUpdateRunner
+		s.mu.Unlock()
+		if runner == nil {
+			status = "failed"
+			summary = "Container auto-update runner not initialized"
+			break
+		}
+		targets := job.TargetIDs
+		if len(targets) == 0 {
+			targets = s.store.ListContainerPrefsNodeIDs()
+		}
+		if len(targets) == 0 {
+			targets = []string{"local"}
+		}
+		for _, nodeID := range targets {
+			runner(ctx, nodeID)
+		}
+		status = "success"
+		summary = fmt.Sprintf("Triggered container auto-update on %d node(s)", len(targets))
+	case "backup_schedule":
+		s.mu.Lock()
+		runner := s.backupRunner
+		s.mu.Unlock()
+		if runner == nil {
+			status = "failed"
+			summary = "Backup runner not initialized"
+			break
+		}
+		if len(job.TargetIDs) == 0 {
+			status = "failed"
+			summary = "No backup schedule target ID configured"
+			break
+		}
+		for _, scID := range job.TargetIDs {
+			runner(ctx, scID)
+		}
+		status = "success"
+		summary = fmt.Sprintf("Triggered %d backup schedule(s)", len(job.TargetIDs))
 	default:
 		status = "failed"
 		summary = "Unsupported cron job type: " + job.Type

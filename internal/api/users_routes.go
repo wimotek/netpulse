@@ -104,6 +104,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	var body struct {
+		Username    *string           `json:"username"`
 		Email       *string           `json:"email"`
 		DisplayName *string           `json:"displayName"`
 		Role        *string           `json:"role"`
@@ -117,6 +118,28 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Password != nil && *body.Password != "" && len(*body.Password) < 8 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "密码长度至少 8 位"})
+		return
+	}
+	if id == "admin" {
+		if body.Enabled != nil && !*body.Enabled {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "主管理员账号不能停用"})
+			return
+		}
+		updatedAdmin, err := s.store.UpdatePrimaryAdmin(body.Username, body.Email, body.DisplayName, nil, body.Password)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		s.store.AppendAudit(store.AuditLogEntry{
+			Category: "security",
+			Severity: "warning",
+			Action:   "ADMIN_PROFILE_UPDATED",
+			Actor:    actorFromRequest(r),
+			IP:       clientIP(r),
+			Target:   updatedAdmin.Username,
+			Details:  "Updated primary administrator profile",
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"user": updatedAdmin})
 		return
 	}
 	revokeSessions := false
@@ -172,6 +195,10 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	if id == "admin" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "主管理员账号禁止删除"})
+		return
+	}
 	curUserID, _, _, _, _ := sessionFromCtx(r)
 	if id == curUserID {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不能删除当前登录账号"})
@@ -202,6 +229,10 @@ func (s *Server) handleAdminIssueResetToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := chi.URLParam(r, "id")
+	if id == "admin" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "主管理员请点击「编辑」直接修改密码"})
+		return
+	}
 	target, ok := s.store.GetLocalUser(id)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "用户不存在"})
@@ -223,6 +254,7 @@ func (s *Server) handleAdminIssueResetToken(w http.ResponseWriter, r *http.Reque
 		Details:  "Administrator generated one-time password reset token (30m TTL)",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
+		"token":      rawToken,
 		"resetToken": rawToken,
 		"username":   target.Username,
 		"expiresAt":  time.UnixMilli(expMs).UTC().Format(time.RFC3339),

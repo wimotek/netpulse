@@ -34,17 +34,19 @@ func (u StoredLocalUser) IsEnabled() bool {
 }
 
 type LocalUserPublic struct {
-	ID          string            `json:"id"`
-	Username    string            `json:"username"`
-	Email       string            `json:"email,omitempty"`
-	DisplayName string            `json:"displayName,omitempty"`
-	Role        string            `json:"role"`
-	Enabled     bool              `json:"enabled"`
-	Permissions map[string]string `json:"permissions,omitempty"`
-	HasPassword bool              `json:"hasPassword"`
-	LastLoginAt string            `json:"lastLoginAt,omitempty"`
-	CreatedAt   string            `json:"createdAt"`
-	UpdatedAt   string            `json:"updatedAt"`
+	ID             string            `json:"id"`
+	Username       string            `json:"username"`
+	Email          string            `json:"email,omitempty"`
+	EmailVerified  bool              `json:"emailVerified,omitempty"`
+	DisplayName    string            `json:"displayName,omitempty"`
+	Role           string            `json:"role"`
+	Enabled        bool              `json:"enabled"`
+	IsPrimaryAdmin bool              `json:"isPrimaryAdmin,omitempty"`
+	Permissions    map[string]string `json:"permissions,omitempty"`
+	HasPassword    bool              `json:"hasPassword"`
+	LastLoginAt    string            `json:"lastLoginAt,omitempty"`
+	CreatedAt      string            `json:"createdAt"`
+	UpdatedAt      string            `json:"updatedAt"`
 }
 
 // PasswordResetToken stores only the SHA-256 hash of a one-time reset token.
@@ -58,7 +60,7 @@ type PasswordResetToken struct {
 var AllPermissionModules = []string{
 	"overview", "appstore", "websites", "ssl", "runtimes", "databases",
 	"containers", "files", "services", "terminal", "dns", "cloud",
-	"ops", "mcp", "audit", "users", "security",
+	"monitors", "ops", "notifications", "mcp", "audit", "users", "security",
 }
 
 func DefaultPermissionsForRole(role string) map[string]string {
@@ -68,7 +70,7 @@ func DefaultPermissionsForRole(role string) map[string]string {
 		case "admin":
 			out[m] = "write"
 		case "operator":
-			if m == "users" || m == "security" {
+			if m == "users" || m == "security" || m == "notifications" {
 				out[m] = "none"
 			} else if m == "audit" {
 				out[m] = "read"
@@ -76,7 +78,7 @@ func DefaultPermissionsForRole(role string) map[string]string {
 				out[m] = "write"
 			}
 		case "viewer":
-			if m == "users" || m == "security" || m == "terminal" {
+			if m == "users" || m == "security" || m == "terminal" || m == "notifications" {
 				out[m] = "none"
 			} else {
 				out[m] = "read"
@@ -307,50 +309,48 @@ type MonitorTarget struct {
 // ---- Notification Channels ----
 
 type StoredNotificationChannel struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Type              string   `json:"type"` // email | serverchan | telegram | bark | discord | dingtalk | wecom | feishu | webhook
-	Enabled           bool     `json:"enabled"`
-	Events            []string `json:"events"`
-	SMTPHost          string   `json:"smtpHost,omitempty"`
-	SMTPPort          int      `json:"smtpPort,omitempty"`
-	SMTPSecure        bool     `json:"smtpSecure,omitempty"`
-	SMTPUser          string   `json:"smtpUser,omitempty"`
-	EmailFrom         string   `json:"emailFrom,omitempty"`
-	EmailTo           string   `json:"emailTo,omitempty"`
-	ServerChanVersion string   `json:"serverChanVersion,omitempty"` // turbo | sc3
-	Target            string   `json:"target,omitempty"`
-	EncryptedSecret   string   `json:"encryptedSecret,omitempty"`
-	HasSecret         bool     `json:"hasSecret"`
-	SecretPreview     string   `json:"secretPreview,omitempty"`
-	LastSentAt        string   `json:"lastSentAt,omitempty"`
-	LastStatus        string   `json:"lastStatus,omitempty"`
-	LastMessage       string   `json:"lastMessage,omitempty"`
-	CreatedAt         string   `json:"createdAt"`
-	UpdatedAt         string   `json:"updatedAt"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"` // email | notify | telegram | bark | discord | dingtalk | wecom | feishu | webhook
+	Enabled         bool     `json:"enabled"`
+	Events          []string `json:"events"`
+	SMTPHost        string   `json:"smtpHost,omitempty"`
+	SMTPPort        int      `json:"smtpPort,omitempty"`
+	SMTPSecure      bool     `json:"smtpSecure,omitempty"`
+	SMTPUser        string   `json:"smtpUser,omitempty"`
+	EmailFrom       string   `json:"emailFrom,omitempty"`
+	EmailTo         string   `json:"emailTo,omitempty"`
+	Target          string   `json:"target,omitempty"`
+	EncryptedSecret string   `json:"encryptedSecret,omitempty"`
+	HasSecret       bool     `json:"hasSecret"`
+	SecretPreview   string   `json:"secretPreview,omitempty"`
+	LastSentAt      string   `json:"lastSentAt,omitempty"`
+	LastStatus      string   `json:"lastStatus,omitempty"`
+	LastMessage     string   `json:"lastMessage,omitempty"`
+	CreatedAt       string   `json:"createdAt"`
+	UpdatedAt       string   `json:"updatedAt"`
 }
 
 type NotificationChannelPublic struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Type              string   `json:"type"`
-	Enabled           bool     `json:"enabled"`
-	Events            []string `json:"events"`
-	SMTPHost          string   `json:"smtpHost,omitempty"`
-	SMTPPort          int      `json:"smtpPort,omitempty"`
-	SMTPSecure        bool     `json:"smtpSecure,omitempty"`
-	SMTPUser          string   `json:"smtpUser,omitempty"`
-	EmailFrom         string   `json:"emailFrom,omitempty"`
-	EmailTo           string   `json:"emailTo,omitempty"`
-	ServerChanVersion string   `json:"serverChanVersion,omitempty"`
-	Target            string   `json:"target,omitempty"`
-	HasSecret         bool     `json:"hasSecret"`
-	SecretPreview     string   `json:"secretPreview,omitempty"`
-	LastSentAt        string   `json:"lastSentAt,omitempty"`
-	LastStatus        string   `json:"lastStatus,omitempty"`
-	LastMessage       string   `json:"lastMessage,omitempty"`
-	CreatedAt         string   `json:"createdAt"`
-	UpdatedAt         string   `json:"updatedAt"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type"`
+	Enabled       bool     `json:"enabled"`
+	Events        []string `json:"events"`
+	SMTPHost      string   `json:"smtpHost,omitempty"`
+	SMTPPort      int      `json:"smtpPort,omitempty"`
+	SMTPSecure    bool     `json:"smtpSecure,omitempty"`
+	SMTPUser      string   `json:"smtpUser,omitempty"`
+	EmailFrom     string   `json:"emailFrom,omitempty"`
+	EmailTo       string   `json:"emailTo,omitempty"`
+	Target        string   `json:"target,omitempty"`
+	HasSecret     bool     `json:"hasSecret"`
+	SecretPreview string   `json:"secretPreview,omitempty"`
+	LastSentAt    string   `json:"lastSentAt,omitempty"`
+	LastStatus    string   `json:"lastStatus,omitempty"`
+	LastMessage   string   `json:"lastMessage,omitempty"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
 }
 
 func (c StoredNotificationChannel) ToPublic() NotificationChannelPublic {
@@ -359,26 +359,25 @@ func (c StoredNotificationChannel) ToPublic() NotificationChannelPublic {
 		events = []string{}
 	}
 	return NotificationChannelPublic{
-		ID:                c.ID,
-		Name:              c.Name,
-		Type:              c.Type,
-		Enabled:           c.Enabled,
-		Events:            events,
-		SMTPHost:          c.SMTPHost,
-		SMTPPort:          c.SMTPPort,
-		SMTPSecure:        c.SMTPSecure,
-		SMTPUser:          c.SMTPUser,
-		EmailFrom:         c.EmailFrom,
-		EmailTo:           c.EmailTo,
-		ServerChanVersion: c.ServerChanVersion,
-		Target:            c.Target,
-		HasSecret:         c.EncryptedSecret != "" || c.HasSecret,
-		SecretPreview:     c.SecretPreview,
-		LastSentAt:        c.LastSentAt,
-		LastStatus:        c.LastStatus,
-		LastMessage:       c.LastMessage,
-		CreatedAt:         c.CreatedAt,
-		UpdatedAt:         c.UpdatedAt,
+		ID:            c.ID,
+		Name:          c.Name,
+		Type:          c.Type,
+		Enabled:       c.Enabled,
+		Events:        events,
+		SMTPHost:      c.SMTPHost,
+		SMTPPort:      c.SMTPPort,
+		SMTPSecure:    c.SMTPSecure,
+		SMTPUser:      c.SMTPUser,
+		EmailFrom:     c.EmailFrom,
+		EmailTo:       c.EmailTo,
+		Target:        c.Target,
+		HasSecret:     c.EncryptedSecret != "" || c.HasSecret,
+		SecretPreview: c.SecretPreview,
+		LastSentAt:    c.LastSentAt,
+		LastStatus:    c.LastStatus,
+		LastMessage:   c.LastMessage,
+		CreatedAt:     c.CreatedAt,
+		UpdatedAt:     c.UpdatedAt,
 	}
 }
 
@@ -672,14 +671,328 @@ func (s *Store) FindLocalUserByIdentifier(identifier string) (StoredLocalUser, b
 	return StoredLocalUser{}, false
 }
 
+func (s *Store) adminPublicLocked() LocalUserPublic {
+	username := "admin"
+	email := ""
+	displayName := "超级管理员"
+	emailVerified := false
+	lastLogin := ""
+	updatedAt := ""
+	hasPass := false
+	if s.state.Admin != nil {
+		if s.state.Admin.Username != "" {
+			username = s.state.Admin.Username
+		}
+		email = s.state.Admin.Email
+		if strings.TrimSpace(s.state.Admin.DisplayName) != "" {
+			displayName = s.state.Admin.DisplayName
+		}
+		emailVerified = s.state.Admin.EmailVerified
+		lastLogin = s.state.Admin.LastLoginAt
+		updatedAt = s.state.Admin.UpdatedAt
+		hasPass = s.state.Admin.PasswordHash != ""
+	}
+	return LocalUserPublic{
+		ID:             "admin",
+		Username:       username,
+		Email:          email,
+		EmailVerified:  emailVerified,
+		DisplayName:    displayName,
+		Role:           "admin",
+		Enabled:        true,
+		IsPrimaryAdmin: true,
+		Permissions:    DefaultPermissionsForRole("admin"),
+		HasPassword:    hasPass,
+		LastLoginAt:    lastLogin,
+		CreatedAt:      updatedAt,
+		UpdatedAt:      updatedAt,
+	}
+}
+
+func (s *Store) AdminPublic() LocalUserPublic {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.adminPublicLocked()
+}
+
+func (s *Store) UpdatePrimaryAdmin(username, email, displayName *string, emailVerified *bool, plainPassword *string) (LocalUserPublic, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Admin == nil {
+		return LocalUserPublic{}, errors.New("ADMIN_NOT_INITIALIZED")
+	}
+	if username != nil {
+		u := strings.TrimSpace(*username)
+		if u != "" {
+			s.state.Admin.Username = u
+		}
+	}
+	if email != nil {
+		s.state.Admin.Email = strings.ToLower(strings.TrimSpace(*email))
+	}
+	if displayName != nil {
+		s.state.Admin.DisplayName = strings.TrimSpace(*displayName)
+	}
+	if emailVerified != nil {
+		s.state.Admin.EmailVerified = *emailVerified
+	}
+	if plainPassword != nil && *plainPassword != "" {
+		h, err := crypto.HashPassword(*plainPassword)
+		if err != nil {
+			return LocalUserPublic{}, err
+		}
+		s.state.Admin.PasswordHash = h
+	}
+	s.state.Admin.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.saveStateLocked(); err != nil {
+		return LocalUserPublic{}, err
+	}
+	return s.adminPublicLocked(), nil
+}
+
 func (s *Store) ListLocalUsers() []LocalUserPublic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]LocalUserPublic, 0, len(s.state.LocalUsers))
+	out := make([]LocalUserPublic, 0, len(s.state.LocalUsers)+1)
+	out = append(out, s.adminPublicLocked())
 	for _, u := range s.state.LocalUsers {
 		out = append(out, u.ToPublic())
 	}
 	return out
+}
+
+// ---- Global SMTP Settings ----
+
+type StoredSMTPConfig struct {
+	Enabled           bool   `json:"enabled"`
+	Host              string `json:"host"`
+	Port              int    `json:"port"`
+	Secure            bool   `json:"secure"`
+	Username          string `json:"username"`
+	EncryptedPassword string `json:"encryptedPassword,omitempty"`
+	PasswordPreview   string `json:"passwordPreview,omitempty"`
+	FromAddress       string `json:"fromAddress"`
+	FromName          string `json:"fromName"`
+	UpdatedAt         string `json:"updatedAt,omitempty"`
+}
+
+type SMTPConfigPublic struct {
+	Enabled         bool   `json:"enabled"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	Secure          bool   `json:"secure"`
+	Username        string `json:"username"`
+	HasPassword     bool   `json:"hasPassword"`
+	PasswordPreview string `json:"passwordPreview,omitempty"`
+	FromAddress     string `json:"fromAddress"`
+	FromName        string `json:"fromName"`
+	UpdatedAt       string `json:"updatedAt,omitempty"`
+}
+
+func DefaultSMTPConfig() StoredSMTPConfig {
+	return StoredSMTPConfig{
+		Enabled:  false,
+		Port:     465,
+		Secure:   true,
+		FromName: "NetPulse",
+	}
+}
+
+func (c StoredSMTPConfig) ToPublic() SMTPConfigPublic {
+	return SMTPConfigPublic{
+		Enabled:         c.Enabled,
+		Host:            c.Host,
+		Port:            c.Port,
+		Secure:          c.Secure,
+		Username:        c.Username,
+		HasPassword:     c.EncryptedPassword != "",
+		PasswordPreview: c.PasswordPreview,
+		FromAddress:     c.FromAddress,
+		FromName:        c.FromName,
+		UpdatedAt:       c.UpdatedAt,
+	}
+}
+
+func (c StoredSMTPConfig) IsReady() bool {
+	if !c.Enabled || strings.TrimSpace(c.Host) == "" || c.Port <= 0 {
+		return false
+	}
+	return strings.TrimSpace(c.FromAddress) != "" || strings.TrimSpace(c.Username) != ""
+}
+
+func (s *Store) GetSMTPConfig() StoredSMTPConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := s.state.SMTPConfig
+	if cfg.Port <= 0 {
+		cfg.Port = 465
+	}
+	return cfg
+}
+
+func (s *Store) IsSMTPReady() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.SMTPConfig.IsReady()
+}
+
+func (s *Store) GetSMTPPassword() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.crypto == nil || s.state.SMTPConfig.EncryptedPassword == "" {
+		return ""
+	}
+	plain, err := s.crypto.Decrypt(s.state.SMTPConfig.EncryptedPassword)
+	if err != nil {
+		return ""
+	}
+	return plain
+}
+
+func (s *Store) SaveSMTPConfig(cfg StoredSMTPConfig, newPassword *string, clearPassword bool) (StoredSMTPConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.state.SMTPConfig
+	if cfg.Port <= 0 {
+		cfg.Port = 465
+	}
+	if clearPassword {
+		cfg.EncryptedPassword = ""
+		cfg.PasswordPreview = ""
+	} else if newPassword != nil && *newPassword != "" {
+		if s.crypto == nil {
+			return StoredSMTPConfig{}, errors.New("加密组件未初始化")
+		}
+		enc, err := s.crypto.Encrypt(*newPassword)
+		if err != nil {
+			return StoredSMTPConfig{}, err
+		}
+		cfg.EncryptedPassword = enc
+		cfg.PasswordPreview = maskSecretPreview(*newPassword)
+	} else {
+		cfg.EncryptedPassword = prev.EncryptedPassword
+		cfg.PasswordPreview = prev.PasswordPreview
+	}
+	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.state.SMTPConfig = cfg
+	if err := s.saveStateLocked(); err != nil {
+		return StoredSMTPConfig{}, err
+	}
+	return cfg, nil
+}
+
+// ---- App Store Settings & Installed Records ----
+
+type AppStoreSettings struct {
+	RepoURL           string `json:"repoUrl"`
+	LocalDir          string `json:"localDir"`
+	AutoSync          bool   `json:"autoSync"`
+	SyncIntervalHours int    `json:"syncIntervalHours"`
+	McpAutoEnabled    bool   `json:"mcpAutoEnabled"`
+	LastSyncAt        string `json:"lastSyncAt,omitempty"`
+}
+
+func DefaultAppStoreSettings() AppStoreSettings {
+	return AppStoreSettings{
+		RepoURL:           "https://apps-assets.fit2cloud.com/stable/1panel.json.zip",
+		LocalDir:          "/opt/netpulse/apps/local",
+		AutoSync:          true,
+		SyncIntervalHours: 12,
+		McpAutoEnabled:    true,
+	}
+}
+
+type InstalledAppRecord struct {
+	AppID           string `json:"appId"`
+	NodeID          string `json:"nodeId"`
+	InstalledName   string `json:"installedName"`
+	InstalledVer    string `json:"installedVersion"`
+	InstalledStatus string `json:"installedStatus"`
+	WorkDir         string `json:"workDir"`
+	Port            int    `json:"port,omitempty"`
+	ComposeYAML     string `json:"composeYaml,omitempty"`
+	InstalledAt     string `json:"installedAt"`
+	UpdatedAt       string `json:"updatedAt"`
+}
+
+func (s *Store) GetAppStoreSettings() AppStoreSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := s.state.AppStoreSettings
+	if strings.TrimSpace(cfg.RepoURL) == "" {
+		cfg.RepoURL = DefaultAppStoreSettings().RepoURL
+	}
+	if strings.TrimSpace(cfg.LocalDir) == "" {
+		cfg.LocalDir = DefaultAppStoreSettings().LocalDir
+	}
+	if cfg.SyncIntervalHours <= 0 {
+		cfg.SyncIntervalHours = 12
+	}
+	return cfg
+}
+
+func (s *Store) SaveAppStoreSettings(cfg AppStoreSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cfg.SyncIntervalHours <= 0 {
+		cfg.SyncIntervalHours = 12
+	}
+	s.state.AppStoreSettings = cfg
+	return s.saveStateLocked()
+}
+
+func (s *Store) ListInstalledApps(nodeID string) []InstalledAppRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]InstalledAppRecord, 0, len(s.state.InstalledApps))
+	for _, rec := range s.state.InstalledApps {
+		if nodeID == "" || rec.NodeID == "" || rec.NodeID == nodeID {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func (s *Store) GetInstalledApp(appID, nodeID string) (InstalledAppRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rec := range s.state.InstalledApps {
+		if rec.AppID == appID && (nodeID == "" || rec.NodeID == "" || rec.NodeID == nodeID) {
+			return rec, true
+		}
+	}
+	return InstalledAppRecord{}, false
+}
+
+func (s *Store) UpsertInstalledApp(rec InstalledAppRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if rec.InstalledAt == "" {
+		rec.InstalledAt = now
+	}
+	rec.UpdatedAt = now
+	for i := range s.state.InstalledApps {
+		if s.state.InstalledApps[i].AppID == rec.AppID && (s.state.InstalledApps[i].NodeID == rec.NodeID || (s.state.InstalledApps[i].NodeID == "" && rec.NodeID == "local")) {
+			s.state.InstalledApps[i] = rec
+			return s.saveStateLocked()
+		}
+	}
+	s.state.InstalledApps = append(s.state.InstalledApps, rec)
+	return s.saveStateLocked()
+}
+
+func (s *Store) DeleteInstalledApp(appID, nodeID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.InstalledApps {
+		if s.state.InstalledApps[i].AppID == appID && (nodeID == "" || s.state.InstalledApps[i].NodeID == nodeID) {
+			s.state.InstalledApps = append(s.state.InstalledApps[:i], s.state.InstalledApps[i+1:]...)
+			_ = s.saveStateLocked()
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) GetLocalUser(id string) (StoredLocalUser, bool) {

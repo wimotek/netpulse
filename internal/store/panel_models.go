@@ -130,13 +130,50 @@ type PanelRuntimeEnvironment struct {
 	UpdatedAt     string   `json:"updatedAt"`
 }
 
-// PanelContainerPrefs persists per-node container pinning, hiding, auto-update flags, and custom remarks.
+// PanelAutoUpdateResult records the outcome of pulling and rebuilding a single container.
+type PanelAutoUpdateResult struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Image      string `json:"image"`
+	Mode       string `json:"mode,omitempty"`       // compose | recreate
+	Status     string `json:"status"`               // updated | up_to_date | skipped | error
+	OldImageID string `json:"oldImageId,omitempty"` // short sha256
+	NewImageID string `json:"newImageId,omitempty"` // short sha256
+	Message    string `json:"message"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
+}
+
+// PanelAutoUpdateConfig configures scheduled automatic image pulling and container rebuilding per node.
+type PanelAutoUpdateConfig struct {
+	Enabled        bool                    `json:"enabled"`
+	CronExpression string                  `json:"cronExpression"`
+	OnlyIfChanged  bool                    `json:"onlyIfChanged"`
+	CleanupOld     bool                    `json:"cleanupOld"`
+	LastRunAt      string                  `json:"lastRunAt,omitempty"`
+	LastStatus     string                  `json:"lastStatus,omitempty"` // success | partial | error | skipped
+	LastSummary    string                  `json:"lastSummary,omitempty"`
+	LastResults    []PanelAutoUpdateResult `json:"lastResults,omitempty"`
+}
+
+// DefaultPanelAutoUpdateConfig returns safe defaults for per-node scheduled container updates.
+func DefaultPanelAutoUpdateConfig() PanelAutoUpdateConfig {
+	return PanelAutoUpdateConfig{
+		Enabled:        false,
+		CronExpression: "0 4 * * *",
+		OnlyIfChanged:  true,
+		CleanupOld:     false,
+		LastResults:    []PanelAutoUpdateResult{},
+	}
+}
+
+// PanelContainerPrefs persists per-node container pinning, hiding, auto-update flags, schedule config, and custom remarks.
 type PanelContainerPrefs struct {
-	Pinned     []string          `json:"pinned"`
-	Hidden     []string          `json:"hidden"`
-	AutoUpdate []string          `json:"autoUpdate"`
-	Remarks    map[string]string `json:"remarks"`
-	UpdatedAt  string            `json:"updatedAt,omitempty"`
+	Pinned           []string              `json:"pinned"`
+	Hidden           []string              `json:"hidden"`
+	AutoUpdate       []string              `json:"autoUpdate"`
+	AutoUpdateConfig PanelAutoUpdateConfig `json:"autoUpdateConfig"`
+	Remarks          map[string]string     `json:"remarks"`
+	UpdatedAt        string                `json:"updatedAt,omitempty"`
 }
 
 // StoredDockerRepo persists a Docker image registry configuration with encrypted password.
@@ -747,21 +784,42 @@ func (s *Store) GetContainerPrefs(nodeID string) PanelContainerPrefs {
 			for k, v := range p.Remarks {
 				remarks[k] = v
 			}
+			cfg := p.AutoUpdateConfig
+			if strings.TrimSpace(cfg.CronExpression) == "" {
+				cfg = DefaultPanelAutoUpdateConfig()
+			} else if cfg.LastResults == nil {
+				cfg.LastResults = []PanelAutoUpdateResult{}
+			} else {
+				cfg.LastResults = append([]PanelAutoUpdateResult{}, cfg.LastResults...)
+			}
 			return PanelContainerPrefs{
-				Pinned:     pinned,
-				Hidden:     hidden,
-				AutoUpdate: autoUpdate,
-				Remarks:    remarks,
-				UpdatedAt:  p.UpdatedAt,
+				Pinned:           pinned,
+				Hidden:           hidden,
+				AutoUpdate:       autoUpdate,
+				AutoUpdateConfig: cfg,
+				Remarks:          remarks,
+				UpdatedAt:        p.UpdatedAt,
 			}
 		}
 	}
 	return PanelContainerPrefs{
-		Pinned:     []string{},
-		Hidden:     []string{},
-		AutoUpdate: []string{},
-		Remarks:    map[string]string{},
+		Pinned:           []string{},
+		Hidden:           []string{},
+		AutoUpdate:       []string{},
+		AutoUpdateConfig: DefaultPanelAutoUpdateConfig(),
+		Remarks:          map[string]string{},
 	}
+}
+
+// ListContainerPrefsNodeIDs returns all node IDs that have stored container preferences.
+func (s *Store) ListContainerPrefsNodeIDs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.state.PanelContainerPrefs))
+	for nodeID := range s.state.PanelContainerPrefs {
+		out = append(out, nodeID)
+	}
+	return out
 }
 
 // SaveContainerPrefs merges and persists container pin/hide/auto-update/remark preferences for a node.
@@ -790,6 +848,11 @@ func (s *Store) SaveContainerPrefsFull(nodeID string, pinned *[]string, hidden *
 	if cur.AutoUpdate == nil {
 		cur.AutoUpdate = []string{}
 	}
+	if strings.TrimSpace(cur.AutoUpdateConfig.CronExpression) == "" {
+		cur.AutoUpdateConfig = DefaultPanelAutoUpdateConfig()
+	} else if cur.AutoUpdateConfig.LastResults == nil {
+		cur.AutoUpdateConfig.LastResults = []PanelAutoUpdateResult{}
+	}
 	if cur.Remarks == nil {
 		cur.Remarks = map[string]string{}
 	}
@@ -813,6 +876,44 @@ func (s *Store) SaveContainerPrefsFull(nodeID string, pinned *[]string, hidden *
 		}
 		cur.Remarks = nextRemarks
 	}
+	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.state.PanelContainerPrefs[key] = cur
+	return cur, s.saveStateLocked()
+}
+
+// SaveContainerAutoUpdateConfig updates and persists a node's scheduled container auto-update configuration.
+func (s *Store) SaveContainerAutoUpdateConfig(nodeID string, cfg PanelAutoUpdateConfig) (PanelContainerPrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.TrimSpace(nodeID)
+	if key == "" {
+		key = "local"
+	}
+	if s.state.PanelContainerPrefs == nil {
+		s.state.PanelContainerPrefs = make(map[string]PanelContainerPrefs)
+	}
+	cur := s.state.PanelContainerPrefs[key]
+	if cur.Pinned == nil {
+		cur.Pinned = []string{}
+	}
+	if cur.Hidden == nil {
+		cur.Hidden = []string{}
+	}
+	if cur.AutoUpdate == nil {
+		cur.AutoUpdate = []string{}
+	}
+	if cur.Remarks == nil {
+		cur.Remarks = map[string]string{}
+	}
+	if strings.TrimSpace(cfg.CronExpression) == "" {
+		cfg.CronExpression = "0 4 * * *"
+	} else {
+		cfg.CronExpression = strings.TrimSpace(cfg.CronExpression)
+	}
+	if cfg.LastResults == nil {
+		cfg.LastResults = []PanelAutoUpdateResult{}
+	}
+	cur.AutoUpdateConfig = cfg
 	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.state.PanelContainerPrefs[key] = cur
 	return cur, s.saveStateLocked()

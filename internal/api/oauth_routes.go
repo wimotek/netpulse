@@ -50,6 +50,7 @@ func (s *Server) registerProtectedOAuthRoutes(pr chi.Router) {
 	pr.Get("/api/security/oauth", s.handleSecurityOAuthList)
 	pr.Put("/api/security/oauth/{provider}", s.handleSecurityOAuthUpdate)
 	pr.Post("/api/security/oauth/{provider}/link", s.handleSecurityOAuthLink)
+	pr.Post("/api/security/oauth/bindings", s.handleSecurityOAuthBindManual)
 	pr.Delete("/api/security/oauth/bindings/{id}", s.handleSecurityOAuthUnbind)
 
 	pr.Post("/api/auth/change-password", s.handleUpdateCredentials)
@@ -253,6 +254,66 @@ func (s *Server) handleSecurityOAuthLink(w http.ResponseWriter, r *http.Request)
 		"provider":     updated,
 		"wimotekOAuth": s.oauth.WimotekStatus(),
 	})
+}
+
+func (s *Server) handleSecurityOAuthBindManual(w http.ResponseWriter, r *http.Request) {
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可手动绑定 OAuth 身份"})
+		return
+	}
+	var body struct {
+		UserID      string `json:"userId"`
+		Provider    string `json:"provider"`
+		Subject     string `json:"subject"`
+		Email       string `json:"email"`
+		DisplayName string `json:"displayName"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(nonEmpty(body.Provider, "wimotek")))
+	subject := strings.TrimSpace(nonEmpty(body.Subject, body.Email))
+	if subject == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写邮箱或 OIDC Subject ID"})
+		return
+	}
+	targetUserID := strings.TrimSpace(nonEmpty(body.UserID, "admin"))
+	linkedUser := s.store.AdminUsername()
+	role := "admin"
+	if targetUserID != "admin" {
+		if lu, ok := s.store.GetLocalUser(targetUserID); ok {
+			linkedUser = lu.Username
+			role = lu.Role
+		} else {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "目标用户不存在"})
+			return
+		}
+	}
+	bound, err := s.store.UpsertBoundOAuthAccount(store.BoundOAuthAccount{
+		UserID:         targetUserID,
+		LinkedUsername: linkedUser,
+		Role:           role,
+		Provider:       provider,
+		Subject:        subject,
+		Email:          strings.ToLower(strings.TrimSpace(body.Email)),
+		DisplayName:    strings.TrimSpace(nonEmpty(body.DisplayName, linkedUser)),
+		BoundAt:        time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "security",
+		Severity: "info",
+		Action:   "OAUTH_ACCOUNT_BOUND_MANUAL",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   provider + ":" + nonEmpty(bound.Email, bound.Subject),
+		Details:  fmt.Sprintf("Manually bound %s OAuth identity to user %q", provider, linkedUser),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "binding": bound})
 }
 
 func (s *Server) handleSecurityOAuthUnbind(w http.ResponseWriter, r *http.Request) {

@@ -29,6 +29,7 @@ import {
   ArrowUpCircle,
   Settings,
   Database,
+  Clock,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import {
@@ -40,6 +41,7 @@ import type {
   AppStoreTemplate,
   ComposeStackItem,
   ComposeTemplateItem,
+  ContainerAutoUpdateConfig,
   ContainerPrefs,
   DockerContainerItem,
   DockerDaemonSettings,
@@ -75,6 +77,29 @@ const DEFAULT_DOCKER_SETTINGS: DockerDaemonSettings = {
   dns: [],
   defaultAddressPools: [],
 };
+
+const DEFAULT_AUTO_UPDATE_CONFIG: ContainerAutoUpdateConfig = {
+  enabled: false,
+  cronExpression: '0 4 * * *',
+  onlyIfChanged: true,
+  cleanupOld: false,
+  lastResults: [],
+};
+
+const AUTO_UPDATE_CRON_PRESETS: Array<{ label: string; expr: string }> = [
+  { label: '每天 04:00 (UTC)', expr: '0 4 * * *' },
+  { label: '每 12 小时', expr: '0 */12 * * *' },
+  { label: '每 6 小时', expr: '0 */6 * * *' },
+  { label: '每小时', expr: '0 * * * *' },
+  { label: '每周日 03:00', expr: '0 3 * * 0' },
+];
+
+function formatAutoUpdateTime(iso?: string): string {
+  if (!iso) return '暂无';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
 
 interface ContainersViewProps {
   nodeId: string;
@@ -133,7 +158,12 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   const [containers, setContainers] = useState<DockerContainerItem[]>([]);
-  const [prefs, setPrefs] = useState<ContainerPrefs>({ pinned: [], hidden: [], autoUpdate: [], remarks: {} });
+  const [prefs, setPrefs] = useState<ContainerPrefs>({ pinned: [], hidden: [], autoUpdate: [], autoUpdateConfig: DEFAULT_AUTO_UPDATE_CONFIG, remarks: {} });
+  const [autoUpdateNextRunAt, setAutoUpdateNextRunAt] = useState('');
+  const [showAutoUpdateModal, setShowAutoUpdateModal] = useState(false);
+  const [autoUpdateDraft, setAutoUpdateDraft] = useState<ContainerAutoUpdateConfig>(DEFAULT_AUTO_UPDATE_CONFIG);
+  const [autoUpdateSaving, setAutoUpdateSaving] = useState(false);
+  const [forceRebuildNext, setForceRebuildNext] = useState(false);
   const [images, setImages] = useState<DockerImageItem[]>([]);
   const [volumes, setVolumes] = useState<DockerVolumeItem[]>([]);
   const [networks, setNetworks] = useState<DockerNetworkItem[]>([]);
@@ -191,8 +221,9 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
           setErrorMsg(e instanceof Error ? e.message : '无法读取宿主机 Docker 状态');
           return { containers: [] };
         }),
-        apiRequest<{ prefs?: ContainerPrefs }>(`/api/panel/docker/containers/prefs${q}`).catch(() => ({
-          prefs: { pinned: [], hidden: [], autoUpdate: [], remarks: {} },
+        apiRequest<{ prefs?: ContainerPrefs; nextRunAt?: string }>(`/api/panel/docker/containers/prefs${q}`).catch(() => ({
+          prefs: { pinned: [], hidden: [], autoUpdate: [], autoUpdateConfig: DEFAULT_AUTO_UPDATE_CONFIG, remarks: {} },
+          nextRunAt: '',
         })),
         apiRequest<{ images?: DockerImageItem[] }>(`/api/panel/docker/images${q}`).catch(() => ({ images: [] })),
         apiRequest<{ volumes?: DockerVolumeItem[] }>(`/api/panel/docker/volumes${q}`).catch(() => ({ volumes: [] })),
@@ -204,13 +235,20 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
         apiRequest<{ settings?: DockerDaemonSettings }>(`/api/panel/docker/settings${q}`).catch(() => ({ settings: DEFAULT_DOCKER_SETTINGS })),
       ]);
       setContainers(cRes.containers || []);
-      const nextPrefs = pRes.prefs || { pinned: [], hidden: [], autoUpdate: [], remarks: {} };
+      const nextPrefs = pRes.prefs || { pinned: [], hidden: [], autoUpdate: [], autoUpdateConfig: DEFAULT_AUTO_UPDATE_CONFIG, remarks: {} };
+      const mergedAutoCfg: ContainerAutoUpdateConfig = {
+        ...DEFAULT_AUTO_UPDATE_CONFIG,
+        ...(nextPrefs.autoUpdateConfig || {}),
+        lastResults: nextPrefs.autoUpdateConfig?.lastResults || [],
+      };
       setPrefs({
         pinned: nextPrefs.pinned || [],
         hidden: nextPrefs.hidden || [],
         autoUpdate: nextPrefs.autoUpdate || [],
+        autoUpdateConfig: mergedAutoCfg,
         remarks: nextPrefs.remarks || {},
       });
+      setAutoUpdateNextRunAt(pRes.nextRunAt || '');
       setImages(iRes.images || []);
       setVolumes(vRes.volumes || []);
       setNetworks(nRes.networks || []);
@@ -446,18 +484,84 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
     }
   };
 
-  const runCheckUpdates = async () => {
-    setBusy(true);
-    setFeedback('正在检查已开启自动更新容器的新镜像版本...');
+  const autoUpdateConfig: ContainerAutoUpdateConfig = useMemo(
+    () => ({
+      ...DEFAULT_AUTO_UPDATE_CONFIG,
+      ...(prefs.autoUpdateConfig || {}),
+      lastResults: prefs.autoUpdateConfig?.lastResults || [],
+    }),
+    [prefs.autoUpdateConfig]
+  );
+
+  const openAutoUpdateModal = () => {
+    setAutoUpdateDraft({ ...autoUpdateConfig });
+    setForceRebuildNext(false);
+    setShowAutoUpdateModal(true);
+  };
+
+  const saveAutoUpdateConfig = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setAutoUpdateSaving(true);
     try {
-      const res = await apiRequest<{ message?: string; updated?: string[] }>('/api/panel/docker/containers/check-updates', {
-        method: 'POST',
-        body: JSON.stringify({ nodeId }),
+      const res = await apiRequest<{
+        autoUpdateConfig?: ContainerAutoUpdateConfig;
+        prefs?: ContainerPrefs;
+        nextRunAt?: string;
+        message?: string;
+      }>('/api/panel/docker/containers/auto-update-config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          nodeId,
+          enabled: autoUpdateDraft.enabled,
+          cronExpression: autoUpdateDraft.cronExpression.trim() || '0 4 * * *',
+          onlyIfChanged: autoUpdateDraft.onlyIfChanged,
+          cleanupOld: autoUpdateDraft.cleanupOld,
+        }),
       });
-      setFeedback(res.message || '镜像更新检查完成');
+      const savedCfg: ContainerAutoUpdateConfig = {
+        ...DEFAULT_AUTO_UPDATE_CONFIG,
+        ...(res.autoUpdateConfig || res.prefs?.autoUpdateConfig || autoUpdateDraft),
+      };
+      setPrefs((prev) => ({
+        ...prev,
+        ...(res.prefs || {}),
+        autoUpdateConfig: savedCfg,
+      }));
+      setAutoUpdateDraft(savedCfg);
+      setAutoUpdateNextRunAt(res.nextRunAt || '');
+      setFeedback(res.message || '容器定时自动更新策略已保存');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : '保存定时自动更新策略失败');
+    } finally {
+      setAutoUpdateSaving(false);
+    }
+  };
+
+  const runCheckUpdates = async (opts?: { forceRebuild?: boolean }) => {
+    const forceRebuild = Boolean(opts?.forceRebuild);
+    setBusy(true);
+    setFeedback(forceRebuild ? '正在拉取最新镜像并强制重建已启用自动更新的容器...' : '正在拉取最新镜像并在检测到更新时自动重建容器...');
+    try {
+      const res = await apiRequest<{
+        message?: string;
+        autoUpdateConfig?: ContainerAutoUpdateConfig;
+        nextRunAt?: string;
+      }>('/api/panel/docker/containers/check-updates', {
+        method: 'POST',
+        body: JSON.stringify({
+          nodeId,
+          forceRebuild,
+        }),
+      });
+      if (res.autoUpdateConfig) {
+        setPrefs((prev) => ({ ...prev, autoUpdateConfig: res.autoUpdateConfig }));
+        setAutoUpdateDraft(res.autoUpdateConfig);
+      }
+      if (typeof res.nextRunAt === 'string') setAutoUpdateNextRunAt(res.nextRunAt);
+      setFeedback(res.message || '容器镜像拉取与重建完成');
       await loadAll(nodeId);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '检查镜像更新失败');
+      setFeedback(err instanceof Error ? err.message : '拉取镜像并重建容器失败');
     } finally {
       setBusy(false);
     }
@@ -818,15 +922,28 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                 </button>
               )}
 
+              <button
+                type="button"
+                onClick={openAutoUpdateModal}
+                className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  autoUpdateConfig.enabled
+                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                {autoUpdateConfig.enabled ? `定时更新 (${autoUpdateConfig.cronExpression})` : '定时更新策略'}
+              </button>
+
               {containerStats.autoUpdate > 0 && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void runCheckUpdates()}
-                  className="h-8 px-2.5 rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                  className="h-8 px-2.5 rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
                 >
                   <ArrowUpCircle className="w-3.5 h-3.5" />
-                  检查自动更新
+                  立即拉取并重建
                 </button>
               )}
             </div>
@@ -869,6 +986,37 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
               </div>
             )}
           </div>
+
+          {stateFilter === 'autoUpdate' && (
+            <div className="rounded-lg border border-blue-200/80 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 dark:text-slate-200">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  定时调度：
+                  <span className={autoUpdateConfig.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'}>
+                    {autoUpdateConfig.enabled ? `已启用 (${autoUpdateConfig.cronExpression} UTC)` : '未启用'}
+                  </span>
+                </span>
+                {autoUpdateConfig.enabled && autoUpdateNextRunAt && (
+                  <span className="text-slate-500 dark:text-slate-400">
+                    下次执行：{formatAutoUpdateTime(autoUpdateNextRunAt)}
+                  </span>
+                )}
+                {autoUpdateConfig.lastRunAt && (
+                  <span className="text-slate-500 dark:text-slate-400">
+                    上次：{formatAutoUpdateTime(autoUpdateConfig.lastRunAt)} · {autoUpdateConfig.lastSummary || autoUpdateConfig.lastStatus}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={openAutoUpdateModal}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium whitespace-nowrap"
+              >
+                配置计划与查看结果
+              </button>
+            </div>
+          )}
 
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -979,7 +1127,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void toggleAutoUpdate(c)}
-                          title="开启后点击上方「检查自动更新」将手动拉取最新镜像（不自动销毁/重建容器）"
+                          title="开启后将按定时策略自动拉取最新镜像并重建容器（Compose 优先 force-recreate，独立容器保留配置并支持失败自动回滚）"
                           className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap transition-colors ${
                             isAutoUpdate
                               ? 'border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
@@ -1641,6 +1789,194 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                 </div>
               ) : null}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Scheduled Container Auto-Update Policy & Results */}
+      {showAutoUpdateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl max-h-[88vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">容器定时自动更新策略</div>
+                  <div className="text-[11px] text-slate-500">按 Cron 计划自动拉取最新镜像并重建容器（Compose 优先重建，独立容器保留配置/卷/网络并自动回滚失败项）</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAutoUpdateModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void saveAutoUpdateConfig(e)} className="flex-1 overflow-auto p-5 space-y-4 text-xs">
+              <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-3 cursor-pointer">
+                <div>
+                  <div className="font-medium text-slate-900 dark:text-slate-100">启用定时自动拉取镜像并重建容器</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    当前节点已开启自动更新的容器：{containerStats.autoUpdate} 个
+                    {autoUpdateDraft.enabled && autoUpdateNextRunAt && ` · 下次执行：${formatAutoUpdateTime(autoUpdateNextRunAt)}`}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={autoUpdateDraft.enabled}
+                  onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, enabled: e.target.checked }))}
+                  className="w-4 h-4 accent-blue-600"
+                />
+              </label>
+
+              <div className="space-y-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300">
+                  Cron 表达式 <span className="font-normal text-slate-400">(5 段标准格式，按服务器 UTC 时间调度)</span>
+                </label>
+                <input
+                  value={autoUpdateDraft.cronExpression}
+                  onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, cronExpression: e.target.value }))}
+                  placeholder="0 4 * * *"
+                  className="w-full h-9 px-3 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs focus:outline-none focus:border-blue-500"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {AUTO_UPDATE_CRON_PRESETS.map((preset) => (
+                    <button
+                      key={preset.expr}
+                      type="button"
+                      onClick={() => setAutoUpdateDraft((prev) => ({ ...prev, cronExpression: preset.expr }))}
+                      className={`px-2 py-1 rounded border text-[11px] transition-colors ${
+                        autoUpdateDraft.cronExpression.trim() === preset.expr
+                          ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoUpdateDraft.onlyIfChanged}
+                    onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, onlyIfChanged: e.target.checked }))}
+                    className="mt-0.5 w-3.5 h-3.5 accent-blue-600"
+                  />
+                  <div>
+                    <div className="font-medium text-slate-900 dark:text-slate-100">仅在镜像变化时重建</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">拉取后比对镜像 ID，未变化则跳过重建，避免无意义中断</div>
+                  </div>
+                </label>
+                <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoUpdateDraft.cleanupOld}
+                    onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, cleanupOld: e.target.checked }))}
+                    className="mt-0.5 w-3.5 h-3.5 accent-blue-600"
+                  />
+                  <div>
+                    <div className="font-medium text-slate-900 dark:text-slate-100">重建后清理旧镜像</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">容器替换成功后尝试移除被替换的旧镜像（被其他容器引用时自动保留）</div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">最近一次执行记录</span>
+                  <span className="text-[11px] text-slate-500">
+                    {autoUpdateConfig.lastRunAt ? `${formatAutoUpdateTime(autoUpdateConfig.lastRunAt)} · ${autoUpdateConfig.lastSummary || autoUpdateConfig.lastStatus}` : '尚未执行'}
+                  </span>
+                </div>
+                {(autoUpdateConfig.lastResults || []).length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="text-slate-500 border-b border-slate-100 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2 px-3 font-medium">容器</th>
+                          <th className="py-2 px-3 font-medium">方式</th>
+                          <th className="py-2 px-3 font-medium">状态</th>
+                          <th className="py-2 px-3 font-medium">镜像变化</th>
+                          <th className="py-2 px-3 font-medium">说明</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {(autoUpdateConfig.lastResults || []).map((item) => {
+                          const badgeClass =
+                            item.status === 'updated'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : item.status === 'error'
+                                ? 'text-red-600 dark:text-red-400'
+                                : item.status === 'skipped'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-slate-500';
+                          const statusLabel =
+                            item.status === 'updated'
+                              ? '已重建更新'
+                              : item.status === 'up_to_date'
+                                ? '已是最新'
+                                : item.status === 'skipped'
+                                  ? '已跳过'
+                                  : '失败';
+                          return (
+                            <tr key={`${item.id}-${item.name}`}>
+                              <td className="py-2 px-3 font-mono font-medium whitespace-nowrap">{item.name}</td>
+                              <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
+                                {item.mode === 'compose' ? 'Compose' : item.mode === 'recreate' ? 'Recreate' : '-'}
+                              </td>
+                              <td className={`py-2 px-3 font-medium whitespace-nowrap ${badgeClass}`}>{statusLabel}</td>
+                              <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
+                                {item.oldImageId || item.newImageId ? `${item.oldImageId || '?'} → ${item.newImageId || '?'}` : '-'}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{item.message}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="px-3.5 py-5 text-center text-slate-400 text-[11px]">
+                    暂无自动更新执行明细。开启目标容器的「自动更新」后，点击下方「立即拉取并重建」或等待 Cron 触发。
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={forceRebuildNext}
+                    onChange={(e) => setForceRebuildNext(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-blue-600"
+                  />
+                  本次立即执行时忽略镜像未变化检查（强制重建）
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || containerStats.autoUpdate === 0}
+                    onClick={() => void runCheckUpdates({ forceRebuild: forceRebuildNext })}
+                    className="h-8 px-3 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <ArrowUpCircle className="w-3.5 h-3.5" />
+                    立即拉取并重建
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={autoUpdateSaving}
+                    className="h-8 px-3.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                  >
+                    {autoUpdateSaving ? '保存中...' : '保存策略'}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

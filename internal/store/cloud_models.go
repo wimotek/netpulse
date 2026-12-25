@@ -458,21 +458,30 @@ func (s *Store) GetOciProfile(id string) (StoredOciProfile, bool) {
 }
 
 func (s *Store) GetOciPrivateKey(profileID string) string {
+	pem, _, _ := s.InspectOciPrivateKey(profileID)
+	return pem
+}
+
+// InspectOciPrivateKey returns the decrypted PEM along with whether an encrypted key exists and any decryption error.
+func (s *Store) InspectOciPrivateKey(profileID string) (pem string, hasEncrypted bool, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.crypto == nil {
-		return ""
+		return "", false, errors.New("加密组件未初始化")
 	}
 	for _, p := range s.state.OciProfiles {
-		if p.ID == profileID && p.PrivateKeyEncrypted != "" {
-			plain, err := s.crypto.Decrypt(p.PrivateKeyEncrypted)
-			if err == nil {
-				return plain
+		if p.ID == profileID {
+			if strings.TrimSpace(p.PrivateKeyEncrypted) == "" {
+				return "", false, nil
 			}
-			return ""
+			plain, decErr := s.crypto.Decrypt(p.PrivateKeyEncrypted)
+			if decErr != nil {
+				return "", true, decErr
+			}
+			return plain, true, nil
 		}
 	}
-	return ""
+	return "", false, errors.New("OCI 凭据不存在")
 }
 
 func (s *Store) CreateOciProfile(profile StoredOciProfile, privateKeyPEM string) (StoredOciProfile, error) {

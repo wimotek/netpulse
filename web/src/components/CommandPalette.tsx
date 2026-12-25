@@ -19,6 +19,8 @@ import {
   CornerDownLeft,
   Store,
   Layers,
+  Bell,
+  Clock,
 } from 'lucide-react';
 import type { NavSection, PanelNode } from '../types';
 
@@ -108,10 +110,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'nav-containers', group: '页面导航', label: '容器管理 (Docker)', hint: '容器 / Compose / 镜像 / 卷', icon: Box, onSelect: () => onNavigate('containers') },
       { id: 'nav-files', group: '页面导航', label: '文件管理', hint: '宿主机目录、书签与在线编辑器', icon: FolderOpen, onSelect: () => onNavigate('files') },
       { id: 'nav-services', group: '页面导航', label: '系统服务与防火墙', hint: '主机指标、Systemd、监听端口、防火墙管理', icon: Cpu, onSelect: () => onNavigate('services') },
+      { id: 'nav-monitors', group: '页面导航', label: '监控', hint: 'HTTP / HTTPS / TCP / DNS 拨测与告警通知规则', icon: Activity, onSelect: () => onNavigate('monitors') },
       { id: 'nav-terminal', group: '页面导航', label: '终端与快捷命令', hint: 'WebSSH、本机 Shell、容器 Exec、命令片段', icon: TerminalIcon, onSelect: () => onNavigate('terminal') },
       { id: 'nav-dns', group: '页面导航', label: 'DNS 解析同步', hint: '8 大服务商、域名、解析记录、DDNS 规则', icon: Globe, onSelect: () => onNavigate('dns') },
       { id: 'nav-cloud', group: '页面导航', label: '多云与 OCI', hint: 'AWS / 阿里云 / GCP / Oracle ARM 抢机', icon: Cloud, onSelect: () => onNavigate('cloud') },
-      { id: 'nav-ops', group: '页面导航', label: '监控与自动化', hint: '拨测、Cron 计划任务、告警、备份与迁移、MCP', icon: Activity, onSelect: () => onNavigate('ops') },
+      { id: 'nav-ops', group: '页面导航', label: '自动化任务', hint: 'Cron 计划任务与系统事件中心', icon: Clock, onSelect: () => onNavigate('ops') },
+      { id: 'nav-notifications', group: '页面导航', label: '通知渠道', hint: 'SMTP 邮件、wimotek/notify 与第三方消息推送', icon: Bell, onSelect: () => onNavigate('notifications') },
       { id: 'nav-security', group: '页面导航', label: '设置', hint: '基础设置、安全入口、Turnstile、SMTP、OAuth、备份与迁移、Redis', icon: Shield, onSelect: () => onNavigate('security') },
 
       {

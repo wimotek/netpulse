@@ -155,11 +155,15 @@ func (c SecurityConfig) EffectiveHumanVerifyMode() string {
 	}
 }
 
-// AdminCredentials holds the primary administrator scrypt hash.
+// AdminCredentials holds the primary administrator scrypt hash and optional profile fields.
 type AdminCredentials struct {
-	Username     string `json:"username"`
-	PasswordHash string `json:"passwordHash"`
-	UpdatedAt    string `json:"updatedAt"`
+	Username      string `json:"username"`
+	Email         string `json:"email,omitempty"`
+	DisplayName   string `json:"displayName,omitempty"`
+	EmailVerified bool   `json:"emailVerified,omitempty"`
+	LastLoginAt   string `json:"lastLoginAt,omitempty"`
+	PasswordHash  string `json:"passwordHash"`
+	UpdatedAt     string `json:"updatedAt"`
 }
 
 // AuditLogEntry represents one NDJSON line in audit.ndjson.
@@ -243,6 +247,9 @@ type AppState struct {
 	McpTokens             []StoredMcpToken                `json:"mcpTokens"`
 	McpAccessLogs         []McpAccessLog                  `json:"mcpAccessLogs"`
 	CronJobs              []CronJob                       `json:"cronJobs"`
+	SMTPConfig            StoredSMTPConfig                `json:"smtpConfig"`
+	AppStoreSettings      AppStoreSettings                `json:"appStoreSettings"`
+	InstalledApps         []InstalledAppRecord            `json:"installedApps"`
 	Extras                map[string]json.RawMessage      `json:"-"`
 }
 
@@ -338,6 +345,9 @@ func Open(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *c
 			McpTokens:             []StoredMcpToken{},
 			McpAccessLogs:         []McpAccessLog{},
 			CronJobs:              []CronJob{},
+			SMTPConfig:            DefaultSMTPConfig(),
+			AppStoreSettings:      DefaultAppStoreSettings(),
+			InstalledApps:         []InstalledAppRecord{},
 			Extras:                make(map[string]json.RawMessage),
 		},
 		sessions: make(map[string]SessionRecord),
@@ -662,6 +672,27 @@ func (s *Store) loadState(maxAuditBytes int64) error {
 		}
 		delete(all, "cronJobs")
 	}
+	if v, ok := all["smtpConfig"]; ok {
+		var cfg StoredSMTPConfig
+		if json.Unmarshal(v, &cfg) == nil {
+			s.state.SMTPConfig = cfg
+		}
+		delete(all, "smtpConfig")
+	}
+	if v, ok := all["appStoreSettings"]; ok {
+		var cfg AppStoreSettings
+		if json.Unmarshal(v, &cfg) == nil {
+			s.state.AppStoreSettings = cfg
+		}
+		delete(all, "appStoreSettings")
+	}
+	if v, ok := all["installedApps"]; ok {
+		var list []InstalledAppRecord
+		if json.Unmarshal(v, &list) == nil {
+			s.state.InstalledApps = list
+		}
+		delete(all, "installedApps")
+	}
 	s.state.Extras = all
 	return nil
 }
@@ -734,6 +765,9 @@ func (s *Store) buildStateMapLocked() map[string]any {
 	out["mcpTokens"] = nonNilSlice(s.state.McpTokens)
 	out["mcpAccessLogs"] = nonNilSlice(s.state.McpAccessLogs)
 	out["cronJobs"] = nonNilSlice(s.state.CronJobs)
+	out["smtpConfig"] = s.state.SMTPConfig
+	out["appStoreSettings"] = s.state.AppStoreSettings
+	out["installedApps"] = nonNilSlice(s.state.InstalledApps)
 	return out
 }
 

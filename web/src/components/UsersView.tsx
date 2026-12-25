@@ -538,16 +538,16 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                       >
                         <Edit3 className="w-3 h-3" /> 编辑
                       </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleIssueResetToken(u)}
-                        className="text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1"
-                      >
-                        <KeyRound className="w-3 h-3" /> 重置口令
-                      </button>
                       {!u.isPrimaryAdmin && (
                         <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleIssueResetToken(u)}
+                            className="text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            <KeyRound className="w-3 h-3" /> 重置口令
+                          </button>
                           <button
                             type="button"
                             disabled={busy}

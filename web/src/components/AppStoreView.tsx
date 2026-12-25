@@ -166,7 +166,11 @@ function syncComposeParams(
     const ver = params.version.trim();
     out = out.replace(/^(\s*image:\s*)([^\s:]+)(?::([^\s]+))?$/m, (_m, prefix, repo, curTag) => {
       if (params.isOpenResty) {
-        const nextTag = ver.includes('alpine') ? ver : `${ver}-0-alpine`;
+        const nextTag = ver.includes('alpine')
+          ? ver
+          : !ver || ver === 'latest'
+          ? 'alpine'
+          : `${ver}-0-alpine`;
         return `${prefix}${repo}:${nextTag}`;
       }
       if (curTag && curTag.endsWith('-alpine') && !ver.includes('alpine')) {
@@ -825,7 +829,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
             </div>
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-600 dark:text-slate-300 mb-1">远程应用库地址（兼容 1Panel 格式）</label>
+                <label className="block text-slate-600 dark:text-slate-300 mb-1">远程应用库地址</label>
                 <input
                   value={settings.repoUrl}
                   onChange={(e) => setSettings({ ...settings, repoUrl: e.target.value })}
@@ -1260,11 +1264,11 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                 type="button"
                 onClick={() => {
                   setAiModalOpen(false);
-                  onNavigate('ops');
+                  onNavigate('mcp');
                 }}
                 className="text-blue-600 dark:text-blue-400 hover:underline"
               >
-                前往「监控与自动化 → MCP 网关」创建 Token →
+                前往「系统与审计 → MCP / API」创建 Token →
               </button>
               <button
                 type="button"

@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/smtp"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -23,8 +22,6 @@ import (
 	"github.com/wimotek/netpulse/internal/crypto"
 	"github.com/wimotek/netpulse/internal/store"
 )
-
-var sc3UidPattern = regexp.MustCompile(`^sctp(\d+)t`)
 
 // Payload describes a notification message dispatched to one or more channels.
 type Payload struct {
@@ -118,6 +115,20 @@ func (s *Service) TestChannel(ctx context.Context, channelID, actor, ip string) 
 	return res
 }
 
+// SendSystemEmail sends a one-off email using the global SMTP configuration from Settings.
+func (s *Service) SendSystemEmail(to, subject, text string) (string, error) {
+	ch := store.StoredNotificationChannel{
+		EmailTo: strings.TrimSpace(to),
+	}
+	return s.sendEmail(ch, "", Payload{
+		Event:     "system_smtp_test",
+		Title:     subject,
+		Message:   text,
+		Severity:  "info",
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
 // DispatchToChannels sends payload to specific channels (or all enabled channels subscribed to payload.Event when channelIDs is empty).
 func (s *Service) DispatchToChannels(ctx context.Context, payload Payload, channelIDs []string) []ChannelDeliveryResult {
 	if payload.Timestamp == "" {
@@ -174,10 +185,10 @@ func (s *Service) sendToChannel(ctx context.Context, ch store.StoredNotification
 	switch strings.ToLower(strings.TrimSpace(ch.Type)) {
 	case "email":
 		detail, err = s.sendEmail(ch, secret, p)
+	case "notify":
+		detail, err = s.sendWimotekNotify(ctx, ch, secret, p)
 	case "telegram":
 		detail, err = s.sendTelegram(ctx, ch, secret, p)
-	case "serverchan":
-		detail, err = s.sendServerChan(ctx, ch, secret, p)
 	case "bark":
 		detail, err = s.sendBark(ctx, ch, secret, p)
 	case "discord":
@@ -222,27 +233,33 @@ func sanitizeSMTPHeader(s string) string {
 }
 
 func (s *Service) sendEmail(ch store.StoredNotificationChannel, smtpPass string, p Payload) (string, error) {
-	host := strings.TrimSpace(ch.SMTPHost)
-	if host == "" {
-		return "", errors.New("SMTP host is required")
+	globalSMTP := s.store.GetSMTPConfig()
+	if !globalSMTP.IsReady() {
+		return "", errors.New("全局 SMTP 邮件服务尚未启用或配置不完整，请先在「设置 → 邮件服务 (SMTP)」中完成配置")
 	}
+	host := strings.TrimSpace(globalSMTP.Host)
 	if ip := net.ParseIP(host); ip != nil && crypto.IsBlockedIP(ip) {
 		return "", errors.New("SMTP host cannot target loopback or private IP")
 	}
-	port := ch.SMTPPort
+	port := globalSMTP.Port
 	if port <= 0 {
-		if ch.SMTPSecure {
+		if globalSMTP.Secure {
 			port = 465
 		} else {
 			port = 587
 		}
 	}
-	from := sanitizeSMTPHeader(ch.EmailFrom)
+	smtpUser := strings.TrimSpace(globalSMTP.Username)
+	smtpPass = s.store.GetSMTPPassword()
+	ch.SMTPSecure = globalSMTP.Secure
+	ch.SMTPUser = smtpUser
+
+	from := sanitizeSMTPHeader(globalSMTP.FromAddress)
 	if from == "" {
-		from = sanitizeSMTPHeader(ch.SMTPUser)
+		from = sanitizeSMTPHeader(smtpUser)
 	}
 	if from == "" {
-		return "", errors.New("email sender (emailFrom or smtpUser) is required")
+		return "", errors.New("全局 SMTP 发件人地址未配置")
 	}
 	rawTo := strings.Split(ch.EmailTo, ",")
 	recipients := make([]string, 0, len(rawTo))
@@ -252,7 +269,7 @@ func (s *Service) sendEmail(ch store.StoredNotificationChannel, smtpPass string,
 		}
 	}
 	if len(recipients) == 0 {
-		return "", errors.New("at least one recipient (emailTo) is required")
+		return "", errors.New("至少需要填写一个收件人邮箱 (emailTo)")
 	}
 
 	subject := sanitizeSMTPHeader("[NetPulse] " + p.Title)
@@ -341,25 +358,25 @@ func (s *Service) sendTelegram(ctx context.Context, ch store.StoredNotificationC
 	return s.postJSON(ctx, endpoint, body, nil)
 }
 
-func (s *Service) sendServerChan(ctx context.Context, ch store.StoredNotificationChannel, sendKey string, p Payload) (string, error) {
-	if sendKey == "" {
-		return "", errors.New("ServerChan SendKey is required")
+func (s *Service) sendWimotekNotify(ctx context.Context, ch store.StoredNotificationChannel, sendKey string, p Payload) (string, error) {
+	source := strings.TrimSpace(p.Source)
+	if source == "" {
+		source = "NetPulse"
 	}
-	var endpoint string
-	if ch.ServerChanVersion == "sc3" || sc3UidPattern.MatchString(sendKey) {
-		matches := sc3UidPattern.FindStringSubmatch(sendKey)
-		if len(matches) < 2 {
-			return "", errors.New("invalid ServerChan3 SendKey format (expected sctp{uid}t...)")
-		}
-		endpoint = fmt.Sprintf("https://%s.push.ft07.com/send/%s.send", matches[1], url.PathEscape(sendKey))
-	} else {
-		endpoint = fmt.Sprintf("https://sctapi.ftqq.com/%s.send", url.PathEscape(sendKey))
+	content := p.Message
+	if p.Event != "" || p.Timestamp != "" {
+		content = fmt.Sprintf("%s\n\n---\nEvent: `%s` | Time: `%s`", p.Message, p.Event, p.Timestamp)
 	}
-	body, _ := json.Marshal(map[string]any{
-		"title": p.Title,
-		"desp":  fmt.Sprintf("%s\n\n---\nEvent: `%s` | Time: `%s`", p.Message, p.Event, p.Timestamp),
+	return notifyClient(ctx, NotifyPayload{
+		Title:    p.Title,
+		Content:  content,
+		Priority: p.Severity,
+		Source:   source,
+	}, NotifyOptions{
+		BaseURL: ch.Target,
+		SendKey: sendKey,
+		Source:  source,
 	})
-	return s.postJSON(ctx, endpoint, body, nil)
 }
 
 func (s *Service) sendBark(ctx context.Context, ch store.StoredNotificationChannel, secret string, p Payload) (string, error) {

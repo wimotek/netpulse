@@ -23,6 +23,8 @@ import {
   ScrollText,
   Sparkles,
   Settings,
+  Bell,
+  Clock,
 } from 'lucide-react';
 import { apiRequest, setStoredToken } from './lib/api';
 import { canAccessSection, roleLabel } from './lib/permissions';
@@ -86,6 +88,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'containers', label: '容器管理', icon: Box },
       { id: 'files', label: '文件管理', icon: FolderOpen },
       { id: 'services', label: '系统服务与防火墙', icon: Cpu },
+      { id: 'monitors', label: '监控', icon: Activity },
       { id: 'terminal', label: '终端与快捷命令', icon: TerminalIcon },
     ],
   },
@@ -94,13 +97,14 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'dns', label: 'DNS 解析同步', icon: Globe },
       { id: 'cloud', label: '多云与 OCI', icon: Cloud },
-      { id: 'ops', label: '监控与自动化', icon: Activity },
+      { id: 'ops', label: '自动化任务', icon: Clock },
     ],
   },
   {
     label: '系统与审计',
     items: [
       { id: 'mcp', label: 'MCP / API', icon: Sparkles },
+      { id: 'notifications', label: '通知渠道', icon: Bell },
       { id: 'audit', label: '审计日志', icon: ScrollText },
       { id: 'users', label: '用户与权限', icon: Users },
       { id: 'security', label: '设置', icon: Settings },
@@ -646,8 +650,10 @@ export const App: React.FC = () => {
           )}
           {section === 'dns' && <DnsView />}
           {section === 'cloud' && <CloudView />}
-          {section === 'ops' && <OpsView />}
+          {section === 'monitors' && <OpsView mode="monitors" onNavigate={setSection} />}
+          {section === 'ops' && <OpsView mode="ops" onNavigate={setSection} />}
           {section === 'mcp' && <McpApiView authStatus={authStatus} />}
+          {section === 'notifications' && <OpsView mode="notifications" onNavigate={setSection} />}
           {section === 'audit' && <AuditLogsView authStatus={authStatus} />}
           {section === 'users' && <UsersView authStatus={authStatus} />}
           {section === 'security' && (
