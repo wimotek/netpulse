@@ -11,7 +11,6 @@ import {
   Globe,
   Cloud,
   Activity,
-  Shield,
   LogOut,
   Menu,
   X,
@@ -23,6 +22,7 @@ import {
   Users,
   ScrollText,
   Sparkles,
+  Settings,
 } from 'lucide-react';
 import { apiRequest, setStoredToken } from './lib/api';
 import { canAccessSection, roleLabel } from './lib/permissions';
@@ -103,7 +103,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'mcp', label: 'MCP / API', icon: Sparkles },
       { id: 'audit', label: '审计日志', icon: ScrollText },
       { id: 'users', label: '用户与权限', icon: Users },
-      { id: 'security', label: '安全与入口设置', icon: Shield },
+      { id: 'security', label: '设置', icon: Settings },
     ],
   },
 ];
@@ -199,6 +199,13 @@ export const App: React.FC = () => {
     setThemePref(next);
     applyThemePreference(next);
   };
+
+  useEffect(() => {
+    const title = authStatus?.panelSettings?.siteTitle?.trim();
+    if (title) {
+      document.title = title;
+    }
+  }, [authStatus?.panelSettings?.siteTitle]);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -311,7 +318,9 @@ export const App: React.FC = () => {
               <circle cx="24.5" cy="10.5" r="2.2" fill="#93C5FD" />
             </svg>
           </div>
-          <span className="font-semibold text-sm tracking-tight whitespace-nowrap">NetPulse</span>
+          <span className="font-semibold text-sm tracking-tight whitespace-nowrap">
+            {authStatus.panelSettings?.siteTitle?.trim() || 'NetPulse'}
+          </span>
         </div>
         <button
           type="button"
@@ -641,7 +650,14 @@ export const App: React.FC = () => {
           {section === 'mcp' && <McpApiView authStatus={authStatus} />}
           {section === 'audit' && <AuditLogsView authStatus={authStatus} />}
           {section === 'users' && <UsersView authStatus={authStatus} />}
-          {section === 'security' && <SecurityView />}
+          {section === 'security' && (
+            <SecurityView
+              themePref={themePref}
+              onChangeTheme={handleThemeChange}
+              onNavigate={setSection}
+              onSettingsChanged={() => void refreshAuth()}
+            />
+          )}
         </main>
       </div>
 

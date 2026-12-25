@@ -1,0 +1,480 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Archive,
+  Download,
+  ExternalLink,
+  FolderCog,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api';
+import type { NavSection } from '../types';
+
+interface BackupScopeItem {
+  id: string;
+  label: string;
+}
+
+interface BackupArchiveItem {
+  id: string;
+  filename: string;
+  sizeBytes?: number;
+  scopes?: string[];
+  encrypted?: boolean;
+  includeSecrets?: boolean;
+  note?: string;
+  createdAt?: string;
+}
+
+interface BackupMigrationPanelProps {
+  onNotify: (text: string, type?: 'info' | 'success' | 'error') => void;
+  onNavigate?: (section: NavSection) => void;
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
+  onNotify,
+  onNavigate,
+}) => {
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [scopes, setScopes] = useState<BackupScopeItem[]>([]);
+  const [archives, setArchives] = useState<BackupArchiveItem[]>([]);
+  const [effectiveDir, setEffectiveDir] = useState('/data/backups');
+  const [defaultDir, setDefaultDir] = useState('/data/backups');
+  const [customDir, setCustomDir] = useState('');
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    scopes: [] as string[],
+    includeSecrets: true,
+    encrypt: false,
+    passphrase: '',
+    note: '',
+  });
+
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreForm, setRestoreForm] = useState({
+    archiveId: '',
+    passphrase: '',
+    mode: 'merge' as 'merge' | 'replace',
+  });
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [scopeRes, archRes, setRes] = await Promise.all([
+        apiRequest<{ scopes?: Array<string | BackupScopeItem> }>('/api/backups/scopes').catch(() => ({ scopes: [] as Array<string | BackupScopeItem> })),
+        apiRequest<{ archives?: BackupArchiveItem[]; effectiveDir?: string; defaultDir?: string }>('/api/backups/archives').catch(() => ({ archives: [] as BackupArchiveItem[], effectiveDir: undefined as string | undefined, defaultDir: undefined as string | undefined })),
+        apiRequest<{ customDir?: string; defaultDir?: string; effectiveDir?: string }>('/api/backups/settings').catch(() => ({ customDir: undefined as string | undefined, defaultDir: undefined as string | undefined, effectiveDir: undefined as string | undefined })),
+      ]);
+      const normalized = (scopeRes.scopes || []).map((s) =>
+        typeof s === 'string' ? { id: s, label: s } : s
+      );
+      setScopes(normalized);
+      setArchives(archRes.archives || []);
+      setDefaultDir(setRes.defaultDir || archRes.defaultDir || '/data/backups');
+      setEffectiveDir(setRes.effectiveDir || archRes.effectiveDir || '/data/backups');
+      setCustomDir(setRes.customDir || '');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '加载备份与迁移数据失败', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleTestDir = async () => {
+    setBusy('test-dir');
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/backups/settings/test-dir', {
+        method: 'POST',
+        body: JSON.stringify({ dir: customDir.trim() }),
+      });
+      onNotify(res.message || '目录可写校验通过', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '目录校验失败', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleSaveDir = async () => {
+    setBusy('save-dir');
+    try {
+      await apiRequest('/api/backups/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ customDir: customDir.trim() }),
+      });
+      onNotify('备份与迁移存储目录已保存', 'success');
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '保存目录失败', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy('create');
+    try {
+      await apiRequest('/api/backups/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          scopes: createForm.scopes.length > 0 ? createForm.scopes : scopes.map((s) => s.id),
+          includeSecrets: createForm.includeSecrets,
+          encrypt: createForm.encrypt,
+          passphrase: createForm.encrypt ? createForm.passphrase : undefined,
+          note: createForm.note.trim(),
+        }),
+      });
+      setCreateOpen(false);
+      onNotify('已生成全量配置迁移快照', 'success');
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '创建快照失败', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleRestore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy('restore');
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/backups/restore', {
+        method: 'POST',
+        body: JSON.stringify(restoreForm),
+      });
+      setRestoreOpen(false);
+      onNotify(res.message || '迁移快照已恢复完成', 'success');
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '恢复快照失败', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleDelete = async (item: BackupArchiveItem) => {
+    setBusy(`del-${item.id}`);
+    try {
+      await apiRequest(`/api/backups/archives/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      onNotify(`已删除快照 ${item.filename}`, 'success');
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '删除失败', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <Archive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              全量配置快照与跨机迁移
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              导出 DNS、多云凭据、网站、安全与用户等配置包，支持加密打包与跨实例恢复；定时备份策略仍位于「监控与自动化 → 备份与迁移」。
+            </p>
+            <p className="text-[11px] font-mono text-slate-400 mt-1">
+              当前生效目录: {effectiveDir || defaultDir}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('ops')}
+                className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs inline-flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> 定时备份策略
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              disabled={loading}
+              className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRestoreForm({ archiveId: archives[0]?.id || '', passphrase: '', mode: 'merge' });
+                setRestoreOpen(true);
+              }}
+              className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs inline-flex items-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5" /> 恢复快照
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCreateForm({
+                  scopes: scopes.map((s) => s.id),
+                  includeSecrets: true,
+                  encrypt: false,
+                  passphrase: '',
+                  note: '',
+                });
+                setCreateOpen(true);
+              }}
+              className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" /> 创建迁移快照
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <FolderCog className="w-4 h-4 text-slate-400 shrink-0" />
+          <input
+            value={customDir}
+            onChange={(e) => setCustomDir(e.target.value)}
+            placeholder={`自定义备份目录（留空使用默认 ${defaultDir}）`}
+            className="flex-1 min-w-[220px] h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+          />
+          <button
+            type="button"
+            disabled={busy === 'test-dir'}
+            onClick={() => void handleTestDir()}
+            className="h-9 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            测试可写
+          </button>
+          <button
+            type="button"
+            disabled={busy === 'save-dir'}
+            onClick={() => void handleSaveDir()}
+            className="h-9 px-3.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-medium"
+          >
+            保存目录
+          </button>
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+            <tr>
+              <th className="py-2.5 px-4 font-medium">快照文件</th>
+              <th className="py-2.5 px-4 font-medium">包含模块</th>
+              <th className="py-2.5 px-4 font-medium">大小 / 创建时间</th>
+              <th className="py-2.5 px-4 font-medium text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {archives.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="py-8 text-center text-slate-400">
+                  暂无迁移备份文件，点击「创建迁移快照」立即生成
+                </td>
+              </tr>
+            ) : (
+              archives.map((arch) => (
+                <tr key={arch.id}>
+                  <td className="py-2.5 px-4 font-mono">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">{arch.filename}</div>
+                    {arch.note && <div className="text-[11px] text-slate-500 font-sans">{arch.note}</div>}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-slate-500">
+                    {(arch.scopes || []).join(', ') || 'all'}
+                    {arch.encrypted ? ' · AES加密' : ''}
+                    {arch.includeSecrets ? ' · 含凭据' : ''}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500">
+                    <div>{formatBytes(arch.sizeBytes)}</div>
+                    <div className="text-[11px]">{arch.createdAt ? new Date(arch.createdAt).toLocaleString() : '-'}</div>
+                  </td>
+                  <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      <a
+                        href={`/api/backups/archives/${encodeURIComponent(arch.id)}/download`}
+                        className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                      >
+                        <Download className="w-3 h-3" /> 下载
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRestoreForm({ archiveId: arch.id, passphrase: '', mode: 'merge' });
+                          setRestoreOpen(true);
+                        }}
+                        className="h-7 px-2.5 rounded border border-blue-200 dark:border-blue-900/60 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 inline-flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3 h-3" /> 恢复
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy === `del-${arch.id}`}
+                        onClick={() => void handleDelete(arch)}
+                        className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {createOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4">
+          <form onSubmit={handleCreate} className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-semibold">创建迁移快照</h4>
+              <button type="button" onClick={() => setCreateOpen(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1.5">选择包含模块</label>
+              <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-md p-2.5">
+                {scopes.map((s) => {
+                  const checked = createForm.scopes.includes(s.id);
+                  return (
+                    <label key={s.id} className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setCreateForm((prev) => ({
+                            ...prev,
+                            scopes: e.target.checked
+                              ? [...prev.scopes, s.id]
+                              : prev.scopes.filter((x) => x !== s.id),
+                          }));
+                        }}
+                        className="accent-blue-600"
+                      />
+                      <span className="truncate">{s.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-4">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createForm.includeSecrets}
+                  onChange={(e) => setCreateForm({ ...createForm, includeSecrets: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                <span>包含加密凭据</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createForm.encrypt}
+                  onChange={(e) => setCreateForm({ ...createForm, encrypt: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                <span>口令加密打包</span>
+              </label>
+            </div>
+            {createForm.encrypt && (
+              <input
+                type="password"
+                required
+                value={createForm.passphrase}
+                onChange={(e) => setCreateForm({ ...createForm, passphrase: e.target.value })}
+                placeholder="输入加密口令"
+                className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            )}
+            <input
+              type="text"
+              value={createForm.note}
+              onChange={(e) => setCreateForm({ ...createForm, note: e.target.value })}
+              placeholder="备注说明（可选）"
+              className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setCreateOpen(false)} className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700">
+                取消
+              </button>
+              <button type="submit" disabled={busy === 'create'} className="h-8 px-4 rounded-md bg-blue-600 text-white font-medium">
+                {busy === 'create' ? '生成中...' : '立即生成'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {restoreOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4">
+          <form onSubmit={handleRestore} className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-semibold">恢复迁移快照</h4>
+              <button type="button" onClick={() => setRestoreOpen(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">选择快照文件</label>
+              <select
+                value={restoreForm.archiveId}
+                onChange={(e) => setRestoreForm({ ...restoreForm, archiveId: e.target.value })}
+                className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              >
+                {archives.map((a) => (
+                  <option key={a.id} value={a.id}>{a.filename}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">恢复模式</label>
+              <select
+                value={restoreForm.mode}
+                onChange={(e) => setRestoreForm({ ...restoreForm, mode: e.target.value as 'merge' | 'replace' })}
+                className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="merge">增量合并（保留现有不冲突项）</option>
+                <option value="replace">完整覆盖（替换目标模块）</option>
+              </select>
+            </div>
+            <input
+              type="password"
+              value={restoreForm.passphrase}
+              onChange={(e) => setRestoreForm({ ...restoreForm, passphrase: e.target.value })}
+              placeholder="解密口令（若备份未加密可留空）"
+              className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRestoreOpen(false)} className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700">
+                取消
+              </button>
+              <button type="submit" disabled={busy === 'restore'} className="h-8 px-4 rounded-md bg-blue-600 text-white font-medium">
+                {busy === 'restore' ? '恢复中...' : '确认恢复'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

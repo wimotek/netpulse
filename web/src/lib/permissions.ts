@@ -24,7 +24,7 @@ export const PERMISSION_MODULES: PermissionModuleMeta[] = [
   { id: 'mcp', label: 'MCP / API', group: '系统与审计', description: '个人隔离 MCP Token、API 文档与 AI 提示词' },
   { id: 'audit', label: '审计日志', group: '系统与审计', description: '操作与安全审计追踪查询及导出' },
   { id: 'users', label: '用户与权限', group: '系统与审计', description: '多用户账号管理与 RBAC 权限分配' },
-  { id: 'security', label: '安全与入口设置', group: '系统与审计', description: '安全入口、Turnstile、SSO 与 Redis' },
+  { id: 'security', label: '设置', group: '系统与审计', description: '基础设置、安全策略、SMTP 邮件、SSO、迁移与 Redis' },
 ];
 
 export function buildDefaultPermissions(role: UserRole): UserPermissionsMap {

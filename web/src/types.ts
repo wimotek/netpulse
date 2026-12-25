@@ -44,6 +44,7 @@ export interface ManagedUserItem {
   id: string;
   username: string;
   email?: string;
+  emailVerified?: boolean;
   displayName?: string;
   role: UserRole;
   enabled: boolean;
@@ -55,17 +56,42 @@ export interface ManagedUserItem {
   isPrimaryAdmin?: boolean;
 }
 
+export interface PanelGeneralSettings {
+  siteTitle: string;
+  siteSubtitle: string;
+  language: 'zh-CN' | 'zh-TW' | 'en-US';
+  theme: 'system' | 'light' | 'dark';
+  allowSelfRegister: boolean;
+  requireEmailVerifyOnRegister: boolean;
+  requireEmailVerifyOnChange: boolean;
+}
+
+export interface SmtpConfigItem {
+  enabled: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  username: string;
+  fromAddress: string;
+  fromName: string;
+  hasPassword?: boolean;
+  passwordPreview?: string;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
   userId?: string;
   username?: string;
   email?: string;
+  emailVerified?: boolean;
   role?: UserRole;
   permissions?: UserPermissionsMap;
   loginMethod?: string;
   envManagedAdmin?: boolean;
   securityEntranceEnabled: boolean;
   entranceUnlocked: boolean;
+  panelSettings?: PanelGeneralSettings;
+  smtpConfigured?: boolean;
   turnstile?: {
     enabled: boolean;
     siteKey: string;
@@ -1268,6 +1294,7 @@ export interface OAuthProviderConfigItem {
 export interface BoundOAuthAccountItem {
   id: string;
   userId?: string;
+  linkedUserId?: string;
   linkedUsername?: string;
   role?: string;
   provider: string;

@@ -203,7 +203,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   // Login modal visibility (never auto-pops on landing)
   const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [mode, setMode] = useState<'login' | 'forgot' | 'reset'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [captchaAnswer, setCaptchaAnswer] = useState('');
@@ -229,6 +229,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
+
+  // Self-registration state (requires email verification code)
+  const [regUsername, setRegUsername] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regEmailCode, setRegEmailCode] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [sendingRegCode, setSendingRegCode] = useState(false);
+  const [regCountdown, setRegCountdown] = useState(0);
+
+  const siteTitle = authStatus.panelSettings?.siteTitle?.trim() || 'NetPulse';
+  const siteSubtitle = authStatus.panelSettings?.siteSubtitle?.trim() || 'Self-Hosted Cloud & DNS Console';
+  const allowSelfRegister = authStatus.panelSettings?.allowSelfRegister ?? false;
+  const requireEmailVerifyOnRegister = authStatus.panelSettings?.requireEmailVerifyOnRegister ?? true;
 
   const [entranceBlocked, setEntranceBlocked] = useState(
     authStatus.securityEntranceEnabled && !authStatus.entranceUnlocked
@@ -294,7 +308,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
     };
   }, [loginModalOpen]);
 
-  const openLoginModal = (initialMode: 'login' | 'forgot' | 'reset' = 'login') => {
+  useEffect(() => {
+    if (regCountdown <= 0) return;
+    const t = window.setTimeout(() => setRegCountdown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [regCountdown]);
+
+  const openLoginModal = (initialMode: 'login' | 'register' | 'forgot' | 'reset' = 'login') => {
     setErrorMsg('');
     setSuccessMsg('');
     setMode(initialMode);
@@ -463,6 +483,73 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
+  const handleSendRegisterCode = async () => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!regEmail.trim()) {
+      setErrorMsg('请先输入注册邮箱地址');
+      return;
+    }
+    setSendingRegCode(true);
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/auth/email/send-code', {
+        method: 'POST',
+        body: JSON.stringify({ email: regEmail.trim(), purpose: 'register' }),
+      });
+      setRegCountdown(60);
+      setSuccessMsg(res.message || '验证码已发送至邮箱，10 分钟内有效');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '发送验证码失败，请确认管理员已配置 SMTP');
+    } finally {
+      setSendingRegCode(false);
+    }
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!regUsername.trim() || !regEmail.trim() || !regPassword) {
+      setErrorMsg('请完整填写用户名、邮箱与密码');
+      return;
+    }
+    if (requireEmailVerifyOnRegister && !regEmailCode.trim()) {
+      setErrorMsg('请先获取并填写 6 位邮箱验证码');
+      return;
+    }
+    if (regPassword.length < 8) {
+      setErrorMsg('密码长度至少需要 8 位');
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      setErrorMsg('两次输入的密码不一致');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: regUsername.trim(),
+          email: regEmail.trim(),
+          emailCode: regEmailCode.trim(),
+          password: regPassword,
+        }),
+      });
+      setUsername(regUsername.trim());
+      setPassword('');
+      setRegEmailCode('');
+      setRegPassword('');
+      setRegConfirmPassword('');
+      setSuccessMsg(res.message || '注册成功，请登录控制台');
+      setMode('login');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '注册失败，请检查信息');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const [oauthRedirecting, setOauthRedirecting] = useState(false);
 
   const wimotekEnabled = Boolean(
@@ -510,7 +597,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <circle cx="24.5" cy="10.5" r="2.2" fill="#93C5FD" />
               </svg>
             </span>
-            NetPulse
+            {siteTitle}
           </a>
 
           <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600 dark:text-slate-400">
@@ -887,9 +974,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
         <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div className="flex items-center gap-3">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">NetPulse</span>
+            <span className="font-semibold text-slate-900 dark:text-slate-100">{siteTitle}</span>
             <span aria-hidden="true">·</span>
-            <span>Self-Hosted Cloud &amp; DNS Console</span>
+            <span>{siteSubtitle}</span>
           </div>
           <div className="flex items-center gap-6">
             <a href="#capabilities" className="hover:text-slate-900 dark:hover:text-white transition-colors">
@@ -968,7 +1055,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     )}
                     <span>
                       {mode === 'login'
-                        ? 'NetPulse 身份验证'
+                        ? `${siteTitle} 身份验证`
+                        : mode === 'register'
+                        ? `${siteTitle} 新用户注册`
                         : mode === 'forgot'
                         ? '找回密码 · 第一步'
                         : '重置密码 · 第二步'}
@@ -977,6 +1066,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <h2 id="netpulse-login-modal-title" className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
                     {mode === 'login'
                       ? '登录控制面'
+                      : mode === 'register'
+                      ? '创建控制台账号'
                       : mode === 'forgot'
                       ? '申请密码重置口令'
                       : '验证口令并设置新密码'}
@@ -988,6 +1079,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         : humanVerifyMode === 'both' && turnstileConfigured
                         ? '当前已启用混淆矢量验证码 + Turnstile 双重校验'
                         : '当前已启用混淆矢量验证码与 PoW 安全校验'
+                      : mode === 'register'
+                      ? requireEmailVerifyOnRegister
+                        ? '注册前需完成邮箱验证码验证（由系统 SMTP 发送）'
+                        : '填写用户名、邮箱与密码创建只读账号'
                       : mode === 'forgot'
                       ? '输入账号用户名或绑定邮箱，验证后生成一次性重置口令'
                       : '输入一次性重置口令与新密码，完成后将吊销该账号旧会话'}
@@ -1170,7 +1265,130 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         </button>
                       </div>
                     )}
+                    {allowSelfRegister && (
+                      <div className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                        还没有账号？{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg('');
+                            setSuccessMsg('');
+                            setMode('register');
+                          }}
+                          className="text-blue-600 dark:text-blue-400 font-medium hover:underline"
+                        >
+                          注册新账号（需邮箱验证）
+                        </button>
+                      </div>
+                    )}
                   </>
+                )}
+
+                {mode === 'register' && (
+                  <form onSubmit={handleRegister} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        用户名 *
+                      </label>
+                      <input
+                        type="text"
+                        autoComplete="username"
+                        value={regUsername}
+                        onChange={(e) => setRegUsername(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="3-32 位字母、数字或 _.-"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        邮箱地址 *
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="email"
+                          autoComplete="email"
+                          value={regEmail}
+                          onChange={(e) => setRegEmail(e.target.value)}
+                          className="flex-1 h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                          placeholder="name@example.com"
+                        />
+                        {requireEmailVerifyOnRegister && (
+                          <button
+                            type="button"
+                            disabled={sendingRegCode || regCountdown > 0}
+                            onClick={() => void handleSendRegisterCode()}
+                            className="h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-medium whitespace-nowrap shrink-0"
+                          >
+                            {sendingRegCode ? '发送中...' : regCountdown > 0 ? `${regCountdown}s 后重发` : '发送验证码'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {requireEmailVerifyOnRegister && (
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          邮箱验证码 *
+                        </label>
+                        <input
+                          type="text"
+                          value={regEmailCode}
+                          onChange={(e) => setRegEmailCode(e.target.value)}
+                          maxLength={6}
+                          className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                          placeholder="输入 6 位邮件验证码"
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        登录密码（至少 8 位）*
+                      </label>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="设置登录密码"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        确认密码 *
+                      </label>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={regConfirmPassword}
+                        onChange={(e) => setRegConfirmPassword(e.target.value)}
+                        className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        placeholder="再次输入登录密码"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                      <span>{submitting ? '正在注册...' : '验证并注册账号'}</span>
+                    </button>
+
+                    <div className="pt-1 text-center text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          setSuccessMsg('');
+                          setMode('login');
+                        }}
+                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" /> 返回登录
+                      </button>
+                    </div>
+                  </form>
                 )}
 
                 {mode === 'forgot' && (

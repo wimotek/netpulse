@@ -1,36 +1,43 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
+  Settings,
   Shield,
   Lock,
   Copy,
   Check,
   Shuffle,
   Save,
-  KeyRound,
   RefreshCw,
   Terminal,
   Trash2,
   Key,
   Database,
   Link2,
-  Unlink,
   PlugZap,
   Eraser,
   CheckCircle2,
   AlertCircle,
   ShieldCheck,
+  Mail,
+  Send,
+  Archive,
+  Users,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type {
-  BoundOAuthAccountItem,
+  NavSection,
   OAuthProviderConfigItem,
+  PanelGeneralSettings,
   RedisConfigItem,
   SecurityConfig,
+  SmtpConfigItem,
   TLSStatus,
 } from '../types';
+import type { ThemePreference } from '../lib/theme';
 import { FloatingNotice } from './FloatingNotice';
+import { BackupMigrationPanel } from './BackupMigrationPanel';
 
-type SecurityTab = 'policy' | 'oauth' | 'redis';
+type SettingsTab = 'general' | 'security' | 'smtp' | 'oauth' | 'migration' | 'redis';
 
 interface RedisLiveStatus {
   connected: boolean;
@@ -40,56 +47,80 @@ interface RedisLiveStatus {
   error?: string;
 }
 
-const OAUTH_PROVIDER_META: Array<{
-  id: string;
-  label: string;
-  badge: string;
-  desc: string;
-}> = [
-  { id: 'wimotek', label: 'Wimotek OAuth / OIDC', badge: 'OIDC', desc: '企业统一身份认证中心（支持 OIDC 自动发现、PKCE、直接登录与绑定限制）' },
-];
+interface SecurityViewProps {
+  themePref?: ThemePreference;
+  onChangeTheme?: (pref: ThemePreference) => void;
+  onNavigate?: (section: NavSection) => void;
+  onSettingsChanged?: () => void;
+}
 
-export const SecurityView: React.FC = () => {
-  const [tab, setTab] = useState<SecurityTab>('policy');
+const DEFAULT_GENERAL: PanelGeneralSettings = {
+  siteTitle: 'NetPulse',
+  siteSubtitle: 'Self-Hosted Cloud & DNS Console',
+  language: 'zh-CN',
+  theme: 'system',
+  allowSelfRegister: true,
+  requireEmailVerifyOnRegister: true,
+  requireEmailVerifyOnChange: true,
+};
+
+export const SecurityView: React.FC<SecurityViewProps> = ({
+  themePref = 'system',
+  onChangeTheme,
+  onNavigate,
+  onSettingsChanged,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>('general');
   const [feedback, setFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState('');
 
-  // ---- Security Policy / Entrance / TLS / Credentials ----
+  // ---- Tab 1: General Settings (Title, Subtitle, Language, Theme, Register/Verify Policy) ----
+  const [general, setGeneral] = useState<PanelGeneralSettings>({ ...DEFAULT_GENERAL, theme: themePref });
+  const [savingGeneral, setSavingGeneral] = useState(false);
+
+  // ---- Tab 2: Security Policy / Entrance / Human Verify / TLS ----
   const [config, setConfig] = useState<SecurityConfig | null>(null);
   const [tls, setTls] = useState<TLSStatus | null>(null);
   const [entranceEnabled, setEntranceEnabled] = useState(false);
   const [entranceInput, setEntranceInput] = useState('');
-  const [copiedKey, setCopiedKey] = useState('');
   const [savingPolicy, setSavingPolicy] = useState(false);
-  const [pwdForm, setPwdForm] = useState({
-    currentPassword: '',
-    newUsername: '',
-    newPassword: '',
-    confirmPassword: '',
-  });
+  const [turnstileSecretInput, setTurnstileSecretInput] = useState('');
+  const [clearTurnstileSecret, setClearTurnstileSecret] = useState(false);
 
-  // ---- OAuth / OIDC ----
+  // ---- Tab 3: SMTP Email Service ----
+  const [smtp, setSmtp] = useState<SmtpConfigItem>({
+    enabled: false,
+    host: '',
+    port: 465,
+    secure: true,
+    username: '',
+    fromAddress: '',
+    fromName: 'NetPulse',
+  });
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [clearSmtpPassword, setClearSmtpPassword] = useState(false);
+  const [smtpTestTo, setSmtpTestTo] = useState('');
+  const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+
+  // ---- Tab 4: OAuth / OIDC (Provider config only; bindings live in UsersView) ----
   const [oauthProviders, setOauthProviders] = useState<OAuthProviderConfigItem[]>([]);
-  const [oauthBindings, setOauthBindings] = useState<BoundOAuthAccountItem[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState<string>('wimotek');
   const [oauthForm, setOauthForm] = useState({
     enabled: false,
     clientId: '',
     clientSecret: '',
-    privateKey: '',
-    issuerUrl: '',
+    issuerUrl: 'https://auth.wimotek.com',
     redirectUri: '',
     directLogin: false,
     allowNewUserRegistration: false,
     adminEmail: '',
     restrictToBoundOnly: true,
-    tenantId: 'common',
-    teamId: '',
-    keyId: '',
   });
   const [savingOAuth, setSavingOAuth] = useState(false);
   const [linkingOAuth, setLinkingOAuth] = useState(false);
 
-  // ---- Optional Redis Backend ----
+  // ---- Tab 6: Optional Redis Backend ----
   const [redisConfig, setRedisConfig] = useState<RedisConfigItem>({
     enabled: false,
     host: '127.0.0.1',
@@ -108,13 +139,9 @@ export const SecurityView: React.FC = () => {
   const [savingRedis, setSavingRedis] = useState(false);
   const [testingRedis, setTestingRedis] = useState(false);
 
-  // ---- Turnstile Secret Input ----
-  const [turnstileSecretInput, setTurnstileSecretInput] = useState('');
-  const [clearTurnstileSecret, setClearTurnstileSecret] = useState(false);
-
-  const notify = (text: string, type: 'info' | 'success' | 'error' = 'info') => {
+  const notify = useCallback((text: string, type: 'info' | 'success' | 'error' = 'info') => {
     setFeedback({ type, text });
-  };
+  }, []);
 
   const copyText = async (key: string, value: string) => {
     try {
@@ -126,26 +153,21 @@ export const SecurityView: React.FC = () => {
     }
   };
 
-  const hydrateOAuthForm = useCallback((providers: OAuthProviderConfigItem[], providerId: string) => {
-    const found = providers.find((p) => p.provider === providerId);
-    setOauthForm({
-      enabled: Boolean(found?.enabled),
-      clientId: found?.clientId || '',
-      clientSecret: '',
-      privateKey: '',
-      issuerUrl: found?.issuerUrl || (providerId === 'wimotek' ? 'https://auth.wimotek.com' : ''),
-      redirectUri: found?.redirectUri || '',
-      directLogin: Boolean(found?.directLogin),
-      allowNewUserRegistration: Boolean(found?.allowNewUserRegistration),
-      adminEmail: found?.adminEmail || '',
-      restrictToBoundOnly: found?.restrictToBoundOnly !== undefined ? Boolean(found.restrictToBoundOnly) : true,
-      tenantId: found?.tenantId || 'common',
-      teamId: found?.teamId || '',
-      keyId: found?.keyId || '',
-    });
+  const loadGeneral = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ settings?: PanelGeneralSettings; smtpConfigured?: boolean }>('/api/system/settings');
+      if (res.settings) {
+        setGeneral({ ...DEFAULT_GENERAL, ...res.settings });
+      }
+      if (typeof res.smtpConfigured === 'boolean') {
+        setSmtpConfigured(res.smtpConfigured);
+      }
+    } catch {
+      // keep defaults if endpoint unavailable
+    }
   }, []);
 
-  const loadPolicyAndAudit = useCallback(async () => {
+  const loadPolicyAndTls = useCallback(async () => {
     const secRes = await apiRequest<{ security: SecurityConfig; tlsStatus?: TLSStatus }>('/api/security/config');
     setConfig(secRes.security);
     setTls(secRes.tlsStatus || null);
@@ -156,17 +178,47 @@ export const SecurityView: React.FC = () => {
     setEntranceInput(ent);
   }, []);
 
-  const loadOAuth = useCallback(async (targetProvider?: string) => {
-    const res = await apiRequest<{
-      providers?: OAuthProviderConfigItem[];
-      bindings?: BoundOAuthAccountItem[];
-      boundAccounts?: BoundOAuthAccountItem[];
-    }>('/api/security/oauth');
+  const loadSmtp = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ config?: SmtpConfigItem; configured?: boolean }>('/api/system/smtp/config');
+      if (res.config) {
+        setSmtp({
+          enabled: Boolean(res.config.enabled),
+          host: res.config.host || '',
+          port: res.config.port || 465,
+          secure: res.config.secure ?? true,
+          username: res.config.username || '',
+          fromAddress: res.config.fromAddress || '',
+          fromName: res.config.fromName || 'NetPulse',
+          hasPassword: res.config.hasPassword,
+          passwordPreview: res.config.passwordPreview,
+        });
+      }
+      setSmtpConfigured(Boolean(res.configured));
+      setSmtpPassword('');
+      setClearSmtpPassword(false);
+    } catch {
+      // ignore if forbidden or unavailable
+    }
+  }, []);
+
+  const loadOAuth = useCallback(async () => {
+    const res = await apiRequest<{ providers?: OAuthProviderConfigItem[] }>('/api/security/oauth');
     const list = res.providers || [];
     setOauthProviders(list);
-    setOauthBindings(res.bindings || res.boundAccounts || []);
-    hydrateOAuthForm(list, targetProvider || selectedProvider);
-  }, [hydrateOAuthForm, selectedProvider]);
+    const found = list.find((p) => p.provider === 'wimotek');
+    setOauthForm({
+      enabled: Boolean(found?.enabled),
+      clientId: found?.clientId || '',
+      clientSecret: '',
+      issuerUrl: found?.issuerUrl || 'https://auth.wimotek.com',
+      redirectUri: found?.redirectUri || '',
+      directLogin: Boolean(found?.directLogin),
+      allowNewUserRegistration: Boolean(found?.allowNewUserRegistration),
+      adminEmail: found?.adminEmail || '',
+      restrictToBoundOnly: found?.restrictToBoundOnly !== undefined ? Boolean(found.restrictToBoundOnly) : true,
+    });
+  }, []);
 
   const loadRedis = useCallback(async () => {
     const res = await apiRequest<{ config?: RedisConfigItem; status?: RedisLiveStatus }>('/api/system/redis/config');
@@ -192,14 +244,34 @@ export const SecurityView: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void loadPolicyAndAudit();
-    void loadOAuth('wimotek').catch(() => {});
+    void loadGeneral();
+    void loadPolicyAndTls();
+    void loadSmtp();
+    void loadOAuth().catch(() => {});
     void loadRedis().catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadGeneral, loadPolicyAndTls, loadSmtp, loadOAuth, loadRedis]);
 
-  // ---- Handlers: Policy / Entrance / TLS / Password ----
+  // ---- Handlers: General Settings ----
+  const saveGeneralSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingGeneral(true);
+    try {
+      const res = await apiRequest<{ settings: PanelGeneralSettings }>('/api/system/settings', {
+        method: 'PUT',
+        body: JSON.stringify(general),
+      });
+      setGeneral(res.settings);
+      onChangeTheme?.(res.settings.theme);
+      onSettingsChanged?.();
+      notify('基础设置已保存并立即生效', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存基础设置失败', 'error');
+    } finally {
+      setSavingGeneral(false);
+    }
+  };
 
+  // ---- Handlers: Security Policy / Entrance / Human Verify / TLS ----
   const generateRandomEntrance = () => {
     const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
     const arr = new Uint8Array(10);
@@ -235,7 +307,6 @@ export const SecurityView: React.FC = () => {
         humanVerifyMode: selectedVerifyMode,
         turnstileEnabled: selectedVerifyMode === 'turnstile' || selectedVerifyMode === 'both',
         turnstileSiteKey: (config.turnstileSiteKey || '').trim(),
-        turnstileTheme: config.turnstileTheme || 'auto',
         turnstileMode: config.turnstileMode || 'always',
       };
       if (clearTurnstileSecret) {
@@ -254,60 +325,18 @@ export const SecurityView: React.FC = () => {
       setClearTurnstileSecret(false);
       setEntranceEnabled(!!res.security.securityEntrance);
       setEntranceInput(res.security.securityEntrance || '');
+      onSettingsChanged?.();
       notify(
         res.security.securityEntrance
-          ? `安全入口已启用：${window.location.origin}/${res.security.securityEntrance}（当前浏览器已自动放行）`
-          : '安全策略已保存（安全入口已关闭）',
+          ? `安全策略已保存，安全入口已启用：${window.location.origin}/${res.security.securityEntrance}`
+          : '安全策略已保存',
         'success'
       );
-      await loadPolicyAndAudit();
+      await loadPolicyAndTls();
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存安全配置失败', 'error');
     } finally {
       setSavingPolicy(false);
-    }
-  };
-
-  const changeCredentials = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pwdForm.currentPassword) {
-      notify('请输入当前管理员密码', 'error');
-      return;
-    }
-    if (!pwdForm.newUsername.trim() && !pwdForm.newPassword) {
-      notify('请至少填写新用户名或新密码', 'error');
-      return;
-    }
-    if (pwdForm.newPassword) {
-      if (pwdForm.newPassword.length < 8) {
-        notify('新密码长度至少需要 8 位', 'error');
-        return;
-      }
-      if (pwdForm.newPassword !== pwdForm.confirmPassword) {
-        notify('两次输入的新密码不一致', 'error');
-        return;
-      }
-    }
-    try {
-      const res = await apiRequest<{ username?: string; usernameChanged?: boolean; passwordChanged?: boolean }>(
-        '/api/auth/credentials',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            currentPassword: pwdForm.currentPassword,
-            newUsername: pwdForm.newUsername.trim() || undefined,
-            newPassword: pwdForm.newPassword || undefined,
-          }),
-        }
-      );
-      setPwdForm({ currentPassword: '', newUsername: '', newPassword: '', confirmPassword: '' });
-      notify(
-        `管理员凭据已更新${res.username ? `（当前账号: ${res.username}）` : ''}，其余设备会话已自动吊销`,
-        'success'
-      );
-      await loadPolicyAndAudit();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '修改管理员凭据失败', 'error');
     }
   };
 
@@ -338,13 +367,59 @@ export const SecurityView: React.FC = () => {
     }
   };
 
-  // ---- Handlers: OAuth / OIDC ----
-
-  const selectOAuthProvider = (providerId: string) => {
-    setSelectedProvider(providerId);
-    hydrateOAuthForm(oauthProviders, providerId);
+  // ---- Handlers: SMTP ----
+  const saveSmtpConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSmtp(true);
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: smtp.enabled,
+        host: smtp.host.trim(),
+        port: Number(smtp.port) || 465,
+        secure: smtp.secure,
+        username: smtp.username.trim(),
+        fromAddress: smtp.fromAddress.trim(),
+        fromName: smtp.fromName.trim(),
+        clearPassword: clearSmtpPassword,
+      };
+      if (smtpPassword) payload.password = smtpPassword;
+      const res = await apiRequest<{ config?: SmtpConfigItem; configured?: boolean }>('/api/system/smtp/config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      if (res.config) setSmtp(res.config);
+      setSmtpConfigured(Boolean(res.configured));
+      setSmtpPassword('');
+      setClearSmtpPassword(false);
+      onSettingsChanged?.();
+      notify('SMTP 邮件服务配置已保存', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存 SMTP 配置失败', 'error');
+    } finally {
+      setSavingSmtp(false);
+    }
   };
 
+  const testSmtpSend = async () => {
+    if (!smtpTestTo.trim()) {
+      notify('请先填写测试收件人邮箱', 'error');
+      return;
+    }
+    setTestingSmtp(true);
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/system/smtp/test', {
+        method: 'POST',
+        body: JSON.stringify({ to: smtpTestTo.trim() }),
+      });
+      notify(res.message || '测试邮件发送成功', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试邮件发送失败', 'error');
+    } finally {
+      setTestingSmtp(false);
+    }
+  };
+
+  // ---- Handlers: OAuth / OIDC ----
   const saveOAuthProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingOAuth(true);
@@ -352,34 +427,20 @@ export const SecurityView: React.FC = () => {
       const payload: Record<string, unknown> = {
         enabled: oauthForm.enabled,
         clientId: oauthForm.clientId.trim(),
+        issuerUrl: oauthForm.issuerUrl.trim(),
+        redirectUri: oauthForm.redirectUri.trim(),
+        directLogin: oauthForm.directLogin,
+        allowNewUserRegistration: oauthForm.allowNewUserRegistration,
+        adminEmail: oauthForm.adminEmail.trim(),
+        restrictToBoundOnly: oauthForm.restrictToBoundOnly,
       };
-      if (oauthForm.clientSecret.trim()) {
-        payload.clientSecret = oauthForm.clientSecret.trim();
-      }
-      if (selectedProvider === 'wimotek') {
-        payload.issuerUrl = oauthForm.issuerUrl.trim();
-        payload.redirectUri = oauthForm.redirectUri.trim();
-        payload.directLogin = oauthForm.directLogin;
-        payload.allowNewUserRegistration = oauthForm.allowNewUserRegistration;
-        payload.adminEmail = oauthForm.adminEmail.trim();
-        payload.restrictToBoundOnly = oauthForm.restrictToBoundOnly;
-      }
-      if (selectedProvider === 'microsoft') {
-        payload.tenantId = oauthForm.tenantId.trim() || 'common';
-      }
-      if (selectedProvider === 'apple') {
-        payload.teamId = oauthForm.teamId.trim();
-        payload.keyId = oauthForm.keyId.trim();
-        if (oauthForm.privateKey.trim()) {
-          payload.privateKey = oauthForm.privateKey.trim();
-        }
-      }
-      await apiRequest(`/api/security/oauth/${selectedProvider}`, {
+      if (oauthForm.clientSecret.trim()) payload.clientSecret = oauthForm.clientSecret.trim();
+      await apiRequest('/api/security/oauth/wimotek', {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      notify(`已保存 ${selectedProvider.toUpperCase()} OAuth/OIDC 配置`, 'success');
-      await loadOAuth(selectedProvider);
+      notify('已保存 Wimotek OAuth / OIDC 配置', 'success');
+      await loadOAuth();
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存 OAuth 配置失败', 'error');
     } finally {
@@ -390,12 +451,12 @@ export const SecurityView: React.FC = () => {
   const verifyAndLinkOAuthProvider = async () => {
     setLinkingOAuth(true);
     try {
-      const res = await apiRequest<{ ok?: boolean; summary?: string }>(
-        `/api/security/oauth/${selectedProvider}/link`,
-        { method: 'POST', body: '{}' }
-      );
-      notify(res.summary || `${selectedProvider.toUpperCase()} 已通过联通性校验并启用`, 'success');
-      await loadOAuth(selectedProvider);
+      const res = await apiRequest<{ summary?: string }>('/api/security/oauth/wimotek/link', {
+        method: 'POST',
+        body: '{}',
+      });
+      notify(res.summary || 'Wimotek OAuth 已通过校验并启用', 'success');
+      await loadOAuth();
     } catch (err) {
       notify(err instanceof Error ? err.message : '校验 OAuth 提供商失败', 'error');
     } finally {
@@ -403,24 +464,11 @@ export const SecurityView: React.FC = () => {
     }
   };
 
-  const unbindOAuthAccount = async (item: BoundOAuthAccountItem) => {
-    try {
-      await apiRequest(`/api/security/oauth/bindings/${encodeURIComponent(item.id)}`, {
-        method: 'DELETE',
-      });
-      notify(`已解绑 ${item.provider.toUpperCase()} 账号 (${item.email || item.subject})`, 'success');
-      await loadOAuth(selectedProvider);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '解绑失败', 'error');
-    }
-  };
-
   // ---- Handlers: Redis ----
-
   const testRedisConnection = async () => {
     setTestingRedis(true);
     try {
-      const res = await apiRequest<{ ok?: boolean; status?: RedisLiveStatus }>('/api/system/redis/test', {
+      const res = await apiRequest<{ status?: RedisLiveStatus }>('/api/system/redis/test', {
         method: 'POST',
         body: JSON.stringify({
           host: redisConfig.host.trim(),
@@ -433,7 +481,7 @@ export const SecurityView: React.FC = () => {
       });
       if (res.status) setRedisStatus(res.status);
       notify(
-        `Redis 连通性测试成功${res.status?.latencyMs !== undefined ? `（${res.status.latencyMs}ms）` : ''}${res.status?.version ? ` · v${res.status.version}` : ''}`,
+        `Redis 连通性测试成功${res.status?.latencyMs !== undefined ? `（${res.status.latencyMs}ms）` : ''}`,
         'success'
       );
     } catch (err) {
@@ -460,10 +508,8 @@ export const SecurityView: React.FC = () => {
         useForCache: redisConfig.useForCache,
         useForRateLimit: redisConfig.useForRateLimit,
       };
-      if (redisPassword) {
-        payload.password = redisPassword;
-      }
-      const res = await apiRequest<{ ok?: boolean; warning?: string; config?: RedisConfigItem; status?: RedisLiveStatus }>(
+      if (redisPassword) payload.password = redisPassword;
+      const res = await apiRequest<{ warning?: string; config?: RedisConfigItem; status?: RedisLiveStatus }>(
         '/api/system/redis/config',
         { method: 'PUT', body: JSON.stringify(payload) }
       );
@@ -485,7 +531,7 @@ export const SecurityView: React.FC = () => {
 
   const flushRedisCache = async () => {
     try {
-      const res = await apiRequest<{ ok?: boolean; deleted?: number }>('/api/system/redis/flush-cache', {
+      const res = await apiRequest<{ deleted?: number }>('/api/system/redis/flush-cache', {
         method: 'POST',
         body: '{}',
       });
@@ -495,30 +541,38 @@ export const SecurityView: React.FC = () => {
     }
   };
 
-  const currentProviderObj = oauthProviders.find((p) => p.provider === selectedProvider);
+  const currentProviderObj = oauthProviders.find((p) => p.provider === 'wimotek');
   const currentCallbackUri =
     currentProviderObj?.callbackUri ||
     currentProviderObj?.callbackUrl ||
-    (selectedProvider === 'wimotek'
-      ? `${window.location.origin}/auth/callback`
-      : `${window.location.origin}/api/auth/oauth/${selectedProvider}/callback`);
+    `${window.location.origin}/auth/callback`;
+
+  const currentVerifyMode = config
+    ? config.humanVerifyMode || (config.turnstileEnabled ? 'turnstile' : 'captcha')
+    : 'captcha';
+  const showTurnstileFields = currentVerifyMode === 'turnstile' || currentVerifyMode === 'both';
+
+  const tabs: Array<{ id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'general', label: '基础设置', icon: Settings },
+    { id: 'security', label: '安全策略', icon: Lock },
+    { id: 'smtp', label: smtpConfigured ? 'SMTP 邮件 · 已启用' : 'SMTP 邮件', icon: Mail },
+    { id: 'oauth', label: 'OAuth / SSO', icon: Key },
+    { id: 'migration', label: '备份与迁移', icon: Archive },
+    { id: 'redis', label: 'Redis 后端', icon: Database },
+  ];
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-3">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">安全、认证与系统设置</h2>
+          <h2 className="text-lg font-semibold tracking-tight">设置</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            管理安全入口、Cloudflare Turnstile、防爆破与 HTTPS TLS、OAuth/OIDC 单点登录与可选 Redis 后端（审计日志已独立至左侧菜单）
+            按子卡集中管理基础外观、安全入口与验证策略、SMTP 发信、OAuth 单点登录、配置备份迁移与 Redis 后端
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1">
-          {[
-            { id: 'policy' as const, label: '安全入口与策略', icon: Lock },
-            { id: 'oauth' as const, label: `OAuth / SSO (${oauthProviders.filter((p) => p.enabled).length})`, icon: Key },
-            { id: 'redis' as const, label: 'Redis 后端', icon: Database },
-          ].map((item) => {
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 w-fit max-w-full">
+          {tabs.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
@@ -526,7 +580,7 @@ export const SecurityView: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -546,11 +600,149 @@ export const SecurityView: React.FC = () => {
         onClose={() => setFeedback(null)}
       />
 
-      {/* ==================== TAB 1: POLICY / ENTRANCE / TLS / PASSWORD ==================== */}
-      {tab === 'policy' && (
+      {/* ==================== TAB 1: 基础设置 ==================== */}
+      {tab === 'general' && (
+        <form onSubmit={saveGeneralSettings} className="space-y-5">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Settings className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                站点信息与外观主题
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                自定义控制台标题、副标题、界面语言与默认外观主题（外观主题将同时应用至登录页及 Turnstile 验证组件）
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">站点标题</label>
+                <input
+                  type="text"
+                  value={general.siteTitle}
+                  onChange={(e) => setGeneral({ ...general, siteTitle: e.target.value })}
+                  placeholder="NetPulse"
+                  maxLength={64}
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">站点副标题</label>
+                <input
+                  type="text"
+                  value={general.siteSubtitle}
+                  onChange={(e) => setGeneral({ ...general, siteSubtitle: e.target.value })}
+                  placeholder="Self-Hosted Cloud & DNS Console"
+                  maxLength={128}
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">默认语言</label>
+                <select
+                  value={general.language}
+                  onChange={(e) => setGeneral({ ...general, language: e.target.value as PanelGeneralSettings['language'] })}
+                  className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="zh-CN">简体中文 (zh-CN)</option>
+                  <option value="zh-TW">繁體中文 (zh-TW)</option>
+                  <option value="en-US">English (en-US)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">外观主题</label>
+                <select
+                  value={general.theme}
+                  onChange={(e) => {
+                    const nextTheme = e.target.value as ThemePreference;
+                    setGeneral({ ...general, theme: nextTheme });
+                    onChangeTheme?.(nextTheme);
+                  }}
+                  className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="system">跟随系统 (Auto)</option>
+                  <option value="light">浅色模式 (Light)</option>
+                  <option value="dark">深色模式 (Dark)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-slate-500" />
+                  用户注册与邮箱验证策略
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  注册与更换绑定邮箱均默认强制发送 6 位邮箱验证码校验，需先在「SMTP 邮件」子卡完成发信配置。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('smtp')}
+                className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1.5 ${
+                  smtpConfigured
+                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {smtpConfigured ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
+                {smtpConfigured ? 'SMTP 已就绪' : '前往配置 SMTP'}
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={general.allowSelfRegister}
+                  onChange={(e) => setGeneral({ ...general, allowSelfRegister: e.target.checked })}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                <span>允许新用户在登录弹窗自助注册账号（默认赋予只读权限，需管理员审核提权）</span>
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={general.requireEmailVerifyOnRegister}
+                  onChange={(e) => setGeneral({ ...general, requireEmailVerifyOnRegister: e.target.checked })}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                <span>注册时必须验证邮箱验证码</span>
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={general.requireEmailVerifyOnChange}
+                  onChange={(e) => setGeneral({ ...general, requireEmailVerifyOnChange: e.target.checked })}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                <span>修改绑定邮箱时必须验证新邮箱验证码</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="submit"
+                disabled={savingGeneral}
+                className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingGeneral ? '保存中...' : '保存基础设置'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* ==================== TAB 2: 安全策略 ==================== */}
+      {tab === 'security' && (
         <div className="space-y-5">
           {config && (
             <form onSubmit={saveSecurityConfig} className="space-y-5">
+              {/* Sub-card: Security Entrance */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -559,7 +751,6 @@ export const SecurityView: React.FC = () => {
                       安全入口 (Security Entrance)
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Enabling security entrance will only allow logging in to the panel through specified security entrance.
                       启用后，直接访问根路径将返回隐匿 404，仅允许通过专属入口路径解锁登录页。
                     </p>
                   </div>
@@ -570,9 +761,7 @@ export const SecurityView: React.FC = () => {
                       onChange={(e) => {
                         const checked = e.target.checked;
                         setEntranceEnabled(checked);
-                        if (checked && !entranceInput.trim()) {
-                          generateRandomEntrance();
-                        }
+                        if (checked && !entranceInput.trim()) generateRandomEntrance();
                       }}
                       className="w-4 h-4 rounded accent-blue-600"
                     />
@@ -627,6 +816,7 @@ export const SecurityView: React.FC = () => {
                 )}
               </div>
 
+              {/* Sub-card: Login Hardening */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
                 <h3 className="text-sm font-semibold flex items-center gap-2">
                   <Shield className="w-4 h-4 text-slate-500" />
@@ -711,29 +901,27 @@ export const SecurityView: React.FC = () => {
                     />
                     <span>连续登录失败后启用滑块二次校验</span>
                   </label>
-
                   <button
                     type="submit"
                     disabled={savingPolicy}
                     className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {savingPolicy ? '保存中...' : '保存安全配置'}
+                    {savingPolicy ? '保存中...' : '保存安全策略'}
                   </button>
                 </div>
               </div>
 
+              {/* Sub-card: Human Verification Mode (ONLY shows SiteKey / SecretKey when Turnstile is active) */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-semibold flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                      登录人机验证策略（混淆验证码 / Cloudflare Turnstile 二选一）
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      建议在「高强度混淆矢量验证码」与「Cloudflare Turnstile」之间二选一以兼顾安全性与登录体验；若 Turnstile 密钥未配置完整，系统将自动回退至混淆验证码避免锁定管理员。
-                    </p>
-                  </div>
+                <div>
+                  <h3 className="text-sm font-semibold flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    登录人机验证策略
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    仅在选择 Cloudflare Turnstile 或双重验证时才需填写 Site Key 与 Secret Key；外观主题已统一归至「基础设置」。
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
@@ -741,12 +929,12 @@ export const SecurityView: React.FC = () => {
                     {
                       id: 'captcha' as const,
                       title: '仅混淆矢量验证码',
-                      desc: '零外部依赖，适合内网/离线环境；采用无文本矢量路径 + 湍流扭曲 + 干扰曲线与 PoW。',
+                      desc: '零外部依赖，无需配置任何密钥；采用无文本矢量路径、湍流扭曲与干扰曲线。',
                     },
                     {
                       id: 'turnstile' as const,
                       title: '仅 Cloudflare Turnstile（推荐）',
-                      desc: '公网部署首选，有效拦截自动化脚本与 AI 识别；无需用户输入图形码。',
+                      desc: '公网部署首选，有效拦截自动化脚本；无需用户输入图形码。',
                     },
                     {
                       id: 'both' as const,
@@ -754,8 +942,7 @@ export const SecurityView: React.FC = () => {
                       desc: '同时校验混淆验证码与 Turnstile，适合极高安全敏感场景。',
                     },
                   ]).map((opt) => {
-                    const currentMode = config.humanVerifyMode || (config.turnstileEnabled ? 'turnstile' : 'captcha');
-                    const active = currentMode === opt.id;
+                    const active = currentVerifyMode === opt.id;
                     return (
                       <button
                         key={opt.id}
@@ -793,87 +980,82 @@ export const SecurityView: React.FC = () => {
                   })}
                 </div>
 
-                {((config.humanVerifyMode || (config.turnstileEnabled ? 'turnstile' : 'captcha')) !== 'captcha') &&
-                  (!config.turnstileSiteKey?.trim() || (!config.hasTurnstileSecret && !turnstileSecretInput.trim()) || clearTurnstileSecret) && (
-                    <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-                      当前未完整填写 Turnstile Site Key 与 Secret Key，保存后服务端将暂时自动回退使用混淆矢量验证码，直至配置完成。
-                    </div>
-                  )}
+                {showTurnstileFields ? (
+                  <>
+                    {(!config.turnstileSiteKey?.trim() || (!config.hasTurnstileSecret && !turnstileSecretInput.trim()) || clearTurnstileSecret) && (
+                      <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                        当前未完整填写 Turnstile Site Key 与 Secret Key，保存后服务端将暂时自动回退使用混淆矢量验证码，直至配置完成。
+                      </div>
+                    )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div>
-                    <label className="block text-slate-500 dark:text-slate-400 mb-1">Site Key（客户端公钥）</label>
-                    <input
-                      type="text"
-                      value={config.turnstileSiteKey || ''}
-                      onChange={(e) => setConfig({ ...config, turnstileSiteKey: e.target.value })}
-                      placeholder="0x4AAAAAAA..."
-                      className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                      Secret Key（服务端密钥）{' '}
-                      {config.hasTurnstileSecret && !clearTurnstileSecret && (
-                        <span className="text-emerald-600 dark:text-emerald-400 font-mono">
-                          (已保存 {config.turnstileSecretPreview || '****'}，留空保持不变)
-                        </span>
-                      )}
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="password"
-                        value={turnstileSecretInput}
-                        onChange={(e) => {
-                          setTurnstileSecretInput(e.target.value);
-                          if (e.target.value) setClearTurnstileSecret(false);
-                        }}
-                        placeholder={config.hasTurnstileSecret ? '留空则保留现有密钥' : '0x4AAAAAAA...'}
-                        className="flex-1 h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                      />
-                      {config.hasTurnstileSecret && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setClearTurnstileSecret((v) => !v);
-                            setTurnstileSecretInput('');
-                          }}
-                          className={`h-9 px-2.5 rounded-md border text-xs inline-flex items-center gap-1 shrink-0 ${
-                            clearTurnstileSecret
-                              ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'
-                          }`}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div>
+                        <label className="block text-slate-500 dark:text-slate-400 mb-1">Site Key（客户端公钥）</label>
+                        <input
+                          type="text"
+                          value={config.turnstileSiteKey || ''}
+                          onChange={(e) => setConfig({ ...config, turnstileSiteKey: e.target.value })}
+                          placeholder="0x4AAAAAAA..."
+                          className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                          Secret Key（服务端密钥）{' '}
+                          {config.hasTurnstileSecret && !clearTurnstileSecret && (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                              (已保存 {config.turnstileSecretPreview || '****'})
+                            </span>
+                          )}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="password"
+                            value={turnstileSecretInput}
+                            onChange={(e) => {
+                              setTurnstileSecretInput(e.target.value);
+                              if (e.target.value) setClearTurnstileSecret(false);
+                            }}
+                            placeholder={config.hasTurnstileSecret ? '留空则保留现有密钥' : '0x4AAAAAAA...'}
+                            className="flex-1 h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                          />
+                          {config.hasTurnstileSecret && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setClearTurnstileSecret((v) => !v);
+                                setTurnstileSecretInput('');
+                              }}
+                              className={`h-9 px-2.5 rounded-md border text-xs inline-flex items-center gap-1 shrink-0 ${
+                                clearTurnstileSecret
+                                  ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {clearTurnstileSecret ? '待清除' : '清除'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-slate-500 dark:text-slate-400 mb-1">触发模式</label>
+                        <select
+                          value={config.turnstileMode || 'always'}
+                          onChange={(e) => setConfig({ ...config, turnstileMode: e.target.value as 'always' | 'after_failures' })}
+                          className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          {clearTurnstileSecret ? '待清除' : '清除'}
-                        </button>
-                      )}
+                          <option value="always">每次登录均验证（推荐）</option>
+                          <option value="after_failures">仅登录失败后触发（找回密码始终触发）</option>
+                        </select>
+                      </div>
                     </div>
+                  </>
+                ) : (
+                  <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                    当前为「仅混淆矢量验证码」模式，无需配置 Cloudflare Turnstile 的 Site Key 或 Secret Key。
                   </div>
-                  <div>
-                    <label className="block text-slate-500 dark:text-slate-400 mb-1">触发模式</label>
-                    <select
-                      value={config.turnstileMode || 'always'}
-                      onChange={(e) => setConfig({ ...config, turnstileMode: e.target.value as 'always' | 'after_failures' })}
-                      className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="always">每次登录均验证（推荐）</option>
-                      <option value="after_failures">仅登录失败后触发（找回密码始终触发）</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 dark:text-slate-400 mb-1">组件外观主题</label>
-                    <select
-                      value={config.turnstileTheme || 'auto'}
-                      onChange={(e) => setConfig({ ...config, turnstileTheme: e.target.value as 'auto' | 'light' | 'dark' })}
-                      className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="auto">跟随系统 (Auto)</option>
-                      <option value="light">浅色 (Light)</option>
-                      <option value="dark">深色 (Dark)</option>
-                    </select>
-                  </div>
-                </div>
+                )}
 
                 <div className="flex justify-end pt-1">
                   <button
@@ -882,24 +1064,24 @@ export const SecurityView: React.FC = () => {
                     className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {savingPolicy ? '保存中...' : '保存 Turnstile 设置'}
+                    {savingPolicy ? '保存中...' : '保存验证策略'}
                   </button>
                 </div>
               </div>
             </form>
           )}
 
-          {/* TLS + Admin Credentials */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-              <h3 className="text-sm font-semibold">HTTPS / TLS 证书热管理</h3>
-              <div className="text-xs text-slate-500 dark:text-slate-400 font-mono space-y-1.5">
-                <div>HTTPS 端口: {tls?.httpsListening ? `:${tls.httpsPort} (已监听)` : '未开启'}</div>
-                <div>证书目录: {tls?.certDir || '/certs'}</div>
-                <div>当前状态: {tls?.hasCert ? `有效（剩余 ${tls.daysRemaining ?? '-'} 天）` : '未加载证书'}</div>
-                {tls?.subject && <div>主体 CN: {tls.subject}</div>}
+          {/* Sub-card: HTTPS / TLS */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">HTTPS / TLS 证书热管理</h3>
+                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1.5 space-y-1">
+                  <div>HTTPS 端口: {tls?.httpsListening ? `:${tls.httpsPort} (已监听)` : '未开启'} · 证书目录: {tls?.certDir || '/certs'}</div>
+                  <div>当前状态: {tls?.hasCert ? `有效（剩余 ${tls.daysRemaining ?? '-'} 天）` : '未加载证书'}{tls?.subject ? ` · CN=${tls.subject}` : ''}</div>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2 pt-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => void reloadTls()}
@@ -916,333 +1098,364 @@ export const SecurityView: React.FC = () => {
                 </button>
               </div>
             </div>
+            <p className="text-[11px] text-slate-400">
+              管理员与子用户的用户名、密码修改及重置口令已统一收口至「用户与权限」页面。
+            </p>
+          </div>
+        </div>
+      )}
 
-            <form
-              onSubmit={changeCredentials}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
+      {/* ==================== TAB 3: SMTP 邮件 ==================== */}
+      {tab === 'smtp' && (
+        <div className="space-y-5">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              {smtpConfigured ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+              ) : (
+                <AlertCircle className="w-5 h-5 text-amber-500 shrink-0" />
+              )}
+              <div className="text-xs">
+                <div className="font-semibold">
+                  {smtpConfigured ? 'SMTP 邮件服务已就绪' : 'SMTP 邮件服务尚未启用或配置不完整'}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  用于用户自助注册邮箱验证、修改绑定邮箱验证码发送及密码安全通知
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadSmtp()}
+              className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs inline-flex items-center gap-1.5"
             >
-              <h3 className="text-sm font-semibold flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-slate-500" />
-                修改管理员用户名与密码
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <RefreshCw className="w-3.5 h-3.5" /> 刷新
+            </button>
+          </div>
+
+          <form onSubmit={saveSmtpConfig} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-semibold">系统 SMTP 发信服务器</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  密码仅在服务端保存并脱敏展示，不会下发至前端浏览器
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
                 <input
-                  type="password"
-                  placeholder="当前密码 *"
-                  value={pwdForm.currentPassword}
-                  onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })}
-                  className="h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  type="checkbox"
+                  checked={smtp.enabled}
+                  onChange={(e) => setSmtp({ ...smtp, enabled: e.target.checked })}
+                  className="w-4 h-4 rounded accent-blue-600"
                 />
+                <span>启用 SMTP 邮件服务</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+              <div className="sm:col-span-2 lg:col-span-2">
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">SMTP 服务器主机 (Host)</label>
                 <input
                   type="text"
-                  placeholder="新用户名（可选，留空保持不变）"
-                  value={pwdForm.newUsername}
-                  onChange={(e) => setPwdForm({ ...pwdForm, newUsername: e.target.value })}
-                  className="h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <input
-                  type="password"
-                  placeholder="新密码 (至少 8 位，可选)"
-                  value={pwdForm.newPassword}
-                  onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
-                  className="h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <input
-                  type="password"
-                  placeholder="确认新密码"
-                  value={pwdForm.confirmPassword}
-                  onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
-                  className="h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  value={smtp.host}
+                  onChange={(e) => setSmtp({ ...smtp, host: e.target.value })}
+                  placeholder="smtp.qq.com 或 smtp.gmail.com"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                 />
               </div>
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  更新凭据后将自动吊销其他活跃会话
-                </span>
-                <button
-                  type="submit"
-                  className="h-8 px-3.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium"
-                >
-                  更新凭据
-                </button>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">端口 (Port)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={smtp.port}
+                  onChange={(e) => setSmtp({ ...smtp, port: Number(e.target.value) || 465 })}
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
+                />
               </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== TAB 2: OAUTH / OIDC SSO ==================== */}
-      {tab === 'oauth' && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Provider list */}
-            <div className="lg:col-span-4 space-y-2">
-              {OAUTH_PROVIDER_META.map((meta) => {
-                const cfg = oauthProviders.find((p) => p.provider === meta.id);
-                const active = selectedProvider === meta.id;
-                return (
-                  <button
-                    key={meta.id}
-                    type="button"
-                    onClick={() => selectOAuthProvider(meta.id)}
-                    className={`w-full text-left rounded-lg border p-3.5 transition-colors ${
-                      active
-                        ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/25'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{meta.label}</span>
-                      <span
-                        className={`text-[11px] font-mono px-1.5 py-0.5 rounded ${
-                          cfg?.enabled
-                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {cfg?.enabled ? '已启用' : '未启用'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">{meta.desc}</p>
-                    <div className="mt-2 flex items-center gap-3 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      <span>{meta.badge}</span>
-                      <span>已绑定 {cfg?.boundCount ?? 0}</span>
-                      {cfg?.envManaged && <span className="text-amber-600 dark:text-amber-400">ENV 托管</span>}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Provider Config Form */}
-            <form
-              onSubmit={saveOAuthProvider}
-              className="lg:col-span-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-                <div>
-                  <h3 className="text-sm font-semibold">
-                    {OAUTH_PROVIDER_META.find((m) => m.id === selectedProvider)?.label} 配置
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    密钥使用 AES-256-GCM 加密落盘；严格模式仅允许显式绑定过的账号登录，禁止按邮箱自动匹配
-                  </p>
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">SMTP 用户名</label>
+                <input
+                  type="text"
+                  value={smtp.username}
+                  onChange={(e) => setSmtp({ ...smtp, username: e.target.value })}
+                  placeholder="noreply@example.com"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                  密码 / 授权码{' '}
+                  {smtp.hasPassword && !clearSmtpPassword && (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                      (已保存 {smtp.passwordPreview || '****'})
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={smtpPassword}
+                  onChange={(e) => {
+                    setSmtpPassword(e.target.value);
+                    if (e.target.value) setClearSmtpPassword(false);
+                  }}
+                  placeholder={smtp.hasPassword ? '留空保持原密码' : '输入 SMTP 密码或授权码'}
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div className="flex items-end gap-4 pb-2">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={oauthForm.enabled}
-                    onChange={(e) => setOauthForm({ ...oauthForm, enabled: e.target.checked })}
+                    checked={smtp.secure}
+                    onChange={(e) => setSmtp({ ...smtp, secure: e.target.checked })}
                     className="w-4 h-4 rounded accent-blue-600"
                   />
-                  <span>启用该提供商</span>
+                  <span>SSL / TLS (465)</span>
                 </label>
+                {smtp.hasPassword && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-amber-600 dark:text-amber-400">
+                    <input
+                      type="checkbox"
+                      checked={clearSmtpPassword}
+                      onChange={(e) => setClearSmtpPassword(e.target.checked)}
+                      className="w-4 h-4 rounded accent-amber-600"
+                    />
+                    <span>清除密码</span>
+                  </label>
+                )}
               </div>
+              <div className="sm:col-span-2 lg:col-span-2">
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">发件人邮箱 (From Address)</label>
+                <input
+                  type="email"
+                  value={smtp.fromAddress}
+                  onChange={(e) => setSmtp({ ...smtp, fromAddress: e.target.value })}
+                  placeholder="noreply@example.com（留空则默认使用用户名）"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">发件人名称</label>
+                <input
+                  type="text"
+                  value={smtp.fromName}
+                  onChange={(e) => setSmtp({ ...smtp, fromName: e.target.value })}
+                  placeholder="NetPulse"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+            </div>
 
-              {/* Callback URI banner */}
-              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <span className="text-slate-500 dark:text-slate-400 mr-2">回调地址 (Callback URI):</span>
-                  <code className="font-mono text-blue-600 dark:text-blue-400 break-all">{currentCallbackUri}</code>
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2 text-xs flex-1 min-w-[260px]">
+                <input
+                  type="email"
+                  value={smtpTestTo}
+                  onChange={(e) => setSmtpTestTo(e.target.value)}
+                  placeholder="输入测试收件邮箱（保存后点击测试）"
+                  className="flex-1 max-w-xs h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
                 <button
                   type="button"
-                  onClick={() => void copyText('oauth-cb', currentCallbackUri)}
-                  className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs inline-flex items-center gap-1 shrink-0"
+                  disabled={testingSmtp}
+                  onClick={() => void testSmtpSend()}
+                  className="h-9 px-3.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1.5"
                 >
-                  {copiedKey === 'oauth-cb' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedKey === 'oauth-cb' ? '已复制' : '复制'}
+                  <Send className="w-3.5 h-3.5" />
+                  {testingSmtp ? '发送中...' : '发送测试邮件'}
                 </button>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">Client ID</label>
-                  <input
-                    type="text"
-                    value={oauthForm.clientId}
-                    onChange={(e) => setOauthForm({ ...oauthForm, clientId: e.target.value })}
-                    placeholder="填写 Wimotek OAuth Client ID"
-                    className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                    Client Secret{' '}
-                    {(currentProviderObj?.hasClientSecret || currentProviderObj?.hasSecret) && (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-mono">
-                        (已保存 {currentProviderObj.secretPreview || '****'}，留空保持不变)
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    type="password"
-                    value={oauthForm.clientSecret}
-                    onChange={(e) => setOauthForm({ ...oauthForm, clientSecret: e.target.value })}
-                    placeholder="留空则不修改已有密钥"
-                    className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">OIDC Issuer URL</label>
-                  <input
-                    type="url"
-                    value={oauthForm.issuerUrl}
-                    onChange={(e) => setOauthForm({ ...oauthForm, issuerUrl: e.target.value })}
-                    placeholder="https://auth.wimotek.com"
-                    className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">自定义 Redirect URI（可选）</label>
-                  <input
-                    type="url"
-                    value={oauthForm.redirectUri}
-                    onChange={(e) => setOauthForm({ ...oauthForm, redirectUri: e.target.value })}
-                    placeholder={currentCallbackUri}
-                    className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-slate-500 dark:text-slate-400 mb-1">管理员邮箱（可选）</label>
-                  <input
-                    type="email"
-                    value={oauthForm.adminEmail}
-                    onChange={(e) => setOauthForm({ ...oauthForm, adminEmail: e.target.value })}
-                    placeholder="admin@example.com"
-                    className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-                <div className="sm:col-span-2 flex flex-wrap gap-5 pt-1">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={oauthForm.restrictToBoundOnly}
-                      onChange={(e) => setOauthForm({ ...oauthForm, restrictToBoundOnly: e.target.checked })}
-                      className="w-4 h-4 rounded accent-blue-600"
-                    />
-                    <span>仅允许已绑定本地账号登录</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={oauthForm.allowNewUserRegistration}
-                      onChange={(e) => setOauthForm({ ...oauthForm, allowNewUserRegistration: e.target.checked })}
-                      className="w-4 h-4 rounded accent-blue-600"
-                    />
-                    <span>允许首次 OAuth 登录时自助注册新用户</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={oauthForm.directLogin}
-                      onChange={(e) => setOauthForm({ ...oauthForm, directLogin: e.target.checked })}
-                      className="w-4 h-4 rounded accent-blue-600"
-                    />
-                    <span>登录页自动跳转 OIDC (Direct Login)</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  disabled={linkingOAuth}
-                  onClick={() => void verifyAndLinkOAuthProvider()}
-                  className="h-9 px-3.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  {linkingOAuth ? '校验中...' : '校验并一键启用'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingOAuth}
-                  className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {savingOAuth ? '保存中...' : '保存配置'}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* Bound Wimotek OAuth Accounts Table */}
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
-                Wimotek OAuth 已绑定账号 ({oauthBindings.filter((b) => b.provider === 'wimotek').length})
-              </h3>
               <button
-                type="button"
-                onClick={() => void loadOAuth('wimotek')}
-                className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                type="submit"
+                disabled={savingSmtp}
+                className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
               >
-                <RefreshCw className="w-3.5 h-3.5" /> 刷新
+                <Save className="w-3.5 h-3.5" />
+                {savingSmtp ? '保存中...' : '保存 SMTP 配置'}
               </button>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-                  <tr>
-                    <th className="py-2.5 px-4 font-medium">提供商</th>
-                    <th className="py-2.5 px-4 font-medium">Wimotek 身份 (Email / Subject)</th>
-                    <th className="py-2.5 px-4 font-medium">本地映射账号</th>
-                    <th className="py-2.5 px-4 font-medium">绑定时间 / 最近登录</th>
-                    <th className="py-2.5 px-4 font-medium text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {oauthBindings.filter((b) => b.provider === 'wimotek').length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-400">
-                        暂无已绑定的 Wimotek OAuth 账号
-                      </td>
-                    </tr>
-                  ) : (
-                    oauthBindings
-                      .filter((b) => b.provider === 'wimotek')
-                      .map((b) => (
-                      <tr key={b.id}>
-                        <td className="py-2.5 px-4 font-mono uppercase">{b.provider}</td>
-                        <td className="py-2.5 px-4">
-                          <div className="font-medium">{b.displayName || b.email || b.subject}</div>
-                          <div className="text-[11px] font-mono text-slate-500">{b.email || b.subject}</div>
-                        </td>
-                        <td className="py-2.5 px-4 font-mono">
-                          {b.linkedUsername || 'admin'}
-                          {b.role && <span className="ml-1.5 text-[11px] text-slate-400">({b.role})</span>}
-                        </td>
-                        <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500">
-                          <div>{b.boundAt ? new Date(b.boundAt).toLocaleString() : '-'}</div>
-                          {b.lastLoginAt && (
-                            <div className="text-[11px]">最近: {new Date(b.lastLoginAt).toLocaleString()}</div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void unbindOAuthAccount(b)}
-                            className="h-7 px-2.5 rounded border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center gap-1"
-                          >
-                            <Unlink className="w-3 h-3" /> 解绑
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          </form>
         </div>
       )}
 
-      {/* ==================== TAB 3: OPTIONAL REDIS BACKEND ==================== */}
+      {/* ==================== TAB 4: OAUTH / SSO (Provider Config Only) ==================== */}
+      {tab === 'oauth' && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600 dark:text-slate-300">
+              此处仅配置 Wimotek OAuth / OIDC 提供商参数；本地账号的 OAuth 绑定与解绑已迁至「用户与权限」页面统一管理。
+            </span>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('users')}
+                className="h-7 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1.5"
+              >
+                <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                前往用户列表管理绑定
+              </button>
+            )}
+          </div>
+
+          <form
+            onSubmit={saveOAuthProvider}
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-semibold">Wimotek OAuth / OIDC 配置</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  密钥使用 AES-256-GCM 加密落盘；严格模式仅允许显式绑定过的账号登录
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={oauthForm.enabled}
+                  onChange={(e) => setOauthForm({ ...oauthForm, enabled: e.target.checked })}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                <span>启用该提供商</span>
+              </label>
+            </div>
+
+            <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <span className="text-slate-500 dark:text-slate-400 mr-2">回调地址 (Callback URI):</span>
+                <code className="font-mono text-blue-600 dark:text-blue-400 break-all">{currentCallbackUri}</code>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyText('oauth-cb', currentCallbackUri)}
+                className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs inline-flex items-center gap-1 shrink-0"
+              >
+                {copiedKey === 'oauth-cb' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'oauth-cb' ? '已复制' : '复制'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">Client ID</label>
+                <input
+                  type="text"
+                  value={oauthForm.clientId}
+                  onChange={(e) => setOauthForm({ ...oauthForm, clientId: e.target.value })}
+                  placeholder="填写 Wimotek OAuth Client ID"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                  Client Secret{' '}
+                  {(currentProviderObj?.hasClientSecret || currentProviderObj?.hasSecret) && (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                      (已保存 {currentProviderObj.secretPreview || '****'})
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={oauthForm.clientSecret}
+                  onChange={(e) => setOauthForm({ ...oauthForm, clientSecret: e.target.value })}
+                  placeholder="留空则不修改已有密钥"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">OIDC Issuer URL</label>
+                <input
+                  type="url"
+                  value={oauthForm.issuerUrl}
+                  onChange={(e) => setOauthForm({ ...oauthForm, issuerUrl: e.target.value })}
+                  placeholder="https://auth.wimotek.com"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">自定义 Redirect URI（可选）</label>
+                <input
+                  type="url"
+                  value={oauthForm.redirectUri}
+                  onChange={(e) => setOauthForm({ ...oauthForm, redirectUri: e.target.value })}
+                  placeholder={currentCallbackUri}
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">管理员邮箱（可选）</label>
+                <input
+                  type="email"
+                  value={oauthForm.adminEmail}
+                  onChange={(e) => setOauthForm({ ...oauthForm, adminEmail: e.target.value })}
+                  placeholder="admin@example.com"
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2 flex flex-wrap gap-5 pt-1">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={oauthForm.restrictToBoundOnly}
+                    onChange={(e) => setOauthForm({ ...oauthForm, restrictToBoundOnly: e.target.checked })}
+                    className="w-4 h-4 rounded accent-blue-600"
+                  />
+                  <span>仅允许已绑定本地账号登录</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={oauthForm.allowNewUserRegistration}
+                    onChange={(e) => setOauthForm({ ...oauthForm, allowNewUserRegistration: e.target.checked })}
+                    className="w-4 h-4 rounded accent-blue-600"
+                  />
+                  <span>允许首次 OAuth 登录时自助注册新用户</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={oauthForm.directLogin}
+                    onChange={(e) => setOauthForm({ ...oauthForm, directLogin: e.target.checked })}
+                    className="w-4 h-4 rounded accent-blue-600"
+                  />
+                  <span>登录页自动跳转 OIDC (Direct Login)</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={linkingOAuth}
+                onClick={() => void verifyAndLinkOAuthProvider()}
+                className="h-9 px-3.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                {linkingOAuth ? '校验中...' : '校验并一键启用'}
+              </button>
+              <button
+                type="submit"
+                disabled={savingOAuth}
+                className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingOAuth ? '保存中...' : '保存配置'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== TAB 5: 备份与迁移 ==================== */}
+      {tab === 'migration' && (
+        <BackupMigrationPanel onNotify={notify} onNavigate={onNavigate} />
+      )}
+
+      {/* ==================== TAB 6: REDIS 后端 ==================== */}
       {tab === 'redis' && (
         <div className="space-y-5">
-          {/* Status Banner */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               {redisStatus?.connected ? (
@@ -1338,7 +1551,6 @@ export const SecurityView: React.FC = () => {
                   className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
                 />
               </div>
-
               <div>
                 <label className="block text-slate-500 dark:text-slate-400 mb-1">ACL 用户名（可选）</label>
                 <input

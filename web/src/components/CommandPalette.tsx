@@ -111,8 +111,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'nav-terminal', group: '页面导航', label: '终端与快捷命令', hint: 'WebSSH、本机 Shell、容器 Exec、命令片段', icon: TerminalIcon, onSelect: () => onNavigate('terminal') },
       { id: 'nav-dns', group: '页面导航', label: 'DNS 解析同步', hint: '8 大服务商、域名、解析记录、DDNS 规则', icon: Globe, onSelect: () => onNavigate('dns') },
       { id: 'nav-cloud', group: '页面导航', label: '多云与 OCI', hint: 'AWS / 阿里云 / GCP / Oracle ARM 抢机', icon: Cloud, onSelect: () => onNavigate('cloud') },
-      { id: 'nav-ops', group: '页面导航', label: '监控与自动化', hint: '拨测、Cron 计划任务、告警、备份、MCP', icon: Activity, onSelect: () => onNavigate('ops') },
-      { id: 'nav-security', group: '页面导航', label: '安全与入口设置', hint: '安全入口、TLS、Wimotek OAuth、防爆破、审计', icon: Shield, onSelect: () => onNavigate('security') },
+      { id: 'nav-ops', group: '页面导航', label: '监控与自动化', hint: '拨测、Cron 计划任务、告警、备份与迁移、MCP', icon: Activity, onSelect: () => onNavigate('ops') },
+      { id: 'nav-security', group: '页面导航', label: '设置', hint: '基础设置、安全入口、Turnstile、SMTP、OAuth、备份与迁移、Redis', icon: Shield, onSelect: () => onNavigate('security') },
 
       {
         id: 'dir-openresty',

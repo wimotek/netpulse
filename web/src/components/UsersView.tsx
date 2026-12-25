@@ -10,10 +10,14 @@ import {
   X,
   Check,
   Copy,
+  Link2,
+  Unlink,
+  Mail,
+  CheckCircle2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildDefaultPermissions, PERMISSION_MODULES, roleLabel } from '../lib/permissions';
-import type { AuthStatus, ManagedUserItem, UserPermissionsMap, UserRole } from '../types';
+import type { AuthStatus, BoundOAuthAccountItem, ManagedUserItem, UserPermissionsMap, UserRole } from '../types';
 import { FloatingNotice } from './FloatingNotice';
 
 interface UsersViewProps {
@@ -24,6 +28,7 @@ interface UserFormState {
   id: string;
   username: string;
   email: string;
+  originalEmail: string;
   displayName: string;
   role: UserRole;
   enabled: boolean;
@@ -36,6 +41,7 @@ function emptyForm(role: UserRole = 'operator'): UserFormState {
     id: '',
     username: '',
     email: '',
+    originalEmail: '',
     displayName: '',
     role,
     enabled: true,
@@ -54,13 +60,27 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
   const [resetResult, setResetResult] = useState<{ username: string; token: string; expiresAt: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
 
+  // OAuth bindings (moved from SecurityView into UsersView)
+  const [oauthBindings, setOauthBindings] = useState<BoundOAuthAccountItem[]>([]);
+  const [bindTargetUser, setBindTargetUser] = useState<ManagedUserItem | null>(null);
+  const [bindForm, setBindForm] = useState({ subject: '', email: '', displayName: '' });
+
+  // Email change verification code state
+  const [emailVerifyCode, setEmailVerifyCode] = useState('');
+  const [sendingEmailCode, setSendingEmailCode] = useState(false);
+  const [confirmingEmailCode, setConfirmingEmailCode] = useState(false);
+
   const isAdmin = !authStatus?.role || authStatus.role === 'admin';
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<{ users?: ManagedUserItem[] }>('/api/users');
-      setUsers(res.users || []);
+      const [usersRes, oauthRes] = await Promise.all([
+        apiRequest<{ users?: ManagedUserItem[] }>('/api/users'),
+        apiRequest<{ bindings?: BoundOAuthAccountItem[]; boundAccounts?: BoundOAuthAccountItem[] }>('/api/security/oauth').catch(() => ({ bindings: [] as BoundOAuthAccountItem[], boundAccounts: [] as BoundOAuthAccountItem[] })),
+      ]);
+      setUsers(usersRes.users || []);
+      setOauthBindings((oauthRes.bindings || oauthRes.boundAccounts || []).filter((b: BoundOAuthAccountItem) => b.provider === 'wimotek'));
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : '加载用户列表失败' });
     } finally {
@@ -100,11 +120,13 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
     setBusy(true);
     try {
       if (editing.id) {
+        const emailChanged = editing.email.trim().toLowerCase() !== editing.originalEmail.trim().toLowerCase();
         await apiRequest(`/api/users/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
           body: JSON.stringify({
             username: editing.username.trim(),
             email: editing.email.trim(),
+            emailCode: emailChanged ? emailVerifyCode.trim() : undefined,
             displayName: editing.displayName.trim(),
             role: editing.role,
             enabled: editing.enabled,
@@ -112,6 +134,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
             permissions: editing.permissions,
           }),
         });
+        setEmailVerifyCode('');
         setFeedback({ type: 'success', text: `已更新用户 ${editing.username} 的资料与权限` });
       } else {
         await apiRequest('/api/users', {
@@ -185,6 +208,91 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : '生成重置口令失败' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleBindOAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bindTargetUser) return;
+    setBusy(true);
+    try {
+      await apiRequest('/api/security/oauth/bindings', {
+        method: 'POST',
+        body: JSON.stringify({
+          userId: bindTargetUser.id,
+          provider: 'wimotek',
+          subject: bindForm.subject.trim() || bindForm.email.trim(),
+          email: bindForm.email.trim(),
+          displayName: bindForm.displayName.trim() || bindTargetUser.displayName || bindTargetUser.username,
+        }),
+      });
+      setFeedback({ type: 'success', text: `已为用户 ${bindTargetUser.username} 绑定 Wimotek OAuth 身份` });
+      setBindTargetUser(null);
+      setBindForm({ subject: '', email: '', displayName: '' });
+      await loadUsers();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : '绑定 OAuth 账号失败' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnbindOAuth = async (binding: BoundOAuthAccountItem) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/security/oauth/bindings/${encodeURIComponent(binding.id)}`, {
+        method: 'DELETE',
+      });
+      setFeedback({ type: 'success', text: `已解绑 Wimotek OAuth (${binding.email || binding.subject})` });
+      await loadUsers();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : '解绑失败' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendEmailChangeCode = async () => {
+    if (!editing?.id || !editing.email.trim()) {
+      setFeedback({ type: 'error', text: '请先输入新邮箱地址' });
+      return;
+    }
+    setSendingEmailCode(true);
+    try {
+      const res = await apiRequest<{ message?: string }>(
+        `/api/users/${encodeURIComponent(editing.id)}/email-change/send-code`,
+        { method: 'POST', body: JSON.stringify({ email: editing.email.trim() }) }
+      );
+      setFeedback({ type: 'success', text: res.message || '验证码已发送至新邮箱' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : '发送验证码失败' });
+    } finally {
+      setSendingEmailCode(false);
+    }
+  };
+
+  const handleConfirmEmailChange = async () => {
+    if (!editing?.id || !editing.email.trim() || !emailVerifyCode.trim()) {
+      setFeedback({ type: 'error', text: '请填写新邮箱和验证码' });
+      return;
+    }
+    setConfirmingEmailCode(true);
+    try {
+      const res = await apiRequest<{ message?: string }>(
+        `/api/users/${encodeURIComponent(editing.id)}/email-change/confirm`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: editing.email.trim(), code: emailVerifyCode.trim() }),
+        }
+      );
+      setEditing({ ...editing, originalEmail: editing.email.trim().toLowerCase() });
+      setEmailVerifyCode('');
+      setFeedback({ type: 'success', text: res.message || '邮箱已验证并更新' });
+      await loadUsers();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : '验证邮箱失败' });
+    } finally {
+      setConfirmingEmailCode(false);
     }
   };
 
@@ -307,6 +415,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
             <tr>
               <th className="py-2.5 px-4 font-medium">用户名 / 姓名</th>
               <th className="py-2.5 px-3 font-medium">邮箱</th>
+              <th className="py-2.5 px-3 font-medium">OAuth 绑定</th>
               <th className="py-2.5 px-3 font-medium">角色</th>
               <th className="py-2.5 px-3 font-medium">模块权限</th>
               <th className="py-2.5 px-3 font-medium">状态</th>
@@ -315,7 +424,14 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-            {users.map((u) => (
+            {users.map((u) => {
+              const userBindings = oauthBindings.filter(
+                (b) =>
+                  (b.userId && b.userId === u.id) ||
+                  (b.linkedUserId && b.linkedUserId === u.id) ||
+                  (b.linkedUsername && b.linkedUsername === u.username)
+              );
+              return (
               <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                 <td className="py-2.5 px-4">
                   <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -328,7 +444,52 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                   </div>
                   {u.displayName && <div className="text-[11px] text-slate-400">{u.displayName}</div>}
                 </td>
-                <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">{u.email || '-'}</td>
+                <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
+                  <div className="flex items-center gap-1.5">
+                    <span>{u.email || '-'}</span>
+                    {u.email && u.emailVerified && (
+                      <span title="邮箱已验证" className="text-emerald-600 dark:text-emerald-400 shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td className="py-2.5 px-3">
+                  {userBindings.length > 0 ? (
+                    <div className="space-y-1">
+                      {userBindings.map((b) => (
+                        <div key={b.id} className="flex items-center gap-1.5 text-[11px]">
+                          <span className="font-mono text-blue-600 dark:text-blue-400 truncate max-w-[140px]" title={b.email || b.subject}>
+                            {b.email || b.subject}
+                          </span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleUnbindOAuth(b)}
+                              className="text-red-500 hover:underline inline-flex items-center gap-0.5 shrink-0"
+                            >
+                              <Unlink className="w-3 h-3" /> 解绑
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : isAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBindTargetUser(u);
+                        setBindForm({ subject: u.email || '', email: u.email || '', displayName: u.displayName || '' });
+                      }}
+                      className="text-[11px] text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1"
+                    >
+                      <Link2 className="w-3 h-3" /> 绑定 Wimotek
+                    </button>
+                  ) : (
+                    <span className="text-slate-400">未绑定</span>
+                  )}
+                </td>
                 <td className="py-2.5 px-3 whitespace-nowrap">
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium ${
@@ -359,21 +520,23 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                     <>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setEmailVerifyCode('');
                           setEditing({
                             id: u.id,
                             username: u.username,
                             email: u.email || '',
+                            originalEmail: u.email || '',
                             displayName: u.displayName || '',
                             role: u.role,
                             enabled: u.enabled !== false,
                             password: '',
                             permissions: { ...buildDefaultPermissions(u.role), ...(u.permissions || {}) },
-                          })
-                        }
+                          });
+                        }}
                         className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
                       >
-                        <Edit3 className="w-3 h-3" /> 编辑权限
+                        <Edit3 className="w-3 h-3" /> 编辑
                       </button>
                       <button
                         type="button"
@@ -407,10 +570,11 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
             {users.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-slate-400">
+                <td colSpan={8} className="py-10 text-center text-slate-400">
                   {loading ? '正在加载用户列表...' : '暂无可管理的用户'}
                 </td>
               </tr>
@@ -456,7 +620,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                 />
               </div>
               <div>
-                <label className="block text-slate-500 mb-1">绑定邮箱（用于忘记密码找回）</label>
+                <label className="block text-slate-500 mb-1">绑定邮箱（修改时需验证码校验）</label>
                 <input
                   type="email"
                   value={editing.email}
@@ -464,6 +628,35 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                   placeholder="alice@example.com"
                   className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                 />
+                {editing.id && editing.email.trim() && editing.email.trim().toLowerCase() !== editing.originalEmail.trim().toLowerCase() && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={emailVerifyCode}
+                      onChange={(e) => setEmailVerifyCode(e.target.value)}
+                      placeholder="6 位邮箱验证码"
+                      maxLength={6}
+                      className="w-32 h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={sendingEmailCode}
+                      onClick={() => void handleSendEmailChangeCode()}
+                      className="h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] inline-flex items-center gap-1"
+                    >
+                      <Mail className="w-3 h-3" />
+                      {sendingEmailCode ? '发送中...' : '发送验证码'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={confirmingEmailCode || !emailVerifyCode.trim()}
+                      onClick={() => void handleConfirmEmailChange()}
+                      className="h-8 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px]"
+                    >
+                      {confirmingEmailCode ? '验证中...' : '验证并更换'}
+                    </button>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-slate-500 mb-1">
@@ -582,6 +775,72 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                 className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium"
               >
                 {busy ? '保存中...' : '保存用户与权限'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Bind Wimotek OAuth Identity Modal */}
+      {bindTargetUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleBindOAuth}
+            className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                绑定 Wimotek OAuth：{bindTargetUser.username}
+              </h3>
+              <button type="button" onClick={() => setBindTargetUser(null)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">Wimotek 邮箱 (Email)</label>
+              <input
+                type="email"
+                value={bindForm.email}
+                onChange={(e) => setBindForm({ ...bindForm, email: e.target.value })}
+                placeholder="user@wimotek.com"
+                className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">OIDC Subject ID（留空则使用邮箱作为标识）</label>
+              <input
+                type="text"
+                value={bindForm.subject}
+                onChange={(e) => setBindForm({ ...bindForm, subject: e.target.value })}
+                placeholder="sub-123456"
+                className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 mb-1">备注显示名（可选）</label>
+              <input
+                type="text"
+                value={bindForm.displayName}
+                onChange={(e) => setBindForm({ ...bindForm, displayName: e.target.value })}
+                placeholder={bindTargetUser.displayName || bindTargetUser.username}
+                className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setBindTargetUser(null)}
+                className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-8 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-medium"
+              >
+                {busy ? '绑定中...' : '确认绑定'}
               </button>
             </div>
           </form>
