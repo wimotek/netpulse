@@ -106,7 +106,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const [initOrForm, setInitOrForm] = useState({
     httpPort: 80,
     httpsPort: 443,
-    baseDir: '/data/openresty',
+    baseDir: '/opt/netpulse/data/openresty',
     hostMountDir: '',
     image: 'openresty/openresty:alpine',
   });
@@ -165,7 +165,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
     challengeType: 'dns' as 'dns' | 'http',
     dnsProviderId: '',
     webrootNodeId: nodeId,
-    webrootPath: '/data/openresty/sites',
+    webrootPath: '/opt/netpulse/data/openresty/sites',
     keyAlgorithm: 'ec-256',
     autoRenew: true,
     renewBeforeDays: 30,
@@ -286,7 +286,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
           ...prev,
           httpPort: orRes.status.httpPort || prev.httpPort,
           httpsPort: orRes.status.httpsPort || prev.httpsPort,
-          baseDir: orRes.status.baseDir || orRes.status.suggestedBaseDir || '/data/openresty',
+          baseDir: orRes.status.baseDir || orRes.status.suggestedBaseDir || '/opt/netpulse/data/openresty',
           hostMountDir: orRes.status.hostMountDir || (orRes.status.hostDataDir ? `${orRes.status.hostDataDir.replace(/\/$/, '')}/openresty` : ''),
           image: orRes.status.image || prev.image,
         }));
@@ -314,11 +314,11 @@ export const PanelView: React.FC<PanelViewProps> = ({
   // ==================== OpenResty & Websites ====================
 
   const openInitOpenRestyModal = () => {
-    const base = openresty?.baseDir || openresty?.suggestedBaseDir || '/data/openresty';
+    const base = openresty?.baseDir || openresty?.suggestedBaseDir || '/opt/netpulse/data/openresty';
     const guessedHost =
       openresty?.hostMountDir ||
-      (openresty?.hostDataDir && base.startsWith((openresty.dataDir || '/data').replace(/\/$/, '') + '/')
-        ? `${openresty.hostDataDir.replace(/\/$/, '')}${base.slice((openresty.dataDir || '/data').replace(/\/$/, '').length)}`
+      (openresty?.hostDataDir && base.startsWith((openresty.dataDir || '/opt/netpulse/data').replace(/\/$/, '') + '/')
+        ? `${openresty.hostDataDir.replace(/\/$/, '')}${base.slice((openresty.dataDir || '/opt/netpulse/data').replace(/\/$/, '').length)}`
         : '');
     setInitOrForm({
       httpPort: openresty?.httpPort || 80,
@@ -433,7 +433,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   };
 
   const openSiteModal = (site?: PanelWebsite) => {
-    const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
+    const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse/data/openresty';
     if (site) {
       setEditingSitePaths({
         rootDir: site.rootDir || `${baseDir}/sites/${site.primaryDomain}`,
@@ -1492,17 +1492,17 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-slate-500 mb-1">NetPulse 数据目录（推荐位于 ./data/openresty）</label>
+              <label className="block text-slate-500 mb-1">OpenResty 统一目录（1:1 对齐宿主机 /opt/netpulse/data/openresty）</label>
               <input
                 value={initOrForm.baseDir}
                 onChange={(e) => setInitOrForm({ ...initOrForm, baseDir: e.target.value })}
-                placeholder="/data/openresty"
+                placeholder="/opt/netpulse/data/openresty"
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
               />
             </div>
             <div>
               <label className="block text-slate-500 mb-1">
-                宿主机真实挂载路径（Docker 容器部署时自动识别，可手动覆盖）
+                宿主机真实挂载路径（1:1 挂载时与上方相同，留空自动探测）
               </label>
               <input
                 value={initOrForm.hostMountDir}
@@ -1511,7 +1511,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
               />
               <p className="text-[11px] text-slate-400 mt-1">
-                OpenResty 以 <span className="font-mono">network_mode: host</span> 启动时，Compose 将把该宿主机路径挂载到容器内 <span className="font-mono">/data/openresty</span>。
+                OpenResty 以 <span className="font-mono">network_mode: host</span> 启动时，Compose 将把该宿主机路径挂载到容器内 <span className="font-mono">/opt/netpulse/data/openresty</span>。
               </p>
             </div>
             <div>
@@ -1817,7 +1817,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(() => {
-                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
+                  const base = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse/data/openresty';
                   const domain = siteForm.primaryDomain.trim();
                   const targetRoot = editingSitePaths.rootDir || (domain ? `${base}/sites/${domain}` : `${base}/sites`);
                   const targetConf = editingSitePaths.confPath || (domain ? `${base}/conf/sites/${domain}.conf` : `${base}/conf/nginx.conf`);

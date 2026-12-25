@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -1502,9 +1503,9 @@ func (s *Server) handlePanelInstallApp(w http.ResponseWriter, r *http.Request) {
 	workDir := strings.TrimSpace(body.WorkDir)
 	if workDir == "" {
 		if tpl.ID == "openresty" {
-			workDir = "/data/openresty"
+			workDir = panel.DefaultOpenRestyBaseDir()
 		} else {
-			workDir = "/data/apps/" + instName
+			workDir = path.Join(panel.DefaultDataDir(), "apps", instName)
 		}
 	}
 	composeYAML := body.ComposeYAML

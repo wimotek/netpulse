@@ -29,8 +29,8 @@ const BOOKMARKS_KEY = 'netpulse_file_bookmarks_v1';
 
 const DEFAULT_BOOKMARKS: FileBookmarkItem[] = [
   { id: 'bm-root', label: '根目录', path: '/' },
-  { id: 'bm-openresty', label: 'OpenResty 配置', path: '/data/openresty' },
-  { id: 'bm-data', label: 'NetPulse 数据', path: '/data' },
+  { id: 'bm-openresty', label: 'OpenResty 配置', path: '/opt/netpulse/data/openresty' },
+  { id: 'bm-data', label: 'NetPulse 数据', path: '/opt/netpulse/data' },
   { id: 'bm-etc', label: '系统配置 /etc', path: '/etc' },
   { id: 'bm-logs', label: '系统日志', path: '/var/log' },
   { id: 'bm-opt', label: '应用目录 /opt', path: '/opt' },
@@ -94,10 +94,10 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
   compact = false,
 }) => {
   const [currentPath, setCurrentPath] = useState(
-    initialPath || (initialFilePath ? parentPath(initialFilePath) : '/data/openresty')
+    initialPath || (initialFilePath ? parentPath(initialFilePath) : '/opt/netpulse/data/openresty')
   );
   const [pathInput, setPathInput] = useState(
-    initialPath || (initialFilePath ? parentPath(initialFilePath) : '/data/openresty')
+    initialPath || (initialFilePath ? parentPath(initialFilePath) : '/opt/netpulse/data/openresty')
   );
   const [entries, setEntries] = useState<FileEntryItem[]>([]);
   const [loading, setLoading] = useState(true);

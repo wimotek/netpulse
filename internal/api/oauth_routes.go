@@ -20,6 +20,7 @@ var validUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 func (s *Server) registerPublicOAuthRoutes(r chi.Router) {
 	r.Get("/api/auth/oauth/providers", s.handleOAuthPublicProviders)
 	r.Get("/api/auth/oauth/{provider}/url", s.handleOAuthAuthorizeURL)
+	r.Get("/api/auth/oauth/{provider}/start", s.handleOAuthStart)
 	r.Get("/api/auth/oauth/pending-bind", s.handleOAuthGetPendingBind)
 	r.Post("/api/auth/oauth/complete-bind", s.handleOAuthCompleteBind)
 	r.Post("/api/auth/oauth/register-new", s.handleOAuthRegisterNew)
@@ -386,6 +387,61 @@ func (s *Server) handleOAuthAuthorizeURL(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"url": authURL, "callbackUri": cbURI})
 }
 
+// handleOAuthStart initiates a direct top-level HTTP 302 redirect to the OAuth provider.
+// Using direct browser navigation (instead of async fetch + location.assign) ensures
+// mobile browsers like Mobile Edge preserve user-gesture navigation and Set-Cookie headers.
+func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
+	setAuthNoCache(w)
+	provider := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "provider")))
+	q := r.URL.Query()
+	flow := "redirect"
+	if q.Get("flow") == "popup" {
+		flow = "popup"
+	}
+	sendStartErr := func(msg string) {
+		if flow == "popup" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(oauth.RenderPopupResultHTML(map[string]any{
+				"ok":       false,
+				"mode":     "login",
+				"provider": provider,
+				"error":    msg,
+			})))
+			return
+		}
+		http.Redirect(w, r, "/?local=1&oauth_error="+url.QueryEscape(msg), http.StatusFound)
+	}
+
+	if !oauth.IsValidProvider(provider) {
+		sendStartErr("不支持的 OAuth 登录提供商")
+		return
+	}
+	mode := "login"
+	if q.Get("mode") == "bind" {
+		mode = "bind"
+	}
+	returnTo := oauth.SanitizeReturnTo(q.Get("returnTo"))
+	actor := ""
+	if mode == "bind" {
+		tok, _ := extractAuthToken(r)
+		sess, valid := s.store.ValidateSession(tok)
+		if !valid {
+			sendStartErr("请先登录后再绑定第三方账号")
+			return
+		}
+		actor = sess.Username
+	}
+
+	authURL, _, err := s.oauth.CreateAuthorizationURL(
+		r.Context(), r, w, provider, mode, flow, returnTo, actor, q.Get("prompt"), q.Get("max_age"),
+	)
+	if err != nil {
+		sendStartErr(err.Error())
+		return
+	}
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request, forcedProvider string) {
 	setAuthNoCache(w)
 	provider := forcedProvider
@@ -482,7 +538,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request, for
 	// Strict login mode: never auto-match by email; require explicit (provider, subject) binding
 	matched, found := s.store.FindBoundOAuthAccount(provider, res.Identity.Subject)
 	if !found {
-		pb := s.oauth.CreatePendingBind(r, w, res.Identity, res.ReturnTo)
+		pb := s.oauth.CreatePendingBind(r, w, res.Identity, res.ReturnTo, res.Flow)
 		s.store.AppendAudit(store.AuditLogEntry{
 			Category: "auth",
 			Severity: "info",

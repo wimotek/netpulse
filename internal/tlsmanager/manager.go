@@ -76,7 +76,7 @@ type Manager struct {
 // New creates a new TLS Manager. Zero external OpenSSL binary required.
 func New(httpsPort int, dataDir, certDir, stagedDir, certFile, keyFile string, autoSelfSigned bool, defaultCN string, defaultDays int) *Manager {
 	if defaultCN == "" {
-		defaultCN = "netplus.local"
+		defaultCN = "netpulse.local"
 	}
 	if defaultDays < 30 || defaultDays > 3650 {
 		defaultDays = 825
@@ -156,7 +156,7 @@ func (m *Manager) Reload() error {
 func (m *Manager) GenerateSelfSigned(opts SelfSignedOptions) (Status, error) {
 	cn := strings.TrimSpace(opts.CommonName)
 	if cn == "" || !validHostPattern.MatchString(cn) {
-		cn = "netplus.local"
+		cn = "netpulse.local"
 	}
 	days := opts.Days
 	if days < 30 {
@@ -168,7 +168,7 @@ func (m *Manager) GenerateSelfSigned(opts SelfSignedOptions) (Status, error) {
 
 	dnsSet := map[string]struct{}{
 		"localhost":     {},
-		"netplus.local": {},
+		"netpulse.local": {},
 	}
 	if net.ParseIP(cn) == nil && validHostPattern.MatchString(cn) {
 		dnsSet[cn] = struct{}{}

@@ -26,7 +26,7 @@ import (
 	"github.com/wimotek/netpulse/internal/store"
 )
 
-const dnspodUserAgent = "NetPlus/1.0 (admin@netplus.local)"
+const dnspodUserAgent = "NetPulse/1.0 (admin@netpulse.local)"
 
 var (
 	cfASCIIRe      = regexp.MustCompile(`^[\x21-\x7E]+$`)

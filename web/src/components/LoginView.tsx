@@ -192,8 +192,8 @@ const COMPOSE_SNIPPET = `services:
       - "3000:3000"
       - "3443:3443"
     volumes:
-      - ./data:/data
-      - ./certs:/certs:ro`;
+      - /opt/netpulse:/opt/netpulse
+      - /var/run/docker.sock:/var/run/docker.sock`;
 
 export const LoginView: React.FC<LoginViewProps> = ({
   authStatus,
@@ -201,9 +201,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onChangeTheme,
   onLoginSuccess,
 }) => {
-  // Login modal visibility (never auto-pops on landing)
+  // Login modal visibility (never auto-pops on landing unless OAuth callback returns error/bind)
   const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset' | 'oauth_bind'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [captchaAnswer, setCaptchaAnswer] = useState('');
@@ -550,29 +550,291 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
+  interface PendingOAuthBind {
+    token: string;
+    provider: string;
+    subject: string;
+    email?: string;
+    displayName?: string;
+    preferredUsername?: string;
+    allowNewUserRegistration?: boolean;
+  }
+
   const [oauthRedirecting, setOauthRedirecting] = useState(false);
+  const [oauthPopupFallbackUrl, setOauthPopupFallbackUrl] = useState('');
+  const [pendingBind, setPendingBind] = useState<PendingOAuthBind | null>(null);
+  const [bindTab, setBindTab] = useState<'existing' | 'new'>('existing');
+  const [bindUsername, setBindUsername] = useState('');
+  const [bindPassword, setBindPassword] = useState('');
+  const [bindNewUsername, setBindNewUsername] = useState('');
+  const [bindNewEmail, setBindNewEmail] = useState('');
+  const [bindNewPassword, setBindNewPassword] = useState('');
+  const oauthPopupRef = useRef<Window | null>(null);
+  const oauthPollRef = useRef<number | null>(null);
+
+  const isInIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
 
   const wimotekEnabled = Boolean(
     authStatus.wimotekOAuth?.enabled ||
       (authStatus.oauthProviders || []).some((p) => (p.provider || p.id) === 'wimotek' && p.enabled)
   );
 
-  const handleWimotekLogin = async () => {
-    setOauthRedirecting(true);
+  const wimotekStartHref = '/api/auth/oauth/wimotek/start?mode=login&flow=redirect&returnTo=%2F';
+
+  const stopOAuthPolling = useCallback(() => {
+    if (oauthPollRef.current !== null) {
+      window.clearInterval(oauthPollRef.current);
+      oauthPollRef.current = null;
+    }
+  }, []);
+
+  const openPendingBindFlow = useCallback((pb: PendingOAuthBind) => {
+    setPendingBind(pb);
+    setBindTab('existing');
+    setBindUsername('');
+    setBindPassword('');
+    const suggestedUser =
+      (pb.preferredUsername || (pb.email ? pb.email.split('@')[0] : '') || '').replace(/[^a-zA-Z0-9._-]/g, '');
+    setBindNewUsername(suggestedUser);
+    setBindNewEmail(pb.email || '');
+    setBindNewPassword('');
     setErrorMsg('');
-    try {
-      const res = await apiRequest<{ url?: string; error?: string }>(
-        '/api/auth/oauth/wimotek/url?mode=login&flow=redirect&returnTo=%2F'
-      );
-      if (res.url) {
-        window.location.assign(res.url);
+    setSuccessMsg('');
+    setMode('oauth_bind');
+    setLoginModalOpen(true);
+  }, []);
+
+  // Reset redirecting state if mobile browser (e.g. Mobile Edge) restores page from bfcache
+  useEffect(() => {
+    const onPageShow = () => {
+      setOauthRedirecting(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
+
+  // Handle OAuth redirect callback query params (?oauth_error=... or ?oauth_bind=...)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oauthErr = params.get('oauth_error');
+    const oauthBindToken = params.get('oauth_bind');
+    if (!oauthErr && !oauthBindToken) return;
+
+    params.delete('oauth_error');
+    params.delete('oauth_bind');
+    params.delete('local');
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+
+    if (oauthErr) {
+      setMode('login');
+      setErrorMsg(oauthErr);
+      setSuccessMsg('');
+      setLoginModalOpen(true);
+      return;
+    }
+
+    if (oauthBindToken) {
+      setLoginModalOpen(true);
+      setMode('login');
+      void (async () => {
+        try {
+          const res = await apiRequest<{ ok?: boolean; pendingBind?: PendingOAuthBind }>(
+            `/api/auth/oauth/pending-bind?token=${encodeURIComponent(oauthBindToken)}`
+          );
+          if (res.pendingBind) {
+            openPendingBindFlow(res.pendingBind);
+          } else {
+            setErrorMsg('首次绑定会话已过期，请重新点击 Wimotek OAuth 登录');
+          }
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : '首次绑定会话已过期，请重新登录');
+        }
+      })();
+    }
+  }, [openPendingBindFlow]);
+
+  // Listen for exact-origin postMessage from OAuth popup window (used in iframe environments)
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (oauthPopupRef.current && event.source !== oauthPopupRef.current) return;
+      const data = event.data as {
+        type?: string;
+        ok?: boolean;
+        token?: string;
+        error?: string;
+        needsBinding?: boolean;
+        bindToken?: string;
+        pendingBind?: PendingOAuthBind;
+      } | null;
+      if (!data || (data.type !== 'NETPULSE_OAUTH_RESULT' && data.type !== 'NETPLUS_OAUTH_RESULT')) {
         return;
       }
-      setErrorMsg(res.error || '未能获取 Wimotek OAuth 授权地址');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '发起 Wimotek OAuth 登录失败');
-    } finally {
+      stopOAuthPolling();
+      oauthPopupRef.current = null;
       setOauthRedirecting(false);
+      setOauthPopupFallbackUrl('');
+
+      if (data.ok) {
+        if (data.token) {
+          setStoredToken(data.token);
+        }
+        setLoginModalOpen(false);
+        onLoginSuccess();
+        return;
+      }
+      if (data.needsBinding && data.pendingBind) {
+        openPendingBindFlow(data.pendingBind);
+        return;
+      }
+      setErrorMsg(data.error || 'Wimotek OAuth 授权未完成，请重试');
+    };
+    window.addEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      stopOAuthPolling();
+    };
+  }, [onLoginSuccess, openPendingBindFlow, stopOAuthPolling]);
+
+  const handleWimotekPopupLogin = async () => {
+    setOauthRedirecting(true);
+    setOauthPopupFallbackUrl('');
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await apiRequest<{ url?: string; error?: string }>(
+        '/api/auth/oauth/wimotek/url?mode=login&flow=popup&returnTo=%2F'
+      );
+      if (!res.url) {
+        setOauthRedirecting(false);
+        setErrorMsg(res.error || '未能获取 Wimotek OAuth 授权地址');
+        return;
+      }
+      const popup = window.open(res.url, 'netpulse_oauth', 'width=560,height=700');
+      if (!popup) {
+        setOauthRedirecting(false);
+        setOauthPopupFallbackUrl(res.url);
+        setErrorMsg('浏览器拦截了授权弹窗，请点击下方链接继续打开 Wimotek 登录页。');
+        return;
+      }
+      oauthPopupRef.current = popup;
+      stopOAuthPolling();
+      oauthPollRef.current = window.setInterval(() => {
+        if (!popup.closed) return;
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
+        setOauthRedirecting(false);
+        // Re-check auth status in case COOP severed window.opener
+        void (async () => {
+          try {
+            const st = await apiRequest<AuthStatus>('/api/auth/status');
+            if (st.authenticated) {
+              setLoginModalOpen(false);
+              onLoginSuccess();
+            }
+          } catch {
+            // ignore transient check error
+          }
+        })();
+      }, 500);
+    } catch (err) {
+      setOauthRedirecting(false);
+      setErrorMsg(err instanceof Error ? err.message : '发起 Wimotek OAuth 登录失败');
+    }
+  };
+
+  const handleOAuthCompleteBind = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingBind) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!bindUsername.trim() || !bindPassword) {
+      setErrorMsg('请输入要绑定的本地账号用户名和密码');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; token?: string }>('/api/auth/oauth/complete-bind', {
+        method: 'POST',
+        body: JSON.stringify({
+          bindToken: pendingBind.token,
+          username: bindUsername.trim(),
+          password: bindPassword,
+        }),
+      });
+      if (res.token) {
+        setStoredToken(res.token);
+      }
+      setPendingBind(null);
+      setLoginModalOpen(false);
+      onLoginSuccess();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '绑定本地账号失败，请检查凭据');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOAuthRegisterNew = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingBind) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!bindNewUsername.trim()) {
+      setErrorMsg('请输入新账号用户名');
+      return;
+    }
+    if (bindNewPassword && bindNewPassword.length < 8) {
+      setErrorMsg('如设置本地备用密码，长度至少需要 8 位');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; token?: string }>('/api/auth/oauth/register-new', {
+        method: 'POST',
+        body: JSON.stringify({
+          bindToken: pendingBind.token,
+          username: bindNewUsername.trim(),
+          email: bindNewEmail.trim(),
+          password: bindNewPassword,
+        }),
+      });
+      if (res.token) {
+        setStoredToken(res.token);
+      }
+      setPendingBind(null);
+      setLoginModalOpen(false);
+      onLoginSuccess();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '创建新账号并绑定失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOAuthCancelBind = async () => {
+    const tok = pendingBind?.token;
+    setPendingBind(null);
+    setErrorMsg('');
+    setSuccessMsg('');
+    setMode('login');
+    if (tok) {
+      try {
+        await apiRequest('/api/auth/oauth/cancel-bind', {
+          method: 'POST',
+          body: JSON.stringify({ bindToken: tok }),
+        });
+      } catch {
+        // ignore cancel cleanup failure
+      }
     }
   };
 
@@ -1056,6 +1318,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <span>
                       {mode === 'login'
                         ? `${siteTitle} 身份验证`
+                        : mode === 'oauth_bind'
+                        ? 'Wimotek OAuth 首次登录绑定'
                         : mode === 'register'
                         ? `${siteTitle} 新用户注册`
                         : mode === 'forgot'
@@ -1066,6 +1330,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <h2 id="netpulse-login-modal-title" className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
                     {mode === 'login'
                       ? '登录控制面'
+                      : mode === 'oauth_bind'
+                      ? '关联本地控制台账号'
                       : mode === 'register'
                       ? '创建控制台账号'
                       : mode === 'forgot'
@@ -1079,6 +1345,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         : humanVerifyMode === 'both' && turnstileConfigured
                         ? '当前已启用混淆矢量验证码 + Turnstile 双重校验'
                         : '当前已启用混淆矢量验证码与 PoW 安全校验'
+                      : mode === 'oauth_bind'
+                      ? 'Wimotek 身份已验证，请将其绑定到已有本地账号或创建新账号'
                       : mode === 'register'
                       ? requireEmailVerifyOnRegister
                         ? '注册前需完成邮箱验证码验证（由系统 SMTP 发送）'
@@ -1251,18 +1519,54 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     </form>
 
                     {wimotekEnabled && (
-                      <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800">
-                        <button
-                          type="button"
-                          disabled={oauthRedirecting}
-                          onClick={() => void handleWimotekLogin()}
-                          className="w-full h-10 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-                        >
-                          <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                          <span>
-                            {oauthRedirecting ? '正在跳转 Wimotek OAuth...' : '使用 Wimotek OAuth / OIDC 登录'}
-                          </span>
-                        </button>
+                      <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        {isInIframe ? (
+                          <button
+                            type="button"
+                            disabled={oauthRedirecting}
+                            onClick={() => void handleWimotekPopupLogin()}
+                            className="w-full h-10 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium flex items-center justify-center gap-2 transition-colors touch-manipulation"
+                          >
+                            {oauthRedirecting ? (
+                              <RefreshCw className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+                            ) : (
+                              <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                            )}
+                            <span>
+                              {oauthRedirecting ? '等待 Wimotek 授权窗口完成...' : '使用 Wimotek OAuth / OIDC 登录'}
+                            </span>
+                          </button>
+                        ) : (
+                          <a
+                            href={wimotekStartHref}
+                            onClick={() => {
+                              setErrorMsg('');
+                              setSuccessMsg('');
+                              setOauthRedirecting(true);
+                            }}
+                            className="w-full h-10 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-2 transition-colors touch-manipulation"
+                          >
+                            {oauthRedirecting ? (
+                              <RefreshCw className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+                            ) : (
+                              <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                            )}
+                            <span>
+                              {oauthRedirecting ? '正在跳转 Wimotek OAuth...' : '使用 Wimotek OAuth / OIDC 登录'}
+                            </span>
+                          </a>
+                        )}
+                        {oauthPopupFallbackUrl && (
+                          <a
+                            href={oauthPopupFallbackUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full h-9 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-blue-100 dark:hover:bg-blue-950/50 transition-colors"
+                          >
+                            <span>在新窗口继续打开 Wimotek 授权页</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </a>
+                        )}
                       </div>
                     )}
                     {allowSelfRegister && (
@@ -1538,6 +1842,152 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       </button>
                     </div>
                   </form>
+                )}
+
+                {mode === 'oauth_bind' && pendingBind && (
+                  <div className="space-y-4">
+                    <div className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-3 text-xs space-y-1">
+                      <div className="font-medium text-blue-900 dark:text-blue-200">
+                        已通过 Wimotek OAuth 验证
+                      </div>
+                      <div className="text-slate-600 dark:text-slate-300 font-mono break-all">
+                        {pendingBind.displayName || pendingBind.preferredUsername || pendingBind.email || pendingBind.subject}
+                        {pendingBind.email && pendingBind.displayName ? ` (${pendingBind.email})` : ''}
+                      </div>
+                    </div>
+
+                    {pendingBind.allowNewUserRegistration && (
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md bg-slate-100 dark:bg-slate-800/80 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg('');
+                            setBindTab('existing');
+                          }}
+                          className={`h-8 rounded font-medium transition-colors ${
+                            bindTab === 'existing'
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          绑定已有账号
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg('');
+                            setBindTab('new');
+                          }}
+                          className={`h-8 rounded font-medium transition-colors ${
+                            bindTab === 'new'
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          创建新账号
+                        </button>
+                      </div>
+                    )}
+
+                    {bindTab === 'existing' ? (
+                      <form onSubmit={handleOAuthCompleteBind} className="space-y-3.5">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            本地控制台用户名 / 邮箱
+                          </label>
+                          <input
+                            type="text"
+                            autoComplete="username"
+                            value={bindUsername}
+                            onChange={(e) => setBindUsername(e.target.value)}
+                            className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                            placeholder="admin 或本地用户名"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            本地登录密码
+                          </label>
+                          <input
+                            type="password"
+                            autoComplete="current-password"
+                            value={bindPassword}
+                            onChange={(e) => setBindPassword(e.target.value)}
+                            className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                            placeholder="验证密码后完成绑定并登录"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                        >
+                          {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                          <span>{submitting ? '正在绑定...' : '验证并绑定账号'}</span>
+                        </button>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleOAuthRegisterNew} className="space-y-3.5">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            新用户名 *
+                          </label>
+                          <input
+                            type="text"
+                            autoComplete="username"
+                            value={bindNewUsername}
+                            onChange={(e) => setBindNewUsername(e.target.value)}
+                            className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                            placeholder="2-48 位字母、数字或 _.-"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            邮箱地址
+                          </label>
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            value={bindNewEmail}
+                            onChange={(e) => setBindNewEmail(e.target.value)}
+                            className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                            placeholder="name@example.com"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            本地备用密码（可选，留空仅用 OAuth 登录）
+                          </label>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={bindNewPassword}
+                            onChange={(e) => setBindNewPassword(e.target.value)}
+                            className="w-full h-10 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                            placeholder="如需本地密码请至少输入 8 位"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="w-full h-10 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                        >
+                          {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
+                          <span>{submitting ? '正在创建...' : '创建账号并登录'}</span>
+                        </button>
+                      </form>
+                    )}
+
+                    <div className="pt-1 text-center">
+                      <button
+                        type="button"
+                        onClick={() => void handleOAuthCancelBind()}
+                        className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+                      >
+                        取消绑定并返回登录
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}

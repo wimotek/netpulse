@@ -29,7 +29,7 @@ interface StreamSniPanelProps {
 
 export const OPTIMIZED_MAIN_NGINX_CONF = `user  root;
 worker_processes  auto;
-error_log  /data/openresty/logs/error.log notice;
+error_log  /opt/netpulse/data/openresty/logs/error.log notice;
 error_log  /dev/stdout notice;
 pid        /var/run/nginx.pid;
 worker_rlimit_nofile 51200;
@@ -48,7 +48,7 @@ http {
     log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
                       '$status $body_bytes_sent "$http_referer" '
                       '"$http_user_agent" "$http_x_forwarded_for"';
-    access_log  /data/openresty/logs/access.log  main;
+    access_log  /opt/netpulse/data/openresty/logs/access.log  main;
     access_log  /dev/stdout main;
 
     server_tokens off;
@@ -74,20 +74,20 @@ http {
     limit_conn_zone $binary_remote_addr zone=perip:10m;
     limit_conn_zone $server_name zone=perserver:10m;
 
-    include /data/openresty/conf/http.d/*.conf;
-    include /data/openresty/conf/conf.d/*.conf;
-    include /data/openresty/conf/sites/*.conf;
-    include /data/openresty/conf/default/*.conf;
+    include /opt/netpulse/data/openresty/conf/http.d/*.conf;
+    include /opt/netpulse/data/openresty/conf/conf.d/*.conf;
+    include /opt/netpulse/data/openresty/conf/sites/*.conf;
+    include /opt/netpulse/data/openresty/conf/default/*.conf;
 }
 
 stream {
     log_format streamlog '$remote_addr[$time_local] '
                          '$protocol $status $bytes_sent $bytes_received '
                          '$session_time';
-    access_log /data/openresty/logs/stream-access.log streamlog;
+    access_log /opt/netpulse/data/openresty/logs/stream-access.log streamlog;
     access_log /dev/stdout streamlog;
 
-    include /data/openresty/conf/stream.d/*.conf;
+    include /opt/netpulse/data/openresty/conf/stream.d/*.conf;
 }
 `;
 
@@ -307,7 +307,7 @@ export const StreamSniPanel: React.FC<StreamSniPanelProps> = ({
               type="button"
               onClick={() => {
                 const targetFile = config.enabled ? config.confPath : `${config.confPath}.disabled`;
-                const dir = config.confPath.slice(0, config.confPath.lastIndexOf('/')) || '/data/openresty/conf/stream.d';
+                const dir = config.confPath.slice(0, config.confPath.lastIndexOf('/')) || '/opt/netpulse/data/openresty/conf/stream.d';
                 onOpenFloatingFiles(dir, targetFile);
               }}
               className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -584,7 +584,7 @@ export const NginxTunerPanel: React.FC<NginxTunerPanelProps> = ({
   onNotify,
   onChanged,
 }) => {
-  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
+  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse/data/openresty';
   const mainConfPath = openresty?.paths?.mainConfFile || `${baseDir}/conf/nginx.conf`;
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);

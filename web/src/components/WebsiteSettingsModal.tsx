@@ -123,7 +123,7 @@ export const WebsiteSettingsModal: React.FC<WebsiteSettingsModalProps> = ({
   const [logContent, setLogContent] = useState('');
   const [logLoading, setLogLoading] = useState(false);
 
-  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
+  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse/data/openresty';
 
   const isTcp = site?.type === 'tcp_udp' || site?.projectType === 'tcp_udp';
   const isRedirect = site?.type === 'redirect';

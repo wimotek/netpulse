@@ -182,7 +182,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
     remark: '',
   });
 
-  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
+  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse/data/openresty';
 
   const certMap = useMemo(() => {
     const m = new Map<string, SslCertificateItem>();

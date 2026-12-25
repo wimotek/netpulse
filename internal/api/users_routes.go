@@ -16,6 +16,7 @@ import (
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,32}$`)
+var emailFormatPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]{2,}$`)
 
 func hashResetToken(raw string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
@@ -66,6 +67,11 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "用户名需为 3-32 位字母、数字、点、下划线或短横线"})
 		return
 	}
+	email := strings.ToLower(strings.TrimSpace(body.Email))
+	if email != "" && !emailFormatPattern.MatchString(email) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "邮箱格式不正确"})
+		return
+	}
 	if len(body.Password) < 8 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "密码长度至少 8 位"})
 		return
@@ -80,7 +86,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	u, err := s.store.CreateLocalUserWithPerms(username, body.Email, body.DisplayName, body.Password, role, enabled, body.Permissions)
+	u, err := s.store.CreateLocalUserWithPerms(username, email, body.DisplayName, body.Password, role, enabled, body.Permissions)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
@@ -120,10 +126,26 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "密码长度至少 8 位"})
 		return
 	}
+	if body.Email != nil {
+		trimmedEmail := strings.ToLower(strings.TrimSpace(*body.Email))
+		if trimmedEmail != "" && !emailFormatPattern.MatchString(trimmedEmail) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "邮箱格式不正确"})
+			return
+		}
+		body.Email = &trimmedEmail
+	}
 	if id == "admin" {
 		if body.Enabled != nil && !*body.Enabled {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "主管理员账号不能停用"})
 			return
+		}
+		if body.Username != nil {
+			trimmedUser := strings.TrimSpace(*body.Username)
+			if trimmedUser != "" && !usernamePattern.MatchString(trimmedUser) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "用户名需为 3-32 位字母、数字、点、下划线或短横线"})
+				return
+			}
+			body.Username = &trimmedUser
 		}
 		updatedAdmin, err := s.store.UpdatePrimaryAdmin(body.Username, body.Email, body.DisplayName, nil, body.Password)
 		if err != nil {

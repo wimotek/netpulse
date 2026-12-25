@@ -53,8 +53,8 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
   const [scopes, setScopes] = useState<BackupScopeItem[]>([]);
   const [archives, setArchives] = useState<BackupArchiveItem[]>([]);
   const [schedules, setSchedules] = useState<BackupScheduleItem[]>([]);
-  const [effectiveDir, setEffectiveDir] = useState('/data/backups');
-  const [defaultDir, setDefaultDir] = useState('/data/backups');
+  const [effectiveDir, setEffectiveDir] = useState('/opt/netpulse/data/backups');
+  const [defaultDir, setDefaultDir] = useState('/opt/netpulse/data/backups');
   const [customDir, setCustomDir] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -101,8 +101,8 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
       setScopes(normalized);
       setArchives(archRes.archives || []);
       setSchedules(schedRes.schedules || []);
-      setDefaultDir(setRes.defaultDir || archRes.defaultDir || '/data/backups');
-      setEffectiveDir(setRes.effectiveDir || archRes.effectiveDir || '/data/backups');
+      setDefaultDir(setRes.defaultDir || archRes.defaultDir || '/opt/netpulse/data/backups');
+      setEffectiveDir(setRes.effectiveDir || archRes.effectiveDir || '/opt/netpulse/data/backups');
       setCustomDir(setRes.customDir ?? setRes.settings?.customDir ?? '');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '加载备份与迁移数据失败', 'error');

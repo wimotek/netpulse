@@ -250,7 +250,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
 
   // Directory picker modal (reads accessible node/mounted filesystem)
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
-  const [dirPickerPath, setDirPickerPath] = useState('/data');
+  const [dirPickerPath, setDirPickerPath] = useState('/opt/netpulse/data');
   const [dirPickerEntries, setDirPickerEntries] = useState<Array<{ name: string; path: string; isDir: boolean }>>([]);
   const [dirPickerLoading, setDirPickerLoading] = useState(false);
 
@@ -334,7 +334,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
   };
 
   const openDirPicker = async (startPath: string) => {
-    const target = startPath && startPath.startsWith('/') ? startPath : '/data';
+    const target = startPath && startPath.startsWith('/') ? startPath : '/opt/netpulse/data';
     setDirPickerOpen(true);
     setDirPickerPath(target);
     setDirPickerLoading(true);
@@ -363,8 +363,8 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
       ? String(app.port)
       : app.defaultPort.replace(/[^0-9].*/, '') || '';
     const nextWorkDir = isOr
-      ? openrestyStatus?.baseDir || '/data/openresty'
-      : `/data/apps/${app.defaultName || app.id}`;
+      ? openrestyStatus?.baseDir || '/opt/netpulse/data/openresty'
+      : `/opt/netpulse/data/apps/${app.defaultName || app.id}`;
     const syncedYaml = syncComposeParams(app.composeTemplate, {
       name: nextName,
       version: nextVer,
@@ -536,7 +536,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('ops')}
+            onClick={() => onNavigate('mcp')}
             className="h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
           >
             <Cpu className="w-3.5 h-3.5" />

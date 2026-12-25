@@ -163,7 +163,7 @@ export const WebsiteCreateDrawer: React.FC<WebsiteCreateDrawerProps> = ({
   onOpenPopupFiles,
   onSubmit,
 }) => {
-  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/data/openresty';
+  const baseDir = openresty?.baseDir || openresty?.paths?.baseDir || '/opt/netpulse/data/openresty';
   const defaultHttpsPort = streamSni?.enabled
     ? Number(streamSni.defaultPort) || 9443
     : Number(openresty?.httpsPort) || 443;
@@ -407,7 +407,7 @@ export const WebsiteCreateDrawer: React.FC<WebsiteCreateDrawerProps> = ({
       setAppDeployName('');
       setAppDeployVersion('');
       setAppDeployPort('8080');
-      setAppDeployWorkDir('/data/apps');
+      setAppDeployWorkDir('/opt/netpulse/data/apps');
       setRuntimeLang(nextLang);
       setRuntimeMode('traditional');
       setSelectedRuntimeId('');
@@ -472,7 +472,7 @@ export const WebsiteCreateDrawer: React.FC<WebsiteCreateDrawerProps> = ({
       setAppDeployPort(p);
       setAppDeployName(tpl.installedName || tpl.defaultName || tpl.id);
       setAppDeployVersion(tpl.installedVersion || tpl.latestVersion || tpl.version || 'latest');
-      setAppDeployWorkDir(`/data/apps/${tpl.id}`);
+      setAppDeployWorkDir(`/opt/netpulse/data/apps/${tpl.id}`);
       setProxyPass(`http://127.0.0.1:${p}`);
       if (!name) setName(tpl.name);
     }
@@ -735,7 +735,7 @@ export const WebsiteCreateDrawer: React.FC<WebsiteCreateDrawerProps> = ({
             name: appDeployName.trim() || tpl?.defaultName || tpl?.id,
             version: appDeployVersion.trim() || tpl?.latestVersion || tpl?.version || 'latest',
             port: portStr,
-            workDir: appDeployWorkDir.trim() || `/data/apps/${selectedAppId}`,
+            workDir: appDeployWorkDir.trim() || `/opt/netpulse/data/apps/${selectedAppId}`,
             autoCreateSite: false,
           }),
         });
@@ -1086,7 +1086,7 @@ export const WebsiteCreateDrawer: React.FC<WebsiteCreateDrawerProps> = ({
                     <input
                       value={appDeployWorkDir}
                       onChange={(e) => setAppDeployWorkDir(e.target.value)}
-                      placeholder={`/data/apps/${selectedAppId}`}
+                      placeholder={`/opt/netpulse/data/apps/${selectedAppId}`}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                     />
                   </div>

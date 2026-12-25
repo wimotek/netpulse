@@ -235,7 +235,7 @@ func sanitizeSMTPHeader(s string) string {
 func (s *Service) sendEmail(ch store.StoredNotificationChannel, smtpPass string, p Payload) (string, error) {
 	globalSMTP := s.store.GetSMTPConfig()
 	if !globalSMTP.IsReady() {
-		return "", errors.New("全局 SMTP 邮件服务尚未启用或配置不完整，请先在「设置 → 邮件服务 (SMTP)」中完成配置")
+		return "", errors.New("全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → SMTP 邮件」中完成配置")
 	}
 	host := strings.TrimSpace(globalSMTP.Host)
 	if ip := net.ParseIP(host); ip != nil && crypto.IsBlockedIP(ip) {

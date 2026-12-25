@@ -85,7 +85,7 @@ env:
   # ---------- 行为开关 ----------
   DEFAULT_BRANCH: "main"            # 打 latest 标签的默认分支
   AUTO_TAG: "true"                  # release 分支推送时自动递增 patch tag
-  SHORT_DESCRIPTION: ""             # Docker Hub 短描述，留空则不更新描述
+  SHORT_DESCRIPTION: "an enterprise-grade cloud host and network operations control plane"             # Docker Hub 短描述，留空则不更新描述
                                     # README 自动取 <WORKING_DIR>/README.md
 
   # ---------- GitHub Release（仅 release 模式生效）----------

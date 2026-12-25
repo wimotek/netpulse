@@ -15,21 +15,31 @@ import (
 )
 
 const (
-	defaultOpenRestyBaseDir   = "/data/openresty"
+	defaultOpenRestyBaseDir   = "/opt/netpulse/data/openresty"
 	defaultOpenRestyImage     = "openresty/openresty:alpine"
 	defaultOpenRestyContainer = "netpulse-openresty"
 )
 
 var reHexContainerID = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
 
+// DefaultDataDir returns the configured or default unified NetPulse data directory (/opt/netpulse/data).
+func DefaultDataDir() string {
+	return configuredDataDir()
+}
+
+// DefaultOpenRestyBaseDir returns the configured or default OpenResty directory (/opt/netpulse/data/openresty).
+func DefaultOpenRestyBaseDir() string {
+	return resolveDefaultOpenRestyBaseDir()
+}
+
 func configuredDataDir() string {
 	d := strings.TrimSpace(os.Getenv("DATA_DIR"))
 	if d == "" {
-		return "/data"
+		return "/opt/netpulse/data"
 	}
 	clean, err := SanitizePosixPath(d)
 	if err != nil || clean == "/" {
-		return "/data"
+		return "/opt/netpulse/data"
 	}
 	return clean
 }
@@ -171,24 +181,49 @@ func (m *Manager) detectLocalHostDataDir(ctx context.Context, dataDir string, do
 	if cid == "" {
 		return ""
 	}
-	tmpl := fmt.Sprintf(`{{range .Mounts}}{{if eq .Destination "%s"}}{{.Source}}{{end}}{{end}}`, dataDir)
-	res := m.RunLocalBin(ctx, "docker", []string{"inspect", "--format", tmpl, cid}, "", nil, 6*time.Second)
+	res := m.RunLocalBin(ctx, "docker", []string{"inspect", "--format", `{{range .Mounts}}{{println .Destination "|" .Source}}{{end}}`, cid}, "", nil, 6*time.Second)
 	if res.ExitCode != 0 {
 		return ""
 	}
-	src := strings.TrimSpace(res.Stdout)
-	if src == "" {
-		return ""
+	bestDest := ""
+	bestHost := ""
+	cleanData := strings.TrimSuffix(dataDir, "/")
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		parts := strings.SplitN(line, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		dest := strings.TrimSuffix(strings.TrimSpace(parts[0]), "/")
+		src := strings.TrimSpace(parts[1])
+		if dest == "" || src == "" {
+			continue
+		}
+		if dest == cleanData {
+			if clean, err := SanitizePosixPath(src); err == nil && clean != "/" && !isProtectedSystemPath(clean) {
+				return clean
+			}
+		}
+		// Support 1:1 parent mount (e.g. /opt/netpulse:/opt/netpulse for /opt/netpulse/data)
+		if strings.HasPrefix(cleanData, dest+"/") && len(dest) > len(bestDest) {
+			rel := strings.TrimPrefix(cleanData, dest+"/")
+			if rel != "" && !strings.Contains(rel, "..") {
+				if cleanSrc, err := SanitizePosixPath(src); err == nil && cleanSrc != "/" && !isProtectedSystemPath(cleanSrc) {
+					bestDest = dest
+					bestHost = path.Join(cleanSrc, rel)
+				}
+			}
+		}
 	}
-	if clean, err := SanitizePosixPath(src); err == nil && clean != "/" && !isProtectedSystemPath(clean) {
-		return clean
-	}
-	return ""
+	return bestHost
 }
 
 func resolveOpenRestyHostMountDir(cleanBase, dataDir, hostDataDir string) string {
-	if hostDataDir == "" || hostDataDir == dataDir {
+	if hostDataDir == "" {
 		return ""
+	}
+	// When 1:1 mounted (hostDataDir == dataDir), panel path == host path
+	if hostDataDir == dataDir {
+		return cleanBase
 	}
 	prefix := strings.TrimSuffix(dataDir, "/") + "/"
 	if cleanBase == dataDir {
@@ -258,9 +293,9 @@ func (m *Manager) GetOpenRestyStatus(ctx context.Context, nodeID string) (OpenRe
 		hostDataDir = m.detectLocalHostDataDir(ctx, dataDir, dockerCheck.permissionOk)
 		hostMountDir = resolveOpenRestyHostMountDir(paths.BaseDir, dataDir, hostDataDir)
 	}
-	mountSpec := "./{conf:ro,certs:ro,sites,logs} → /data/openresty/*"
+	mountSpec := "./{conf:ro,certs:ro,sites,logs} → /opt/netpulse/data/openresty/*"
 	if hostMountDir != "" {
-		mountSpec = strings.TrimSuffix(hostMountDir, "/") + "/{conf:ro,certs:ro,sites,logs} → /data/openresty/*"
+		mountSpec = strings.TrimSuffix(hostMountDir, "/") + "/{conf:ro,certs:ro,sites,logs} → /opt/netpulse/data/openresty/*"
 	}
 
 	status := OpenRestyStatus{
@@ -392,7 +427,7 @@ func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOp
 		hostDataDir := m.detectLocalHostDataDir(ctx, dataDir, dockerCheck.permissionOk)
 		hostMountDir = resolveOpenRestyHostMountDir(cleanBase, dataDir, hostDataDir)
 		if hostMountDir == "" && strings.HasPrefix(cleanBase, strings.TrimSuffix(dataDir, "/")+"/") {
-			return OpenRestyStatus{}, "", errors.New("未能自动识别宿主机 ./data 的绝对路径，请在「宿主机挂载路径」中填写（如 /opt/netpulse/data/openresty），或设置环境变量 HOST_DATA_DIR")
+			return OpenRestyStatus{}, "", errors.New("未能自动识别宿主机挂载目录，推荐使用 1:1 挂载 /opt/netpulse:/opt/netpulse，或在「宿主机挂载路径」中填写（如 /opt/netpulse/data/openresty）或设置 HOST_DATA_DIR")
 		}
 	}
 
@@ -771,7 +806,7 @@ func validateNginxURL(raw string) error {
 func buildMainNginxConf() string {
 	return `user  root;
 worker_processes  auto;
-error_log  /data/openresty/logs/error.log notice;
+error_log  /opt/netpulse/data/openresty/logs/error.log notice;
 error_log  /dev/stdout notice;
 pid        /var/run/nginx.pid;
 worker_rlimit_nofile 51200;
@@ -790,7 +825,7 @@ http {
     log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
                       '$status $body_bytes_sent "$http_referer" '
                       '"$http_user_agent" "$http_x_forwarded_for"';
-    access_log  /data/openresty/logs/access.log  main;
+    access_log  /opt/netpulse/data/openresty/logs/access.log  main;
     access_log  /dev/stdout main;
 
     server_tokens off;
@@ -816,26 +851,26 @@ http {
     limit_conn_zone $binary_remote_addr zone=perip:10m;
     limit_conn_zone $server_name zone=perserver:10m;
 
-    include /data/openresty/conf/http.d/*.conf;
-    include /data/openresty/conf/conf.d/*.conf;
-    include /data/openresty/conf/sites/*.conf;
-    include /data/openresty/conf/default/*.conf;
+    include /opt/netpulse/data/openresty/conf/http.d/*.conf;
+    include /opt/netpulse/data/openresty/conf/conf.d/*.conf;
+    include /opt/netpulse/data/openresty/conf/sites/*.conf;
+    include /opt/netpulse/data/openresty/conf/default/*.conf;
 }
 
 stream {
     log_format streamlog '$remote_addr[$time_local] '
                          '$protocol $status $bytes_sent $bytes_received '
                          '$session_time';
-    access_log /data/openresty/logs/stream-access.log streamlog;
+    access_log /opt/netpulse/data/openresty/logs/stream-access.log streamlog;
     access_log /dev/stdout streamlog;
 
-    include /data/openresty/conf/stream.d/*.conf;
+    include /opt/netpulse/data/openresty/conf/stream.d/*.conf;
 }
 `
 }
 
 func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort int, hostMountDir string) string {
-	// Per-subdirectory mounts under the unified /data/openresty root:
+	// Per-subdirectory mounts under the unified /opt/netpulse/data/openresty root:
 	// - conf/ and certs/ are read-only (:ro) inside OpenResty for least-privilege isolation
 	// - sites/ and logs/ are independently mountable (e.g., can be moved to another disk later)
 	volumeSrc := "."
@@ -848,13 +883,13 @@ func buildOpenRestyComposeYaml(containerName, image string, httpPort, httpsPort 
     container_name: %s
     restart: unless-stopped
     network_mode: host
-    # Default site listen ports: HTTP %d / HTTPS %d (configured in /data/openresty/conf/sites/*.conf)
+    # Default site listen ports: HTTP %d / HTTPS %d (configured in /opt/netpulse/data/openresty/conf/sites/*.conf)
     volumes:
-      - '%s/conf:/data/openresty/conf:ro'
-      - '%s/certs:/data/openresty/certs:ro'
-      - '%s/sites:/data/openresty/sites'
-      - '%s/logs:/data/openresty/logs'
-    command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
+      - '%s/conf:/opt/netpulse/data/openresty/conf:ro'
+      - '%s/certs:/opt/netpulse/data/openresty/certs:ro'
+      - '%s/sites:/opt/netpulse/data/openresty/sites'
+      - '%s/logs:/opt/netpulse/data/openresty/logs'
+    command: ["openresty", "-c", "/opt/netpulse/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
 `, image, containerName, httpPort, httpsPort, volumeSrc, volumeSrc, volumeSrc, volumeSrc)
 }
 
@@ -907,8 +942,8 @@ func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 
 	serverNames := append([]string{site.PrimaryDomain}, site.Aliases...)
 	safeName := firstNonEmpty(strings.TrimSpace(site.Alias), strings.ReplaceAll(site.PrimaryDomain, "*", "_wildcard_"))
-	containerRoot := firstNonEmpty(strings.TrimSpace(site.RootDir), "/data/openresty/sites/"+safeName)
-	containerCertDir := "/data/openresty/certs/" + safeName
+	containerRoot := firstNonEmpty(strings.TrimSpace(site.RootDir), "/opt/netpulse/data/openresty/sites/"+safeName)
+	containerCertDir := "/opt/netpulse/data/openresty/certs/" + safeName
 
 	// Collect distinct HTTP listen ports from DomainEntries
 	portSeen := map[int]bool{}
@@ -944,8 +979,8 @@ func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 		}
 	}
 	b.WriteString(fmt.Sprintf("    server_name %s;\n", strings.Join(serverNames, " ")))
-	b.WriteString(fmt.Sprintf("    access_log /data/openresty/logs/%s.access.log;\n", safeName))
-	b.WriteString(fmt.Sprintf("    error_log  /data/openresty/logs/%s.error.log;\n", safeName))
+	b.WriteString(fmt.Sprintf("    access_log /opt/netpulse/data/openresty/logs/%s.access.log;\n", safeName))
+	b.WriteString(fmt.Sprintf("    error_log  /opt/netpulse/data/openresty/logs/%s.error.log;\n", safeName))
 	b.WriteString("    location /.well-known/acme-challenge/ {\n")
 	b.WriteString(fmt.Sprintf("        root %s;\n", containerRoot))
 	b.WriteString("    }\n")
@@ -971,8 +1006,8 @@ func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 			b.WriteString(fmt.Sprintf("    listen [::]:%d ssl%s;\n", site.HTTPSPort, http2Token))
 		}
 		b.WriteString(fmt.Sprintf("    server_name %s;\n", strings.Join(serverNames, " ")))
-		b.WriteString(fmt.Sprintf("    access_log /data/openresty/logs/%s.access.log;\n", safeName))
-		b.WriteString(fmt.Sprintf("    error_log  /data/openresty/logs/%s.error.log;\n", safeName))
+		b.WriteString(fmt.Sprintf("    access_log /opt/netpulse/data/openresty/logs/%s.access.log;\n", safeName))
+		b.WriteString(fmt.Sprintf("    error_log  /opt/netpulse/data/openresty/logs/%s.error.log;\n", safeName))
 		b.WriteString(fmt.Sprintf("    ssl_certificate %s/fullchain.pem;\n", containerCertDir))
 		b.WriteString(fmt.Sprintf("    ssl_certificate_key %s/privkey.pem;\n", containerCertDir))
 		b.WriteString("    ssl_protocols TLSv1.2 TLSv1.3;\n")
@@ -1093,10 +1128,10 @@ func AppStoreTemplates() []AppTemplate {
 			ID:                 "openresty",
 			Name:               "OpenResty",
 			Category:           "webserver",
-			Description:        "高性能 Web 服务器与反向代理（Host 网络模式，统一 /data/openresty 目录分卷挂载，conf/certs 只读隔离）",
+			Description:        "高性能 Web 服务器与反向代理（Host 网络模式，统一 /opt/netpulse/data/openresty 目录分卷挂载，conf/certs 只读隔离）",
 			Image:              "openresty/openresty:alpine",
 			DefaultPort:        "80 / 443 (Host)",
-			SingleMountSummary: "./{conf:ro,certs:ro,sites,logs} → /data/openresty/*",
+			SingleMountSummary: "./{conf:ro,certs:ro,sites,logs} → /opt/netpulse/data/openresty/*",
 			DefaultName:        "openresty",
 			ComposeTemplate: `services:
   openresty:
@@ -1104,11 +1139,11 @@ func AppStoreTemplates() []AppTemplate {
     restart: unless-stopped
     network_mode: host
     volumes:
-      - ./conf:/data/openresty/conf:ro
-      - ./certs:/data/openresty/certs:ro
-      - ./sites:/data/openresty/sites
-      - ./logs:/data/openresty/logs
-    command: ["openresty", "-c", "/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
+      - ./conf:/opt/netpulse/data/openresty/conf:ro
+      - ./certs:/opt/netpulse/data/openresty/certs:ro
+      - ./sites:/opt/netpulse/data/openresty/sites
+      - ./logs:/opt/netpulse/data/openresty/logs
+    command: ["openresty", "-c", "/opt/netpulse/data/openresty/conf/nginx.conf", "-g", "daemon off;"]
 `,
 		},
 		{

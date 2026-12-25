@@ -4,12 +4,12 @@ set -euo pipefail
 # ============================================================================
 # NetPulse One-Click Host Installer (Linux systemd + non-root + netpctl)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/wimotek/netpluse/main/scripts/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/wimotek/netpulse/main/scripts/install.sh | sudo bash
 #   sudo bash install.sh --port 3000 --https-port 3443 --entrance mydoor -y
+#   sudo bash install.sh --uninstall [--purge] [-y]
 # ============================================================================
 
-PRIMARY_REPO="${NETPULSE_REPO:-wimotek/netpluse}"
-FALLBACK_REPO="wimotek/netpulse"
+PRIMARY_REPO="${NETPULSE_REPO:-wimotek/netpulse}"
 VERSION="latest"
 PORT_VAL="3000"
 HTTPS_PORT_VAL="3443"
@@ -20,6 +20,8 @@ OPENRESTY_DIR_VAL="/opt/netpulse/data/openresty"
 PUID_VAL="1000"
 PGID_VAL="1000"
 NON_INTERACTIVE="false"
+UNINSTALL_MODE="false"
+PURGE_MODE="false"
 SERVICE_USER="netpulse"
 SERVICE_NAME="netpulse"
 BIN_PATH="/usr/local/bin/netpulse"
@@ -49,10 +51,12 @@ parse_args() {
       --pgid|--guid) PGID_VAL="$2"; shift 2 ;;
       --version) VERSION="$2"; shift 2 ;;
       --repo) PRIMARY_REPO="$2"; shift 2 ;;
+      -u|--uninstall) UNINSTALL_MODE="true"; shift ;;
+      --purge) PURGE_MODE="true"; shift ;;
       -y|--yes) NON_INTERACTIVE="true"; shift ;;
       -h|--help)
         cat <<'EOF'
-NetPulse 宿主机一键安装脚本
+NetPulse 宿主机一键安装/卸载脚本
 
 参数选项:
   --port <port|0>        HTTP 监听端口 (默认 3000，0 表示关闭)
@@ -62,8 +66,10 @@ NetPulse 宿主机一键安装脚本
   --puid <uid>           非 root 运行 UID (默认 1000，禁止为 0)
   --pgid <gid>           非 root 运行 GID (默认 1000，禁止为 0)
   --version <tag>        指定安装版本 (默认 latest)
-  --repo <owner/repo>    指定 GitHub 发布仓库 (默认 wimotek/netpluse)
-  -y, --yes              跳过交互确认，直接使用默认/传入参数安装
+  --repo <owner/repo>    指定 GitHub 发布仓库 (默认 wimotek/netpulse)
+  -u, --uninstall        卸载 NetPulse 系统服务及命令行工具
+  --purge                配合 --uninstall 使用，同时删除配置与数据目录
+  -y, --yes              跳过交互确认，直接使用默认/传入参数执行
 EOF
         exit 0
         ;;
@@ -96,12 +102,14 @@ check_environment() {
     err "请使用 root 权限运行安装脚本 (例如: sudo bash install.sh)"
     exit 1
   fi
-  for cmd in curl tar systemctl; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-      err "缺少必要系统工具: $cmd，请先安装后重试"
-      exit 1
-    fi
-  done
+  if [[ "$UNINSTALL_MODE" != "true" ]]; then
+    for cmd in curl tar systemctl; do
+      if ! command -v "$cmd" >/dev/null 2>&1; then
+        err "缺少必要系统工具: $cmd，请先安装后重试"
+        exit 1
+      fi
+    done
+  fi
 }
 
 detect_arch() {
@@ -167,25 +175,21 @@ prompt_config() {
 
 resolve_release_asset() {
   local arch="$1"
-  local repos=("$PRIMARY_REPO" "$FALLBACK_REPO")
-  local repo api_url release_json dl_url
+  local api_url release_json dl_url
 
-  for repo in "${repos[@]}"; do
-    [[ -z "$repo" ]] && continue
-    if [[ "$VERSION" == "latest" ]]; then
-      api_url="https://api.github.com/repos/${repo}/releases/latest"
-    else
-      api_url="https://api.github.com/repos/${repo}/releases/tags/${VERSION}"
-    fi
-    release_json="$(curl -fsSL -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null || true)"
-    [[ -z "$release_json" ]] && continue
-    dl_url="$(printf '%s' "$release_json" | grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -E "linux[_-]${arch}|-${arch}\.tar\.gz$|_${arch}\.tar\.gz$" | head -n 1 || true)"
-    if [[ -n "$dl_url" ]]; then
-      RESOLVED_REPO="$repo"
-      DOWNLOAD_URL="$dl_url"
-      return 0
-    fi
-  done
+  if [[ "$VERSION" == "latest" ]]; then
+    api_url="https://api.github.com/repos/${PRIMARY_REPO}/releases/latest"
+  else
+    api_url="https://api.github.com/repos/${PRIMARY_REPO}/releases/tags/${VERSION}"
+  fi
+  release_json="$(curl -fsSL -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null || true)"
+  [[ -z "$release_json" ]] && return 1
+  dl_url="$(printf '%s' "$release_json" | grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -E "linux[_-]${arch}|-${arch}\.tar\.gz$|_${arch}\.tar\.gz$" | head -n 1 || true)"
+  if [[ -n "$dl_url" ]]; then
+    RESOLVED_REPO="$PRIMARY_REPO"
+    DOWNLOAD_URL="$dl_url"
+    return 0
+  fi
   return 1
 }
 
@@ -217,9 +221,9 @@ install_binaries() {
   RESOLVED_REPO="$PRIMARY_REPO"
   DOWNLOAD_URL=""
 
-  info "正在查询 GitHub Releases (${PRIMARY_REPO} / ${FALLBACK_REPO}, arch=${arch})..."
+  info "正在查询 GitHub Releases (${PRIMARY_REPO}, arch=${arch})..."
   if ! resolve_release_asset "$arch"; then
-    err "无法从 ${PRIMARY_REPO} 或 ${FALLBACK_REPO} 获取 linux/${arch} 发布包。"
+    err "无法从 ${PRIMARY_REPO} 获取 linux/${arch} 发布包。"
     err "请确认仓库已有对应 Release 资产，或通过 --repo owner/repo 指定仓库。"
     exit 1
   fi
@@ -230,7 +234,7 @@ install_binaries() {
   curl -fL --progress-bar "$DOWNLOAD_URL" -o "${tmp_dir}/netpulse.tar.gz"
   tar -xzf "${tmp_dir}/netpulse.tar.gz" -C "$tmp_dir"
 
-  extracted="$(find "$tmp_dir" -type f \( -name 'netpulse' -o -name 'netplus' -o -name 'netpluse' \) | head -n 1 || true)"
+  extracted="$(find "$tmp_dir" -type f -name 'netpulse' | head -n 1 || true)"
   if [[ -z "$extracted" ]]; then
     err "发行包中未找到 netpulse 可执行文件"
     exit 1
@@ -245,10 +249,7 @@ install_binaries() {
     install -m 0755 "${script_dir}/netpctl.sh" "$CTL_PATH"
   else
     local ctl_url="https://raw.githubusercontent.com/${RESOLVED_REPO}/main/scripts/netpctl.sh"
-    if ! curl -fsSL "$ctl_url" -o "$CTL_PATH" 2>/dev/null; then
-      ctl_url="https://raw.githubusercontent.com/${FALLBACK_REPO}/main/scripts/netpctl.sh"
-      curl -fsSL "$ctl_url" -o "$CTL_PATH" || warn "下载 netpctl.sh 失败，可稍后手动复制到 ${CTL_PATH}"
-    fi
+    curl -fsSL "$ctl_url" -o "$CTL_PATH" || warn "下载 netpctl.sh 失败，可稍后手动复制到 ${CTL_PATH}"
     chmod +x "$CTL_PATH" 2>/dev/null || true
   fi
   ln -sf "$CTL_PATH" /usr/local/bin/netpulse-ctl
@@ -344,9 +345,64 @@ print_summary() {
   printf "${GREEN}${BOLD}============================================================${NC}\n"
 }
 
+is_safe_rm_dir() {
+  local d="$1"
+  [[ -n "$d" && "$d" == /* && "$d" != "/" && "$d" != "/etc" && "$d" != "/opt" && "$d" != "/usr" && "$d" != "/var" && "$d" != "/home" && "$d" != "/root" ]]
+}
+
+uninstall_service() {
+  local cfg_data="" cfg_cert="" cfg_openresty=""
+  if [[ -f "$ENV_FILE" ]]; then
+    cfg_data="$(grep -E '^DATA_DIR=' "$ENV_FILE" | head -n 1 | cut -d= -f2- | tr -d '\r"' || true)"
+    cfg_cert="$(grep -E '^TLS_CERT_DIR=' "$ENV_FILE" | head -n 1 | cut -d= -f2- | tr -d '\r"' || true)"
+    cfg_openresty="$(grep -E '^OPENRESTY_BASE_DIR=' "$ENV_FILE" | head -n 1 | cut -d= -f2- | tr -d '\r"' || true)"
+  fi
+
+  warn "即将卸载 NetPulse 系统服务、主程序及 netpctl 命令行工具"
+  if [[ "$NON_INTERACTIVE" != "true" && -t 0 ]]; then
+    read -r -p "确认继续卸载? [y/N]: " ans
+    [[ "$ans" =~ ^[Yy]$ ]] || { info "已取消卸载"; exit 0; }
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+    systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+    rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+  rm -f "$BIN_PATH" "${BIN_PATH}.bak" "$CTL_PATH" /usr/local/bin/netpulse-ctl
+
+  local do_purge="$PURGE_MODE"
+  if [[ "$do_purge" != "true" && "$NON_INTERACTIVE" != "true" && -t 0 ]]; then
+    read -r -p "是否同时删除配置与数据目录 (/etc/netpulse, /opt/netpulse${cfg_data:+, $cfg_data})? [y/N]: " purge_ans
+    if [[ "$purge_ans" =~ ^[Yy]$ ]]; then
+      do_purge="true"
+    fi
+  fi
+
+  if [[ "$do_purge" == "true" ]]; then
+    rm -rf /etc/netpulse /opt/netpulse
+    for dir in "$cfg_data" "$cfg_cert" "$cfg_openresty"; do
+      if is_safe_rm_dir "$dir" && [[ -d "$dir" ]]; then
+        rm -rf "$dir"
+      fi
+    done
+    userdel "$SERVICE_USER" 2>/dev/null || true
+    groupdel "$SERVICE_USER" 2>/dev/null || true
+    ok "已清理配置、数据目录与系统服务用户"
+  else
+    info "已保留配置与数据目录 (/etc/netpulse, /opt/netpulse${cfg_data:+, $cfg_data})"
+  fi
+  ok "NetPulse 卸载完成"
+}
+
 main() {
   parse_args "$@"
   check_environment
+  if [[ "$UNINSTALL_MODE" == "true" ]]; then
+    uninstall_service
+    exit 0
+  fi
   local arch
   arch="$(detect_arch)"
   prompt_config

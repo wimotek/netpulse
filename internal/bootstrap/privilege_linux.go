@@ -36,7 +36,7 @@ func EnsureNonRoot() error {
 
 	dataDir := firstNonEmptyEnv("DATA_DIR")
 	if dataDir == "" {
-		dataDir = "/data"
+		dataDir = "/opt/netpulse/data"
 	}
 	openrestyDir := firstNonEmptyEnv("OPENRESTY_BASE_DIR")
 	if openrestyDir == "" {
@@ -44,7 +44,7 @@ func EnsureNonRoot() error {
 	}
 	tlsCertDir := firstNonEmptyEnv("TLS_CERT_DIR")
 	if tlsCertDir == "" {
-		tlsCertDir = "/certs"
+		tlsCertDir = "/opt/netpulse/certs"
 	}
 	dockerSock := firstNonEmptyEnv("DOCKER_SOCK")
 	if dockerSock == "" {

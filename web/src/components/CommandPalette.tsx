@@ -121,15 +121,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'dir-openresty',
         group: '快捷目录',
-        label: '悬浮打开 /data/openresty',
-        hint: 'OpenResty 统一目录 (./data/openresty)',
+        label: '悬浮打开 /opt/netpulse/data/openresty',
+        hint: 'OpenResty 统一目录（宿主机 1:1 对齐）',
         icon: FolderOpen,
         onSelect: () =>
           onToggleFloatingFiles
-            ? onToggleFloatingFiles('/data/openresty')
-            : onOpenPathInFiles('/data/openresty'),
+            ? onToggleFloatingFiles('/opt/netpulse/data/openresty')
+            : onOpenPathInFiles('/opt/netpulse/data/openresty'),
       },
-      { id: 'dir-data', group: '快捷目录', label: '打开 /data', hint: 'NetPulse 持久化数据目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/data') },
+      { id: 'dir-data', group: '快捷目录', label: '打开 /opt/netpulse/data', hint: 'NetPulse 持久化数据目录（宿主机 1:1 对齐）', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/opt/netpulse/data') },
       { id: 'dir-etc', group: '快捷目录', label: '打开 /etc', hint: 'Linux 系统配置目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/etc') },
       { id: 'dir-log', group: '快捷目录', label: '打开 /var/log', hint: '系统与服务日志目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/var/log') },
 

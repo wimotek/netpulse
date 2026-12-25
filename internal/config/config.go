@@ -76,7 +76,7 @@ func Load() (*Config, error) {
 
 	tlsCertDir := strings.TrimSpace(os.Getenv("TLS_CERT_DIR"))
 	if tlsCertDir == "" {
-		tlsCertDir = "/certs"
+		tlsCertDir = "/opt/netpulse/certs"
 	}
 
 	autoSelfSigned := strings.ToLower(strings.TrimSpace(os.Getenv("TLS_AUTO_SELF_SIGNED"))) != "false"
@@ -84,7 +84,7 @@ func Load() (*Config, error) {
 	selfSignedCN := strings.TrimSpace(os.Getenv("TLS_SELF_SIGNED_CN"))
 	switch strings.ToLower(selfSignedCN) {
 	case "", "true", "false", "1", "0", "yes", "no":
-		selfSignedCN = "netplus.local"
+		selfSignedCN = "netpulse.local"
 	}
 
 	selfSignedDays := 825
@@ -130,12 +130,13 @@ func Load() (*Config, error) {
 }
 
 func resolveWritableDataDir(configured string) string {
-	candidates := make([]string, 0, 3)
+	candidates := make([]string, 0, 4)
 	if configured != "" {
 		if abs, err := filepath.Abs(configured); err == nil {
 			candidates = append(candidates, abs)
 		}
 	}
+	candidates = append(candidates, "/opt/netpulse/data")
 	if abs, err := filepath.Abs("./data"); err == nil {
 		candidates = append(candidates, abs)
 	}

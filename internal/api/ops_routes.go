@@ -139,7 +139,7 @@ func (s *Server) handleCreateNotificationChannel(w http.ResponseWriter, r *http.
 		enabled = *body.Enabled
 	}
 	if chType == "email" && enabled && !s.store.IsSMTPReady() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → 邮件服务 (SMTP)」中完成配置后再启用"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → SMTP 邮件」中完成配置后再启用"})
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -158,6 +158,13 @@ func (s *Server) handleCreateNotificationChannel(w http.ResponseWriter, r *http.
 		Target:     strings.TrimSpace(body.Target),
 		CreatedAt:  now,
 		UpdatedAt:  now,
+	}
+	if chType == "email" {
+		ch.SMTPHost = ""
+		ch.SMTPPort = 0
+		ch.SMTPSecure = false
+		ch.SMTPUser = ""
+		ch.EmailFrom = ""
 	}
 	var secPtr *string
 	if body.Secret != "" {
@@ -211,7 +218,7 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 		ch.Enabled = *body.Enabled
 	}
 	if ch.Type == "email" && ch.Enabled && !s.store.IsSMTPReady() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → 邮件服务 (SMTP)」中完成配置后再启用"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "全局 SMTP 邮件服务尚未启用或配置不完整，请先在「系统与审计 → 设置 → SMTP 邮件」中完成配置后再启用"})
 		return
 	}
 	if body.Events != nil {
@@ -237,6 +244,13 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 	}
 	if body.Target != nil {
 		ch.Target = strings.TrimSpace(*body.Target)
+	}
+	if ch.Type == "email" {
+		ch.SMTPHost = ""
+		ch.SMTPPort = 0
+		ch.SMTPSecure = false
+		ch.SMTPUser = ""
+		ch.EmailFrom = ""
 	}
 	ch.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 

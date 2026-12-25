@@ -117,7 +117,7 @@ export function normalizeProxyPass(raw: string): string {
   return `http://${t}`;
 }
 
-export function generateWebsiteNginxConf(site: Partial<PanelWebsite>, baseDir = '/data/openresty'): string {
+export function generateWebsiteNginxConf(site: Partial<PanelWebsite>, baseDir = '/opt/netpulse/data/openresty'): string {
   const isTcp = site.type === 'tcp_udp' || site.projectType === 'tcp_udp';
   const listenIpv6 = site.listenIpv6 !== false;
 

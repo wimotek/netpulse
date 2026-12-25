@@ -190,10 +190,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('ops')}
+          onClick={() => onNavigate('monitors')}
           className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-blue-500/50 transition-colors"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">可用性拨测 / 计划任务</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">可用性监控 / 计划任务</div>
           <div className="text-2xl font-semibold tabular-nums mt-1">
             <span className="text-emerald-600 dark:text-emerald-400">{data?.monitorsUp ?? 0}</span>
             <span className="text-sm font-normal text-slate-400 ml-1">/ {data?.monitorsTotal ?? 0}</span>
@@ -259,7 +259,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
             <div>
               <dt className="text-slate-500 dark:text-slate-400">数据目录</dt>
-              <dd className="font-mono mt-0.5 truncate">{data?.containerInfo?.dataDir || '/data'}</dd>
+              <dd className="font-mono mt-0.5 truncate">{data?.containerInfo?.dataDir || '/opt/netpulse/data'}</dd>
             </div>
           </dl>
         </div>

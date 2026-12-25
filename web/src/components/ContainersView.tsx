@@ -132,10 +132,10 @@ const DEFAULT_CREATE_FORM: CreateFormState = {
 };
 
 const QUICK_IMAGE_PRESETS: Array<{ label: string; image: string; name: string; ports: string; volumes: string; envs: string }> = [
-  { label: 'Nginx Alpine', image: 'nginx:alpine', name: 'nginx-web', ports: '8080:80', volumes: '/data/nginx/html:/usr/share/nginx/html', envs: '' },
-  { label: 'Redis 7', image: 'redis:7-alpine', name: 'redis-cache', ports: '127.0.0.1:6379:6379', volumes: '/data/redis:/data', envs: '' },
-  { label: 'PostgreSQL 16', image: 'postgres:16-alpine', name: 'postgres-db', ports: '127.0.0.1:5432:5432', volumes: '/data/postgres:/var/lib/postgresql/data', envs: 'POSTGRES_PASSWORD=change_me_strong\nPOSTGRES_DB=app' },
-  { label: 'Uptime Kuma', image: 'louislam/uptime-kuma:1', name: 'uptime-kuma', ports: '3001:3001', volumes: '/data/uptime-kuma:/app/data', envs: '' },
+  { label: 'Nginx Alpine', image: 'nginx:alpine', name: 'nginx-web', ports: '8080:80', volumes: '/opt/netpulse/data/nginx/html:/usr/share/nginx/html', envs: '' },
+  { label: 'Redis 7', image: 'redis:7-alpine', name: 'redis-cache', ports: '127.0.0.1:6379:6379', volumes: '/opt/netpulse/data/redis:/data', envs: '' },
+  { label: 'PostgreSQL 16', image: 'postgres:16-alpine', name: 'postgres-db', ports: '127.0.0.1:5432:5432', volumes: '/opt/netpulse/data/postgres:/var/lib/postgresql/data', envs: 'POSTGRES_PASSWORD=change_me_strong\nPOSTGRES_DB=app' },
+  { label: 'Uptime Kuma', image: 'louislam/uptime-kuma:1', name: 'uptime-kuma', ports: '3001:3001', volumes: '/opt/netpulse/data/uptime-kuma:/app/data', envs: '' },
 ];
 
 function formatNetworks(n?: string[] | string): string {
@@ -1268,7 +1268,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                   <input
                     value={editingStack.workDir}
                     onChange={(e) => setEditingStack({ ...editingStack, workDir: e.target.value })}
-                    placeholder="/opt/netpulse-stacks/my-service-stack"
+                    placeholder="/opt/netpulse/data/stacks/my-service-stack"
                     className="w-full h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
                   />
                 </div>
@@ -1618,7 +1618,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                   rows={3}
                   value={createForm.volumesText}
                   onChange={(e) => setCreateForm({ ...createForm, volumesText: e.target.value })}
-                  placeholder="/data/app:/app/data"
+                  placeholder="/opt/netpulse/data/app:/app/data"
                   className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
                 />
               </div>

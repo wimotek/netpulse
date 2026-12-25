@@ -137,7 +137,7 @@ export const App: React.FC = () => {
   // Global floating windows (Alt+T Terminal, Alt+F File Browser)
   const [floatingTerminalOpen, setFloatingTerminalOpen] = useState(false);
   const [floatingFilesOpen, setFloatingFilesOpen] = useState(false);
-  const [floatingFilesDir, setFloatingFilesDir] = useState<string>('/data/openresty');
+  const [floatingFilesDir, setFloatingFilesDir] = useState<string>('/opt/netpulse/data/openresty');
   const [floatingFilesFile, setFloatingFilesFile] = useState<string | undefined>(undefined);
   const [topWindow, setTopWindow] = useState<'terminal' | 'files'>('terminal');
 

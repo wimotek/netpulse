@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	sessionCookieName  = "netplus_sid"
+	sessionCookieName  = "netpulse_sid"
 	entranceCookieName = "netpulse_entrance"
 )
 
@@ -300,7 +300,7 @@ func (s *Server) setEntranceCookie(r *http.Request, w http.ResponseWriter, entra
 		"Max-Age=86400",
 	}
 	if isHTTPS(r) {
-		parts = append(parts, "Secure", "SameSite=None", "Partitioned")
+		parts = append(parts, "Secure", "SameSite=None")
 	} else {
 		parts = append(parts, "SameSite=Lax")
 	}
@@ -315,7 +315,7 @@ func (s *Server) clearEntranceCookie(r *http.Request, w http.ResponseWriter) {
 		"Max-Age=0",
 	}
 	if isHTTPS(r) {
-		parts = append(parts, "Secure", "SameSite=None", "Partitioned")
+		parts = append(parts, "Secure", "SameSite=None")
 	} else {
 		parts = append(parts, "SameSite=Lax")
 	}
@@ -878,8 +878,12 @@ func extractAuthToken(r *http.Request) (token string, source string) {
 		}
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil {
-		if t := strings.TrimSpace(c.Value); t != "" {
-			return t, "cookie"
+		raw := strings.TrimSpace(c.Value)
+		if unescaped, uErr := url.QueryUnescape(raw); uErr == nil && strings.TrimSpace(unescaped) != "" {
+			raw = strings.TrimSpace(unescaped)
+		}
+		if raw != "" {
+			return raw, "cookie"
 		}
 	}
 	return "", "none"
@@ -923,7 +927,8 @@ func setSessionCookie(r *http.Request, w http.ResponseWriter, token string, expi
 		"Max-Age=" + strconv.Itoa(maxAge),
 	}
 	if isHTTPS(r) {
-		parts = append(parts, "Secure", "SameSite=None", "Partitioned")
+		// Unpartitioned SameSite=None; Secure so both standalone Mobile Edge redirects and iframe OAuth popups share the session cookie
+		parts = append(parts, "Secure", "SameSite=None")
 	} else {
 		parts = append(parts, "SameSite=Lax")
 	}
@@ -938,7 +943,7 @@ func clearSessionCookie(r *http.Request, w http.ResponseWriter) {
 		"Max-Age=0",
 	}
 	if isHTTPS(r) {
-		parts = append(parts, "Secure", "SameSite=None", "Partitioned")
+		parts = append(parts, "Secure", "SameSite=None")
 	} else {
 		parts = append(parts, "SameSite=Lax")
 	}

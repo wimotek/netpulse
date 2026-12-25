@@ -10,8 +10,7 @@ ENV_FILE="${NETPULSE_ENV_FILE:-/etc/netpulse/netpulse.env}"
 SERVICE_NAME="netpulse"
 BIN_PATH="/usr/local/bin/netpulse"
 SERVICE_USER="netpulse"
-PRIMARY_REPO="${NETPULSE_REPO:-wimotek/netpluse}"
-FALLBACK_REPO="wimotek/netpulse"
+PRIMARY_REPO="${NETPULSE_REPO:-wimotek/netpulse}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -121,26 +120,20 @@ detect_arch() {
 resolve_download_url() {
   local arch="$1"
   local target_ver="${2:-latest}"
-  local repos=("$PRIMARY_REPO" "$FALLBACK_REPO")
-  local repo api_url release_json dl_url
+  local api_url release_json dl_url
 
-  for repo in "${repos[@]}"; do
-    [[ -z "$repo" ]] && continue
-    if [[ "$target_ver" == "latest" ]]; then
-      api_url="https://api.github.com/repos/${repo}/releases/latest"
-    else
-      api_url="https://api.github.com/repos/${repo}/releases/tags/${target_ver}"
-    fi
-    release_json="$(curl -fsSL -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null || true)"
-    if [[ -z "$release_json" ]]; then
-      continue
-    fi
-    dl_url="$(printf '%s' "$release_json" | grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -E "linux[_-]${arch}|-${arch}\.tar\.gz$|_${arch}\.tar\.gz$" | head -n 1 || true)"
-    if [[ -n "$dl_url" ]]; then
-      echo "$dl_url"
-      return 0
-    fi
-  done
+  if [[ "$target_ver" == "latest" ]]; then
+    api_url="https://api.github.com/repos/${PRIMARY_REPO}/releases/latest"
+  else
+    api_url="https://api.github.com/repos/${PRIMARY_REPO}/releases/tags/${target_ver}"
+  fi
+  release_json="$(curl -fsSL -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null || true)"
+  [[ -z "$release_json" ]] && return 1
+  dl_url="$(printf '%s' "$release_json" | grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -E "linux[_-]${arch}|-${arch}\.tar\.gz$|_${arch}\.tar\.gz$" | head -n 1 || true)"
+  if [[ -n "$dl_url" ]]; then
+    echo "$dl_url"
+    return 0
+  fi
   return 1
 }
 
@@ -291,7 +284,7 @@ cmd_update() {
   local target_ver="${1:-latest}"
   local arch dl_url tmp_dir extracted
   arch="$(detect_arch)"
-  info "正在从仓库 (${PRIMARY_REPO} / ${FALLBACK_REPO}) 查询 ${target_ver} (${arch}) 版本..."
+  info "正在从仓库 (${PRIMARY_REPO}) 查询 ${target_ver} (${arch}) 版本..."
   dl_url="$(resolve_download_url "$arch" "$target_ver" || true)"
   if [[ -z "$dl_url" ]]; then
     err "未找到适配 linux/${arch} 的发布包，请检查网络或指定 NETPULSE_REPO=owner/repo"
@@ -302,9 +295,9 @@ cmd_update() {
   trap 'rm -rf "$tmp_dir"' EXIT
   curl -fL --progress-bar "$dl_url" -o "${tmp_dir}/pkg.tar.gz"
   tar -xzf "${tmp_dir}/pkg.tar.gz" -C "$tmp_dir"
-  extracted="$(find "$tmp_dir" -type f \( -name 'netpulse' -o -name 'netplus' -o -name 'netpluse' \) | head -n 1 || true)"
+  extracted="$(find "$tmp_dir" -type f -name 'netpulse' | head -n 1 || true)"
   if [[ -z "$extracted" ]]; then
-    err "压缩包内未找到可执行二进制文件"
+    err "压缩包内未找到 netpulse 可执行文件"
     exit 1
   fi
   chmod +x "$extracted"

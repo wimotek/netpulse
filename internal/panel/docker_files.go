@@ -405,7 +405,7 @@ func (m *Manager) SaveComposeStack(ctx context.Context, id, nodeID, name, workDi
 		nodeID = "local"
 	}
 	if strings.TrimSpace(workDir) == "" {
-		workDir = path.Join("/opt/netpulse-stacks", cleanName)
+		workDir = path.Join(configuredDataDir(), "stacks", cleanName)
 	}
 	cleanDir, err := SanitizePosixPath(workDir)
 	if err != nil {

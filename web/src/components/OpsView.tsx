@@ -578,7 +578,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
 
   const handleSaveChannel = async () => {
     if (chForm.type === 'email' && chForm.enabled && !smtpReady) {
-      notify('error', '请先在「系统与审计 → 设置 → 邮件服务 (SMTP)」中启用并完成 SMTP 配置');
+      notify('error', '请先在「系统与审计 → 设置 → SMTP 邮件」中启用并完成 SMTP 配置');
       return;
     }
     setBusy('save-ch');
@@ -1432,7 +1432,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
               {smtpReady ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
               {smtpReady
                 ? `全局 SMTP 已就绪（${smtpConfig?.host}:${smtpConfig?.port} · 发件人 ${smtpConfig?.fromAddress}），邮件通知渠道将直接复用此配置。`
-                : '全局 SMTP 尚未启用或未配置完整；启用邮件通知渠道前，请先前往「设置 → 邮件服务 (SMTP)」完成配置。'}
+                : '全局 SMTP 尚未启用或未配置完整；启用邮件通知渠道前，请先前往「系统与审计 → 设置 → SMTP 邮件」完成配置。'}
             </span>
             {onNavigate && (
               <button

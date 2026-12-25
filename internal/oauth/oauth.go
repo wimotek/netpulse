@@ -342,7 +342,7 @@ func (s *Service) WimotekStatus() WimotekPublicStatus {
 		AllowNewUserRegistration: c.AllowNewUserRegistration,
 		IssuerURL:                c.IssuerURL,
 		ClientID:                 c.ClientID,
-		LoginPath:                "/api/auth/oauth/wimotek/url",
+		LoginPath:                "/api/auth/oauth/wimotek/start",
 		LogoutPath:               "/api/auth/logout",
 	}
 }
@@ -439,7 +439,7 @@ func (s *Service) CreateAuthorizationURL(
 	if err != nil {
 		return "", callbackURI, err
 	}
-	setOAuthCookie(r, w, TxCookieName, encTx, 600)
+	setOAuthCookie(r, w, TxCookieName, encTx, 600, flow)
 
 	s.mu.Lock()
 	s.pruneExpiredLocked()
@@ -467,10 +467,7 @@ type CallbackResult struct {
 
 // CompleteCallback verifies state/cookie, exchanges the authorization code, and verifies identity claims.
 func (s *Service) CompleteCallback(ctx context.Context, r *http.Request, w http.ResponseWriter, provider, code, state, appleUserJSON string) CallbackResult {
-	var txCookieVal string
-	if c, err := r.Cookie(TxCookieName); err == nil {
-		txCookieVal = c.Value
-	}
+	txCookieVal := readOAuthCookie(r, TxCookieName)
 	clearOAuthCookie(r, w, TxCookieName)
 
 	var tx oauthTx
@@ -534,7 +531,7 @@ func (s *Service) CompleteCallback(ctx context.Context, r *http.Request, w http.
 }
 
 // CreatePendingBind creates a 10-minute one-time pending bind token and browser-bound cookie.
-func (s *Service) CreatePendingBind(r *http.Request, w http.ResponseWriter, id Identity, returnTo string) PendingBind {
+func (s *Service) CreatePendingBind(r *http.Request, w http.ResponseWriter, id Identity, returnTo, flow string) PendingBind {
 	tok := appcrypto.GenerateToken(24)
 	pb := PendingBind{
 		Token:                    tok,
@@ -555,7 +552,7 @@ func (s *Service) CreatePendingBind(r *http.Request, w http.ResponseWriter, id I
 	s.mu.Unlock()
 
 	if enc, err := s.crypto.Encrypt(tok); err == nil {
-		setOAuthCookie(r, w, PendingBindCookieName, enc, 600)
+		setOAuthCookie(r, w, PendingBindCookieName, enc, 600, flow)
 	}
 	return pb
 }
@@ -563,8 +560,8 @@ func (s *Service) CreatePendingBind(r *http.Request, w http.ResponseWriter, id I
 // GetPendingBind resolves a valid non-expired pending bind using token parameter and/or cookie.
 func (s *Service) GetPendingBind(r *http.Request, rawToken string) (PendingBind, bool) {
 	tok := strings.TrimSpace(rawToken)
-	if c, err := r.Cookie(PendingBindCookieName); err == nil && c.Value != "" {
-		if dec, dErr := s.crypto.Decrypt(c.Value); dErr == nil && dec != "" {
+	if cookieVal := readOAuthCookie(r, PendingBindCookieName); cookieVal != "" {
+		if dec, dErr := s.crypto.Decrypt(cookieVal); dErr == nil && dec != "" {
 			if tok == "" {
 				tok = dec
 			} else if !appcrypto.SafeEqual(tok, dec) {
@@ -591,8 +588,8 @@ func (s *Service) ConsumePendingBind(r *http.Request, w http.ResponseWriter, raw
 	if rawToken != "" {
 		delete(s.pendingBinds, rawToken)
 	}
-	if c, err := r.Cookie(PendingBindCookieName); err == nil && c.Value != "" {
-		if dec, dErr := s.crypto.Decrypt(c.Value); dErr == nil {
+	if cookieVal := readOAuthCookie(r, PendingBindCookieName); cookieVal != "" {
+		if dec, dErr := s.crypto.Decrypt(cookieVal); dErr == nil {
 			delete(s.pendingBinds, dec)
 		}
 	}
@@ -915,7 +912,22 @@ func (s *Service) getJSONWithBearer(ctx context.Context, endpoint, bearer string
 	return out, nil
 }
 
-func setOAuthCookie(r *http.Request, w http.ResponseWriter, name, value string, maxAge int) {
+func readOAuthCookie(r *http.Request, name string) string {
+	if r == nil {
+		return ""
+	}
+	c, err := r.Cookie(name)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return ""
+	}
+	raw := strings.TrimSpace(c.Value)
+	if unescaped, uErr := url.QueryUnescape(raw); uErr == nil && unescaped != "" {
+		return unescaped
+	}
+	return raw
+}
+
+func setOAuthCookie(r *http.Request, w http.ResponseWriter, name, value string, maxAge int, flow string) {
 	parts := []string{
 		name + "=" + url.QueryEscape(value),
 		"Path=/",
@@ -923,8 +935,13 @@ func setOAuthCookie(r *http.Request, w http.ResponseWriter, name, value string, 
 		"Max-Age=" + strconv.Itoa(maxAge),
 	}
 	if isRequestHTTPS(r) {
-		// Unpartitioned SameSite=None; Secure so top-level OAuth redirect callbacks carry the cookie
-		parts = append(parts, "Secure", "SameSite=None")
+		if flow == "popup" {
+			// Unpartitioned SameSite=None; Secure so cross-origin iframe popups share the cookie
+			parts = append(parts, "Secure", "SameSite=None")
+		} else {
+			// SameSite=Lax; Secure is maximally compatible with Mobile Edge & Safari Tracking Prevention on top-level redirects
+			parts = append(parts, "Secure", "SameSite=Lax")
+		}
 	} else {
 		parts = append(parts, "SameSite=Lax")
 	}
@@ -932,7 +949,7 @@ func setOAuthCookie(r *http.Request, w http.ResponseWriter, name, value string, 
 }
 
 func clearOAuthCookie(r *http.Request, w http.ResponseWriter, name string) {
-	setOAuthCookie(r, w, name, "", 0)
+	setOAuthCookie(r, w, name, "", 0, "redirect")
 }
 
 func isRequestHTTPS(r *http.Request) bool {
@@ -948,12 +965,12 @@ func isRequestHTTPS(r *http.Request) bool {
 
 // RenderPopupResultHTML returns minimal HTML that sends the OAuth outcome back to the opener window and closes.
 func RenderPopupResultHTML(payload map[string]any) string {
-	payload["type"] = "NETPLUS_OAUTH_RESULT"
+	payload["type"] = "NETPULSE_OAUTH_RESULT"
 	rawJSON, _ := json.Marshal(payload)
 	safeJSON := strings.ReplaceAll(string(rawJSON), "</", `<\/`)
 	safeJSON = strings.ReplaceAll(safeJSON, "\u2028", `\u2028`)
 	safeJSON = strings.ReplaceAll(safeJSON, "\u2029", `\u2029`)
-	return `<!doctype html><html><head><meta charset="utf-8"><title>OAuth Callback</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0f172a;color:#e2e8f0;margin:0"><p>正在完成身份验证...</p><script>(function(){var p=` + safeJSON + `;try{if(window.opener&&!window.opener.closed){window.opener.postMessage(p,window.location.origin);window.close();return;}}catch(e){}window.location.replace(p.returnTo||'/');})();</script></body></html>`
+	return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OAuth Callback</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0f172a;color:#e2e8f0;margin:0"><p>正在完成身份验证...</p><script>(function(){var p=` + safeJSON + `;try{if(window.opener&&!window.opener.closed){window.opener.postMessage(p,window.location.origin);window.close();return;}}catch(e){}if(p.needsBinding&&p.bindToken){window.location.replace('/?oauth_bind='+encodeURIComponent(p.bindToken));return;}if(!p.ok&&p.error){window.location.replace('/?local=1&oauth_error='+encodeURIComponent(p.error));return;}window.location.replace(p.returnTo||'/');})();</script></body></html>`
 }
 
 func strClaim(m map[string]any, key string) string {

@@ -21,21 +21,20 @@ services:
       # Optional initial admin credentials (first boot only)
       # ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
       # ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
-      DATA_DIR: /data
-      TLS_CERT_DIR: /certs
-      OPENRESTY_BASE_DIR: /data/openresty
-      # Optional override if host ./data path cannot be auto-detected via docker inspect
-      # HOST_DATA_DIR: /path/on/host/data
+      DATA_DIR: /opt/netpulse/data
+      TLS_CERT_DIR: /opt/netpulse/certs
+      OPENRESTY_BASE_DIR: /opt/netpulse/data/openresty
+      # Optional override if host path differs from container path (e.g. non-1:1 mount)
+      # HOST_DATA_DIR: /opt/netpulse/data
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
       - "${HTTPS_PORT:-3443}:${HTTPS_PORT:-3443}"
     volumes:
-      # Persistent panel state, encrypted credentials, audit logs, and OpenResty (./data/openresty)
-      - ./data:/data
+      # 1:1 host-aligned root directory: panel path == host path == Docker daemon bind mount path
+      # Stores data/ (state, backups, apps, stacks, runtimes, openresty) and certs/
+      - /opt/netpulse:/opt/netpulse
       # Host Docker daemon socket (Go runtime auto-maps its GID to non-root supplementary group)
       - /var/run/docker.sock:/var/run/docker.sock
-      # Optional custom TLS certificates (fullchain.pem & privkey.pem)
-      # - ./certs:/certs:ro
+      # Optional custom TLS certificates override (default already lives in /opt/netpulse/certs)
+      # - /etc/ssl/netpulse:/opt/netpulse/certs:ro
 
-volumes:
-  netpulse_data:
