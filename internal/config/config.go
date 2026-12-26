@@ -11,17 +11,19 @@ import (
 
 // Config holds validated runtime configuration loaded from environment variables.
 type Config struct {
-	Host              string
-	HTTPPort          int // 0 disables HTTP listener
-	HTTPSPort         int // 0 disables HTTPS listener
-	DataDir           string
-	TLSCertDir        string
-	TLSStagedDir      string
-	TLSCertFile       string
-	TLSKeyFile        string
-	TLSAutoSelfSigned bool
-	TLSSelfSignedCN   string
-	TLSSelfSignedDays int
+	Host                string
+	HTTPPort            int  // Primary panel port (default 3000; shares HTTP & HTTPS on one port)
+	HTTPSPort           int  // Optional legacy extra HTTPS port (default 0 = single-port mode)
+	PanelHTTPS          bool // Optional boot override from PANEL_HTTPS env
+	PanelHTTPSSet       bool
+	DataDir             string
+	TLSCertDir          string
+	TLSStagedDir        string
+	TLSCertFile         string
+	TLSKeyFile          string
+	TLSAutoSelfSigned   bool
+	TLSSelfSignedCN     string
+	TLSSelfSignedDays   int
 	AdminUsername       string
 	AdminPassword       string
 	AppEncryptionKey    string
@@ -63,13 +65,26 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("HTTP_PORT/PORT: %w", err)
 	}
 
-	httpsPort, err := ParsePortSetting(os.Getenv("HTTPS_PORT"), 3443)
+	// Default 0 = single-port mode (HTTP & HTTPS share PORT).
+	// Users can still set HTTPS_PORT explicitly if they want a legacy extra port.
+	httpsPort, err := ParsePortSetting(os.Getenv("HTTPS_PORT"), 0)
 	if err != nil {
 		return nil, fmt.Errorf("HTTPS_PORT: %w", err)
 	}
 
 	if httpPort <= 0 && httpsPort <= 0 {
-		return nil, errors.New("both HTTP (PORT/HTTP_PORT) and HTTPS (HTTPS_PORT) are disabled; enable at least one port (1-65535)")
+		return nil, errors.New("both PORT/HTTP_PORT and HTTPS_PORT are disabled; enable at least one port (1-65535)")
+	}
+	if httpPort <= 0 && httpsPort > 0 {
+		httpPort = httpsPort
+		httpsPort = 0
+	}
+
+	panelHTTPSRaw, panelHTTPSSet := os.LookupEnv("PANEL_HTTPS")
+	panelHTTPS := false
+	switch strings.ToLower(strings.TrimSpace(panelHTTPSRaw)) {
+	case "1", "true", "yes", "on":
+		panelHTTPS = true
 	}
 
 	dataDir := resolveWritableDataDir(strings.TrimSpace(os.Getenv("DATA_DIR")))
@@ -112,6 +127,8 @@ func Load() (*Config, error) {
 		Host:                host,
 		HTTPPort:            httpPort,
 		HTTPSPort:           httpsPort,
+		PanelHTTPS:          panelHTTPS,
+		PanelHTTPSSet:       panelHTTPSSet,
 		DataDir:             dataDir,
 		TLSCertDir:          tlsCertDir,
 		TLSStagedDir:        strings.TrimSpace(os.Getenv("TLS_STAGED_DIR")),

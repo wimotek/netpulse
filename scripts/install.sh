@@ -12,7 +12,7 @@ set -euo pipefail
 PRIMARY_REPO="${NETPULSE_REPO:-wimotek/netpulse}"
 VERSION="latest"
 PORT_VAL="3000"
-HTTPS_PORT_VAL="3443"
+HTTPS_PORT_VAL="0"
 ENTRANCE_VAL=""
 DATA_DIR_VAL="/opt/netpulse/data"
 CERT_DIR_VAL="/opt/netpulse/certs"
@@ -130,20 +130,17 @@ prompt_config() {
     fi
   else
     printf "\n${BOLD}${CYAN}========== NetPulse 宿主机安装向导 ==========${NC}\n"
-    read -r -p "1. HTTP 监听端口 [默认 ${PORT_VAL}，输入 0 关闭]: " ans_http
+    read -r -p "1. 面板监听端口（HTTP/HTTPS 单端口复用）[默认 ${PORT_VAL}]: " ans_http
     PORT_VAL="${ans_http:-$PORT_VAL}"
 
-    read -r -p "2. HTTPS 监听端口 [默认 ${HTTPS_PORT_VAL}，输入 0 关闭]: " ans_https
-    HTTPS_PORT_VAL="${ans_https:-$HTTPS_PORT_VAL}"
-
     local ent_hint="${ENTRANCE_VAL:-$default_entrance}"
-    read -r -p "3. 安全入口路径 [默认 ${ent_hint}，输入 off 关闭]: " ans_ent
+    read -r -p "2. 安全入口路径 [默认 ${ent_hint}，输入 off 关闭]: " ans_ent
     ENTRANCE_VAL="${ans_ent:-$ent_hint}"
 
-    read -r -p "4. 数据持久化目录 [默认 ${DATA_DIR_VAL}]: " ans_data
+    read -r -p "3. 数据持久化目录 [默认 ${DATA_DIR_VAL}]: " ans_data
     DATA_DIR_VAL="${ans_data:-$DATA_DIR_VAL}"
 
-    read -r -p "5. 非 root 运行 UID:GID [默认 ${PUID_VAL}:${PGID_VAL}]: " ans_ug
+    read -r -p "4. 非 root 运行 UID:GID [默认 ${PUID_VAL}:${PGID_VAL}]: " ans_ug
     if [[ -n "$ans_ug" ]]; then
       PUID_VAL="${ans_ug%%:*}"
       PGID_VAL="${ans_ug##*:}"
@@ -156,14 +153,11 @@ prompt_config() {
   ENTRANCE_VAL="${ENTRANCE_VAL#/}"
   ENTRANCE_VAL="${ENTRANCE_VAL%/}"
 
-  if ! is_valid_port_or_off "$PORT_VAL"; then
-    err "无效的 HTTP 端口: $PORT_VAL"; exit 1
+  if ! is_valid_port_or_off "$PORT_VAL" || [[ "$PORT_VAL" =~ ^(0|off|false|disabled)$ ]]; then
+    err "无效的面板端口: $PORT_VAL（请填写 1-65535）"; exit 1
   fi
   if ! is_valid_port_or_off "$HTTPS_PORT_VAL"; then
-    err "无效的 HTTPS 端口: $HTTPS_PORT_VAL"; exit 1
-  fi
-  if [[ "$PORT_VAL" =~ ^(0|off|false|disabled)$ && "$HTTPS_PORT_VAL" =~ ^(0|off|false|disabled)$ ]]; then
-    err "HTTP 和 HTTPS 端口不能同时关闭"; exit 1
+    err "无效的额外 HTTPS 端口: $HTTPS_PORT_VAL"; exit 1
   fi
   if ! is_positive_int "$PUID_VAL" || ! is_positive_int "$PGID_VAL"; then
     err "PUID/PGID 必须为大于 0 的非 root 整数"; exit 1
@@ -261,10 +255,9 @@ write_config_and_service() {
   chown -R "${SERVICE_USER}:${SERVICE_USER}" /opt/netpulse "$DATA_DIR_VAL" "$CERT_DIR_VAL" "$OPENRESTY_DIR_VAL"
 
   cat > "$ENV_FILE" <<EOF
-# NetPulse Runtime Environment Configuration
+# NetPulse Runtime Environment Configuration (Single-Port HTTP/HTTPS Multiplexing)
 HOST=0.0.0.0
 PORT=${PORT_VAL}
-HTTPS_PORT=${HTTPS_PORT_VAL}
 DATA_DIR=${DATA_DIR_VAL}
 TLS_CERT_DIR=${CERT_DIR_VAL}
 OPENRESTY_BASE_DIR=${OPENRESTY_DIR_VAL}
@@ -320,14 +313,9 @@ print_summary() {
   printf "\n${GREEN}${BOLD}============================================================${NC}\n"
   printf "${GREEN}${BOLD}           NetPulse 宿主机安装完成！                        ${NC}\n"
   printf "${GREEN}${BOLD}============================================================${NC}\n"
-  if [[ ! "$HTTPS_PORT_VAL" =~ ^(0|off|false|disabled)$ ]]; then
-    printf "  HTTPS 外部地址: https://%s:%s%s\n" "$ext_ip" "$HTTPS_PORT_VAL" "$ent_suffix"
-    printf "  HTTPS 内网地址: https://%s:%s%s\n" "$int_ip" "$HTTPS_PORT_VAL" "$ent_suffix"
-  fi
-  if [[ ! "$PORT_VAL" =~ ^(0|off|false|disabled)$ ]]; then
-    printf "  HTTP  外部地址: http://%s:%s%s\n" "$ext_ip" "$PORT_VAL" "$ent_suffix"
-    printf "  HTTP  内网地址: http://%s:%s%s\n" "$int_ip" "$PORT_VAL" "$ent_suffix"
-  fi
+  printf "  面板外部地址:   http://%s:%s%s\n" "$ext_ip" "$PORT_VAL" "$ent_suffix"
+  printf "  面板内网地址:   http://%s:%s%s\n" "$int_ip" "$PORT_VAL" "$ent_suffix"
+  printf "  HTTPS 说明:     默认关闭，可在后台「设置 → 安全策略」同端口一键开启\n"
   if [[ -n "$ENTRANCE_VAL" ]]; then
     printf "  安全入口路径:   /%s (仅允许通过安全入口登录)\n" "$ENTRANCE_VAL"
   else

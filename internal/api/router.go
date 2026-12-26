@@ -25,6 +25,7 @@ import (
 	"github.com/wimotek/netpulse/internal/panel"
 	"github.com/wimotek/netpulse/internal/redisclient"
 	"github.com/wimotek/netpulse/internal/scheduler"
+	"github.com/wimotek/netpulse/internal/server"
 	"github.com/wimotek/netpulse/internal/store"
 	"github.com/wimotek/netpulse/internal/terminal"
 	"github.com/wimotek/netpulse/internal/tlsmanager"
@@ -90,9 +91,15 @@ type Server struct {
 	redis         *redisclient.Manager
 	backup        *backup.Manager
 	mcp           *mcp.Server
+	netCtrl       *server.Manager
 	startedAt     time.Time
 	httpListening bool
 	version       string
+}
+
+// SetNetworkController attaches the live single-port HTTP/HTTPS server manager for runtime port/TLS updates.
+func (s *Server) SetNetworkController(nc *server.Manager) {
+	s.netCtrl = nc
 }
 
 // NewServer constructs the Chi v5 HTTP handler for NetPulse Go.
@@ -231,7 +238,9 @@ func (s *Server) Handler() http.Handler {
 		// Multi-user & RBAC management
 		s.registerUserRoutes(pr)
 
-		// TLS Management (Pure-Go ECDSA P-256 + atomic hot-reload)
+		// TLS & Single-Port Network Management (hot HTTPS toggle + runtime port switching)
+		pr.Get("/api/system/network", s.handleGetPanelNetwork)
+		pr.Put("/api/system/network", s.handlePutPanelNetwork)
 		pr.Get("/api/tls/status", s.handleTLSStatus)
 		pr.Post("/api/tls/reload", s.handleTLSReload)
 		pr.Post("/api/tls/self-signed", s.handleTLSSelfSigned)
@@ -834,6 +843,225 @@ func (s *Server) handleTLSSelfSigned(w http.ResponseWriter, r *http.Request) {
 		Details:  "Generated pure-Go ECDSA P-256 self-signed TLS certificate",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Self-signed certificate generated and loaded", "status": st})
+}
+
+func (s *Server) handleGetPanelNetwork(w http.ResponseWriter, _ *http.Request) {
+	sec := s.store.Security()
+	port := sec.PanelPort
+	if port <= 0 {
+		port = s.cfg.HTTPPort
+	}
+	if port <= 0 {
+		port = 3000
+	}
+	host := s.cfg.Host
+	httpsEnabled := sec.PanelHTTPSEnabled
+	httpsRedirect := sec.EffectivePanelHTTPSRedirect()
+	inContainer := false
+	if s.netCtrl != nil {
+		st := s.netCtrl.Status()
+		host = st.Host
+		port = st.Port
+		httpsEnabled = st.HTTPSEnabled
+		httpsRedirect = st.HTTPSRedirect
+		inContainer = st.InContainer
+	}
+
+	type certOption struct {
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		PrimaryDomain string `json:"primaryDomain"`
+		Status        string `json:"status"`
+		DaysRemaining *int   `json:"daysRemaining,omitempty"`
+	}
+	managedCerts := make([]certOption, 0)
+	for _, c := range s.store.ListSslCertificates() {
+		if strings.TrimSpace(c.CertPem) == "" || strings.TrimSpace(c.KeyPemEncrypted) == "" {
+			continue
+		}
+		managedCerts = append(managedCerts, certOption{
+			ID:            c.ID,
+			Name:          nonEmpty(c.Name, c.PrimaryDomain),
+			PrimaryDomain: c.PrimaryDomain,
+			Status:        c.Status,
+			DaysRemaining: c.DaysRemaining,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"host":          host,
+		"port":          port,
+		"httpsEnabled":  httpsEnabled,
+		"httpsRedirect": httpsRedirect,
+		"inContainer":   inContainer,
+		"tlsStatus":     s.tls.InspectStatus(),
+		"managedCerts":  managedCerts,
+	})
+}
+
+func (s *Server) handlePutPanelNetwork(w http.ResponseWriter, r *http.Request) {
+	if !isAdminCtx(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改面板端口与 HTTPS 设置"})
+		return
+	}
+	var body struct {
+		Port          *int   `json:"port"`
+		HTTPSEnabled  *bool  `json:"httpsEnabled"`
+		HTTPSRedirect *bool  `json:"httpsRedirect"`
+		SslCertID     string `json:"sslCertId"`
+		CertPEM       string `json:"certPem"`
+		KeyPEM        string `json:"keyPem"`
+	}
+	if err := decodeJSON(w, r, &body, 256*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+
+	prevSec := s.store.Security()
+	curPort := prevSec.PanelPort
+	if s.netCtrl != nil {
+		curPort = s.netCtrl.Status().Port
+	}
+	if curPort <= 0 {
+		curPort = s.cfg.HTTPPort
+	}
+	if curPort <= 0 {
+		curPort = 3000
+	}
+
+	targetPort := curPort
+	if body.Port != nil {
+		targetPort = *body.Port
+	}
+	if targetPort < 1 || targetPort > 65535 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "面板端口号必须在 1 到 65535 之间"})
+		return
+	}
+
+	targetHTTPS := prevSec.PanelHTTPSEnabled
+	if s.netCtrl != nil {
+		targetHTTPS = s.netCtrl.Status().HTTPSEnabled
+	}
+	if body.HTTPSEnabled != nil {
+		targetHTTPS = *body.HTTPSEnabled
+	}
+
+	targetRedirect := prevSec.EffectivePanelHTTPSRedirect()
+	if s.netCtrl != nil {
+		targetRedirect = s.netCtrl.Status().HTTPSRedirect
+	}
+	if body.HTTPSRedirect != nil {
+		targetRedirect = *body.HTTPSRedirect
+	}
+
+	// Optional certificate installation from managed SSL certificate or custom PEM upload
+	if certID := strings.TrimSpace(body.SslCertID); certID != "" {
+		cert, ok := s.store.GetSslCertificate(certID)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "指定的证书管理记录不存在"})
+			return
+		}
+		keyPEM, decErr := s.crypto.Decrypt(cert.KeyPemEncrypted)
+		if decErr != nil || strings.TrimSpace(cert.CertPem) == "" || strings.TrimSpace(keyPEM) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "该证书缺少完整的证书链或私钥，请先签发后再应用"})
+			return
+		}
+		if _, saveErr := s.tls.SaveCustomPair(cert.CertPem, keyPEM); saveErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": saveErr.Error()})
+			return
+		}
+	} else if strings.TrimSpace(body.CertPEM) != "" || strings.TrimSpace(body.KeyPEM) != "" {
+		if _, saveErr := s.tls.SaveCustomPair(body.CertPEM, body.KeyPEM); saveErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": saveErr.Error()})
+			return
+		}
+	}
+
+	prevHTTPS := prevSec.PanelHTTPSEnabled
+	prevRedirect := prevSec.EffectivePanelHTTPSRedirect()
+	if s.netCtrl != nil {
+		st := s.netCtrl.Status()
+		prevHTTPS = st.HTTPSEnabled
+		prevRedirect = st.HTTPSRedirect
+	}
+
+	// Validate & apply HTTPS first (ensures TLS cert is ready before persisting)
+	if s.netCtrl != nil {
+		if err := s.netCtrl.ApplyHTTPS(targetHTTPS, targetRedirect); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	} else if targetHTTPS {
+		if err := s.tls.EnsureCertificate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	// Switch listening port if changed (binds new port BEFORE retiring old listener)
+	portChanged := targetPort != curPort
+	if portChanged && s.netCtrl != nil {
+		if err := s.netCtrl.SwitchPort(targetPort); err != nil {
+			// Roll back HTTPS state if port bind failed
+			_ = s.netCtrl.ApplyHTTPS(prevHTTPS, prevRedirect)
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	if err := s.store.UpdatePanelNetwork(targetPort, targetHTTPS, targetRedirect); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "security",
+		Severity: "warning",
+		Action:   "PANEL_NETWORK_UPDATED",
+		Actor:    nonEmpty(user, "admin"),
+		IP:       clientIP(r),
+		Details:  fmt.Sprintf("Updated panel single-port listener (port=%d, https=%v, redirect=%v)", targetPort, targetHTTPS, targetRedirect),
+	})
+
+	httpsChanged := targetHTTPS != prevHTTPS
+	inContainer := false
+	if s.netCtrl != nil {
+		inContainer = s.netCtrl.Status().InContainer
+	}
+	scheme := "http"
+	if targetHTTPS {
+		scheme = "https"
+	}
+	reqHost := strings.TrimSpace(strings.Split(nonEmpty(r.Header.Get("X-Forwarded-Host"), r.Host), ",")[0])
+	hostname := reqHost
+	if h, _, splitErr := net.SplitHostPort(reqHost); splitErr == nil && h != "" {
+		hostname = h
+	}
+	redirectURL := ""
+	if hostname != "" {
+		if strings.Contains(hostname, ":") && !strings.HasPrefix(hostname, "[") {
+			hostname = "[" + hostname + "]"
+		}
+		if (scheme == "http" && targetPort == 80) || (scheme == "https" && targetPort == 443) {
+			redirectURL = fmt.Sprintf("%s://%s/", scheme, hostname)
+		} else {
+			redirectURL = fmt.Sprintf("%s://%s:%d/", scheme, hostname, targetPort)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"port":          targetPort,
+		"httpsEnabled":  targetHTTPS,
+		"httpsRedirect": targetRedirect,
+		"portChanged":   portChanged,
+		"httpsChanged":  httpsChanged,
+		"inContainer":   inContainer,
+		"redirectUrl":   redirectURL,
+		"tlsStatus":     s.tls.InspectStatus(),
+		"message":       fmt.Sprintf("面板监听配置已生效（端口 %d，HTTPS %s）", targetPort, map[bool]string{true: "已开启", false: "已关闭"}[targetHTTPS]),
+	})
 }
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {

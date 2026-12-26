@@ -12,10 +12,9 @@ services:
       PUID: "${PUID:-1000}"
       PGID: "${PGID:-1000}"
       TZ: "${TZ:-Asia/Shanghai}"
-      # Custom ports; set PORT=0 or HTTPS_PORT=0 to disable either listener
+      # Single panel port (HTTP & HTTPS share this port; HTTPS can be hot-toggled in Settings)
       HOST: "${HOST:-0.0.0.0}"
       PORT: "${PORT:-3000}"
-      HTTPS_PORT: "${HTTPS_PORT:-3443}"
       # Optional 1Panel-style Security Entrance (e.g., my-secret-door)
       # SECURITY_ENTRANCE: "${SECURITY_ENTRANCE:-}"
       # Optional initial admin credentials (first boot only)
@@ -28,7 +27,6 @@ services:
       # HOST_DATA_DIR: /opt/netpulse/data
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
-      - "${HTTPS_PORT:-3443}:${HTTPS_PORT:-3443}"
     volumes:
       # 1:1 host-aligned root directory: panel path == host path == Docker daemon bind mount path
       # Stores data/ (state, backups, apps, stacks, runtimes, openresty) and certs/

@@ -28,6 +28,8 @@ import type {
   NavSection,
   OAuthProviderConfigItem,
   PanelGeneralSettings,
+  PanelNetworkCertOption,
+  PanelNetworkConfig,
   RedisConfigItem,
   SecurityConfig,
   SmtpConfigItem,
@@ -78,7 +80,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   const [general, setGeneral] = useState<PanelGeneralSettings>({ ...DEFAULT_GENERAL, theme: themePref });
   const [savingGeneral, setSavingGeneral] = useState(false);
 
-  // ---- Tab 2: Security Policy / Entrance / Human Verify / TLS ----
+  // ---- Tab 2: Security Policy / Entrance / Human Verify / Single-Port Network & TLS ----
   const [config, setConfig] = useState<SecurityConfig | null>(null);
   const [tls, setTls] = useState<TLSStatus | null>(null);
   const [entranceEnabled, setEntranceEnabled] = useState(false);
@@ -86,6 +88,20 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [turnstileSecretInput, setTurnstileSecretInput] = useState('');
   const [clearTurnstileSecret, setClearTurnstileSecret] = useState(false);
+
+  // Single-port listening port + HTTPS hot-toggle state
+  const [netPortInput, setNetPortInput] = useState('3000');
+  const [netActivePort, setNetActivePort] = useState(3000);
+  const [netHttpsEnabled, setNetHttpsEnabled] = useState(false);
+  const [netHttpsRedirect, setNetHttpsRedirect] = useState(true);
+  const [netInContainer, setNetInContainer] = useState(false);
+  const [managedCerts, setManagedCerts] = useState<PanelNetworkCertOption[]>([]);
+  const [certMode, setCertMode] = useState<'keep' | 'managed' | 'upload'>('keep');
+  const [selectedSslCertId, setSelectedSslCertId] = useState('');
+  const [customCertPem, setCustomCertPem] = useState('');
+  const [customKeyPem, setCustomKeyPem] = useState('');
+  const [savingNetwork, setSavingNetwork] = useState(false);
+  const [networkRedirectUrl, setNetworkRedirectUrl] = useState('');
 
   // ---- Tab 3: SMTP Email Service ----
   const [smtp, setSmtp] = useState<SmtpConfigItem>({
@@ -168,14 +184,25 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   }, []);
 
   const loadPolicyAndTls = useCallback(async () => {
-    const secRes = await apiRequest<{ security: SecurityConfig; tlsStatus?: TLSStatus }>('/api/security/config');
+    const [secRes, netRes] = await Promise.all([
+      apiRequest<{ security: SecurityConfig; tlsStatus?: TLSStatus }>('/api/security/config'),
+      apiRequest<PanelNetworkConfig>('/api/system/network').catch(() => null),
+    ]);
     setConfig(secRes.security);
-    setTls(secRes.tlsStatus || null);
+    setTls(netRes?.tlsStatus || secRes.tlsStatus || null);
     setTurnstileSecretInput('');
     setClearTurnstileSecret(false);
     const ent = (secRes.security.securityEntrance || '').trim();
     setEntranceEnabled(ent.length > 0);
     setEntranceInput(ent);
+    if (netRes) {
+      setNetPortInput(String(netRes.port || 3000));
+      setNetActivePort(netRes.port || 3000);
+      setNetHttpsEnabled(Boolean(netRes.httpsEnabled));
+      setNetHttpsRedirect(netRes.httpsRedirect !== false);
+      setNetInContainer(Boolean(netRes.inContainer));
+      setManagedCerts(netRes.managedCerts || []);
+    }
   }, []);
 
   const loadSmtp = useCallback(async () => {
@@ -364,6 +391,77 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
       notify(res.message || 'TLS 证书已热重载', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : '热重载失败', 'error');
+    }
+  };
+
+  const savePanelNetwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedPort = Number(netPortInput.trim());
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      notify('面板端口号必须为 1 到 65535 之间的整数', 'error');
+      return;
+    }
+    if (certMode === 'managed' && !selectedSslCertId) {
+      notify('请选择一个已签发的证书，或切换回「保持当前 / 自动自签名」', 'error');
+      return;
+    }
+    if (certMode === 'upload' && (!customCertPem.trim() || !customKeyPem.trim())) {
+      notify('请完整填写 PEM 证书链 (fullchain.pem) 与私钥 (privkey.pem)', 'error');
+      return;
+    }
+    setSavingNetwork(true);
+    setNetworkRedirectUrl('');
+    try {
+      const payload: Record<string, unknown> = {
+        port: parsedPort,
+        httpsEnabled: netHttpsEnabled,
+        httpsRedirect: netHttpsRedirect,
+      };
+      if (certMode === 'managed' && selectedSslCertId) {
+        payload.sslCertId = selectedSslCertId;
+      } else if (certMode === 'upload') {
+        payload.certPem = customCertPem.trim();
+        payload.keyPem = customKeyPem.trim();
+      }
+      const res = await apiRequest<{
+        ok?: boolean;
+        port?: number;
+        httpsEnabled?: boolean;
+        httpsRedirect?: boolean;
+        portChanged?: boolean;
+        httpsChanged?: boolean;
+        inContainer?: boolean;
+        redirectUrl?: string;
+        tlsStatus?: TLSStatus;
+        message?: string;
+      }>('/api/system/network', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      if (res.tlsStatus) setTls(res.tlsStatus);
+      if (typeof res.port === 'number') {
+        setNetActivePort(res.port);
+        setNetPortInput(String(res.port));
+      }
+      if (typeof res.httpsEnabled === 'boolean') setNetHttpsEnabled(res.httpsEnabled);
+      if (typeof res.httpsRedirect === 'boolean') setNetHttpsRedirect(res.httpsRedirect);
+      if (typeof res.inContainer === 'boolean') setNetInContainer(res.inContainer);
+      setCertMode('keep');
+      setCustomCertPem('');
+      setCustomKeyPem('');
+      if ((res.portChanged || res.httpsChanged) && res.redirectUrl) {
+        setNetworkRedirectUrl(res.redirectUrl);
+        notify(
+          `${res.message || '面板端口与 HTTPS 配置已热生效'}。如浏览器未自动跳转，请点击下方新地址访问。`,
+          'success'
+        );
+      } else {
+        notify(res.message || '面板端口与 HTTPS 配置已保存并生效', 'success');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存面板端口与 HTTPS 设置失败', 'error');
+    } finally {
+      setSavingNetwork(false);
     }
   };
 
@@ -1071,15 +1169,14 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
             </form>
           )}
 
-          {/* Sub-card: HTTPS / TLS */}
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Sub-card: Single-Port Panel Listener & HTTPS Hot Toggle */}
+          <form onSubmit={savePanelNetwork} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
-                <h3 className="text-sm font-semibold">HTTPS / TLS 证书热管理</h3>
-                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1.5 space-y-1">
-                  <div>HTTPS 端口: {tls?.httpsListening ? `:${tls.httpsPort} (已监听)` : '未开启'} · 证书目录: {tls?.certDir || '/certs'}</div>
-                  <div>当前状态: {tls?.hasCert ? `有效（剩余 ${tls.daysRemaining ?? '-'} 天）` : '未加载证书'}{tls?.subject ? ` · CN=${tls.subject}` : ''}</div>
-                </div>
+                <h3 className="text-sm font-semibold">面板端口与 HTTPS（单端口复用）</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  HTTP 与 HTTPS 共用同一监听端口，默认关闭 HTTPS 以免首次部署出现自签名告警或与反代冲突；开启后支持免重启热生效。
+                </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1098,10 +1195,191 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
                 </button>
               </div>
             </div>
-            <p className="text-[11px] text-slate-400">
-              管理员与子用户的用户名、密码修改及重置口令已统一收口至「用户与权限」页面。
-            </p>
-          </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                  面板监听端口（1 - 65535）
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={netPortInput}
+                    onChange={(e) => setNetPortInput(e.target.value)}
+                    className="w-36 h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                    placeholder="3000"
+                  />
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    当前运行: {netHttpsEnabled ? 'https' : 'http'}://:{netActivePort}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  宿主机安装或 Host 网络模式保存后自动热切换新端口；修改前请先确认防火墙/安全组已放行新端口。
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="flex items-center gap-2 font-medium cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={netHttpsEnabled}
+                    onChange={(e) => setNetHttpsEnabled(e.target.checked)}
+                    className="w-4 h-4 rounded accent-blue-600"
+                  />
+                  <span>启用面板 HTTPS（与 HTTP 共用 :{netPortInput || netActivePort} 端口）</span>
+                </label>
+                {netHttpsEnabled && (
+                  <label className="flex items-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer pl-6">
+                    <input
+                      type="checkbox"
+                      checked={netHttpsRedirect}
+                      onChange={(e) => setNetHttpsRedirect(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-blue-600"
+                    />
+                    <span>收到直接 HTTP 访问时自动 307 跳转至 HTTPS（自动放行反代回源与健康检查）</span>
+                  </label>
+                )}
+              </div>
+            </div>
+
+            {netInContainer && Number(netPortInput) !== netActivePort && (
+              <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  检测到当前运行在 Docker 容器中：若采用 bridge 端口映射（如 <code className="font-mono">-p 3000:3000</code>），更改端口后还需同步修改 <code className="font-mono">docker-compose.yml</code> 端口映射并重建容器；若使用 <code className="font-mono">network_mode: host</code> 则立即生效。
+                </span>
+              </div>
+            )}
+
+            <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                <div>
+                  证书状态：{tls?.hasCert || tls?.enabled ? `已加载（剩余 ${tls?.daysRemaining ?? '-'} 天）` : '未加载（开启 HTTPS 时将自动生成 ECDSA 自签名证书）'}
+                  {tls?.subject ? ` · ${tls.subject}` : ''}
+                </div>
+                <div className="text-slate-400">目录: {tls?.activeDir || tls?.certDir || '/opt/netpulse/certs'}</div>
+              </div>
+
+              {netHttpsEnabled && (
+                <div className="space-y-3 pt-1 border-t border-slate-200/80 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span className="text-slate-500 dark:text-slate-400">证书来源：</span>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="panelCertMode"
+                        checked={certMode === 'keep'}
+                        onChange={() => setCertMode('keep')}
+                        className="accent-blue-600"
+                      />
+                      <span>使用当前证书 / 自动自签名</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="panelCertMode"
+                        checked={certMode === 'managed'}
+                        onChange={() => setCertMode('managed')}
+                        className="accent-blue-600"
+                      />
+                      <span>复用「证书管理」中已签发证书</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="panelCertMode"
+                        checked={certMode === 'upload'}
+                        onChange={() => setCertMode('upload')}
+                        className="accent-blue-600"
+                      />
+                      <span>手动粘贴 PEM 证书</span>
+                    </label>
+                  </div>
+
+                  {certMode === 'managed' && (
+                    <div>
+                      <select
+                        value={selectedSslCertId}
+                        onChange={(e) => setSelectedSslCertId(e.target.value)}
+                        className="w-full sm:w-96 h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        <option value="">-- 请选择已签发的 SSL 证书 --</option>
+                        {managedCerts.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.primaryDomain || c.name} ({c.status}{c.daysRemaining !== undefined ? ` · 剩余 ${c.daysRemaining} 天` : ''})
+                          </option>
+                        ))}
+                      </select>
+                      {managedCerts.length === 0 && (
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          暂无可复用的已签发证书，可先前往「网站 → 证书」申请 Let&apos;s Encrypt 证书。
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {certMode === 'upload' && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                          证书链 PEM (fullchain.pem)
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={customCertPem}
+                          onChange={(e) => setCustomCertPem(e.target.value)}
+                          placeholder="-----BEGIN CERTIFICATE-----"
+                          className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                          私钥 PEM (privkey.pem)
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={customKeyPem}
+                          onChange={(e) => setCustomKeyPem(e.target.value)}
+                          placeholder="-----BEGIN PRIVATE KEY-----"
+                          className="w-full p-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {networkRedirectUrl && (
+              <div className="rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  新访问地址已就绪：<strong className="font-mono">{networkRedirectUrl}</strong>
+                </span>
+                <a
+                  href={networkRedirectUrl}
+                  className="h-7 px-3 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center"
+                >
+                  立即前往新地址
+                </a>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-slate-400">
+                宿主机应急恢复：<code className="font-mono">netpctl reset https</code> 或 <code className="font-mono">netpulse set-port 3000</code> · 密码与用户管理已统一收口至「用户与权限」。
+              </p>
+              <button
+                type="submit"
+                disabled={savingNetwork}
+                className="h-9 px-4 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingNetwork ? '应用中...' : '保存端口与 HTTPS 设置'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

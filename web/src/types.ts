@@ -159,17 +159,41 @@ export interface AuditLogEntry {
 }
 
 export interface TLSStatus {
+  enabled?: boolean;
   httpsEnabled: boolean;
   httpsListening: boolean;
   httpsPort: number;
   certDir: string;
+  customCertDir?: string;
+  activeDir?: string;
   hasCert: boolean;
+  readable?: boolean;
   source?: string;
   subject?: string;
   issuer?: string;
   notAfter?: string;
+  validTo?: string;
   daysRemaining?: number;
   error?: string;
+  permissionIssue?: string;
+}
+
+export interface PanelNetworkCertOption {
+  id: string;
+  name: string;
+  primaryDomain: string;
+  status: string;
+  daysRemaining?: number;
+}
+
+export interface PanelNetworkConfig {
+  host: string;
+  port: number;
+  httpsEnabled: boolean;
+  httpsRedirect: boolean;
+  inContainer: boolean;
+  tlsStatus?: TLSStatus;
+  managedCerts?: PanelNetworkCertOption[];
 }
 
 export interface OverviewData {

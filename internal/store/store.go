@@ -67,6 +67,9 @@ type SecurityConfig struct {
 	TurnstileTheme           string `json:"turnstileTheme,omitempty"` // auto | light | dark
 	TurnstileMode            string `json:"turnstileMode,omitempty"`  // always | after_failures
 	HumanVerifyMode          string `json:"humanVerifyMode,omitempty"` // captcha | turnstile | both
+	PanelPort                int    `json:"panelPort,omitempty"`       // 0 = inherit PORT env (default 3000)
+	PanelHTTPSEnabled        bool   `json:"panelHttpsEnabled"`         // default false
+	PanelHTTPSRedirect       *bool  `json:"panelHttpsRedirect,omitempty"` // nil/true = redirect HTTP->HTTPS on shared port
 }
 
 // SecurityConfigPublic redacts the encrypted Turnstile secret before sending to API clients.
@@ -89,6 +92,16 @@ type SecurityConfigPublic struct {
 	TurnstileTheme         string `json:"turnstileTheme,omitempty"`
 	TurnstileMode          string `json:"turnstileMode,omitempty"`
 	HumanVerifyMode        string `json:"humanVerifyMode,omitempty"`
+	PanelPort              int    `json:"panelPort,omitempty"`
+	PanelHTTPSEnabled      bool   `json:"panelHttpsEnabled"`
+	PanelHTTPSRedirect     bool   `json:"panelHttpsRedirect"`
+}
+
+func (c SecurityConfig) EffectivePanelHTTPSRedirect() bool {
+	if c.PanelHTTPSRedirect == nil {
+		return true
+	}
+	return *c.PanelHTTPSRedirect
 }
 
 func (c SecurityConfig) ToPublic() SecurityConfigPublic {
@@ -127,6 +140,9 @@ func (c SecurityConfig) ToPublic() SecurityConfigPublic {
 		TurnstileTheme:         theme,
 		TurnstileMode:          mode,
 		HumanVerifyMode:        verifyMode,
+		PanelPort:              c.PanelPort,
+		PanelHTTPSEnabled:      c.PanelHTTPSEnabled,
+		PanelHTTPSRedirect:     c.EffectivePanelHTTPSRedirect(),
 	}
 }
 
@@ -925,7 +941,27 @@ func (s *Store) UpdateSecurity(cfg SecurityConfig) error {
 	} else if cfg.HumanVerifyMode == "captcha" {
 		cfg.TurnstileEnabled = false
 	}
+	// Preserve panel network settings (managed via dedicated UpdatePanelNetwork)
+	cfg.PanelPort = s.state.Security.PanelPort
+	cfg.PanelHTTPSEnabled = s.state.Security.PanelHTTPSEnabled
+	cfg.PanelHTTPSRedirect = s.state.Security.PanelHTTPSRedirect
 	s.state.Security = cfg
+	return s.saveStateLocked()
+}
+
+// UpdatePanelNetwork persists the panel single-port listening configuration and HTTPS settings.
+func (s *Store) UpdatePanelNetwork(port int, httpsEnabled, httpsRedirect bool) error {
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("invalid panel port: %d", port)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if port > 0 {
+		s.state.Security.PanelPort = port
+	}
+	s.state.Security.PanelHTTPSEnabled = httpsEnabled
+	redir := httpsRedirect
+	s.state.Security.PanelHTTPSRedirect = &redir
 	return s.saveStateLocked()
 }
 
@@ -967,6 +1003,10 @@ func (s *Store) UpdateSecurityWithTurnstileSecret(cfg SecurityConfig, plainTurns
 	if cfg.TurnstileMode == "" {
 		cfg.TurnstileMode = "always"
 	}
+	// Preserve panel network settings (managed via dedicated UpdatePanelNetwork)
+	cfg.PanelPort = s.state.Security.PanelPort
+	cfg.PanelHTTPSEnabled = s.state.Security.PanelHTTPSEnabled
+	cfg.PanelHTTPSRedirect = s.state.Security.PanelHTTPSRedirect
 	if cfg.HumanVerifyMode != "captcha" && cfg.HumanVerifyMode != "turnstile" && cfg.HumanVerifyMode != "both" {
 		if cfg.TurnstileEnabled && strings.TrimSpace(cfg.TurnstileSiteKey) != "" && cfg.TurnstileSecretEncrypted != "" {
 			cfg.HumanVerifyMode = "turnstile"

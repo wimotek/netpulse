@@ -31,12 +31,14 @@ type SelfSignedOptions struct {
 	Days       int      `json:"days"`
 }
 
-// Status mirrors the frontend TlsCertificateStatus API contract.
+// Status mirrors the frontend TLSStatus API contract.
 type Status struct {
 	Enabled             bool     `json:"enabled"`
+	HasCert             bool     `json:"hasCert"`
+	HTTPSEnabled        bool     `json:"httpsEnabled"`
 	HTTPSListening      bool     `json:"httpsListening"`
 	HTTPSPort           int      `json:"httpsPort"`
-	Source              string   `json:"source"` // "mounted" | "self_signed" | "none"
+	Source              string   `json:"source"` // "mounted" | "self_signed" | "custom" | "none"
 	CertDir             string   `json:"certDir"`
 	CustomCertDir       string   `json:"customCertDir"`
 	ActiveDir           string   `json:"activeDir"`
@@ -99,6 +101,16 @@ func (m *Manager) SetListening(listening bool) {
 	m.httpsListening.Store(listening)
 }
 
+// SetPort updates the active panel port reported in TLS status.
+func (m *Manager) SetPort(port int) {
+	if port < 1 || port > 65535 {
+		return
+	}
+	m.mu.Lock()
+	m.httpsPort = port
+	m.mu.Unlock()
+}
+
 // CustomCertDir returns the writable directory where panel-managed HTTPS certificates live.
 func (m *Manager) CustomCertDir() string {
 	return m.customCertDir
@@ -150,6 +162,61 @@ func (m *Manager) Reload() error {
 	m.lastLoadedAt = time.Now().UTC().Format(time.RFC3339)
 	m.mu.Unlock()
 	return nil
+}
+
+// SaveCustomPair validates a PEM certificate and private key pair, saves them atomically
+// to the writable custom cert directory, and hot-reloads the active TLS context.
+func (m *Manager) SaveCustomPair(certPEM, keyPEM string) (Status, error) {
+	certClean := strings.TrimSpace(certPEM)
+	keyClean := strings.TrimSpace(keyPEM)
+	if certClean == "" || keyClean == "" {
+		return m.InspectStatus(), errors.New("证书链 (fullchain PEM) 与私钥 (privkey PEM) 不能为空")
+	}
+	pair, err := tls.X509KeyPair([]byte(certClean+"\n"), []byte(keyClean+"\n"))
+	if err != nil {
+		return m.InspectStatus(), fmt.Errorf("证书与私钥校验失败: %w", err)
+	}
+
+	targetDir := m.customCertDir
+	if m.certDir != "" {
+		if mkErr := os.MkdirAll(m.certDir, 0o700); mkErr == nil {
+			probe := filepath.Join(m.certDir, ".write-probe")
+			if wErr := os.WriteFile(probe, []byte("ok"), 0o600); wErr == nil {
+				_ = os.Remove(probe)
+				targetDir = m.certDir
+			}
+		}
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return m.InspectStatus(), err
+	}
+	certPath := filepath.Join(targetDir, "fullchain.pem")
+	keyPath := filepath.Join(targetDir, "privkey.pem")
+	tmpCert := certPath + ".tmp"
+	tmpKey := keyPath + ".tmp"
+
+	if err := os.WriteFile(tmpKey, []byte(keyClean+"\n"), 0o600); err != nil {
+		return m.InspectStatus(), err
+	}
+	if err := os.WriteFile(tmpCert, []byte(certClean+"\n"), 0o644); err != nil {
+		_ = os.Remove(tmpKey)
+		return m.InspectStatus(), err
+	}
+	if err := os.Rename(tmpKey, keyPath); err != nil {
+		_ = os.Remove(tmpKey)
+		_ = os.Remove(tmpCert)
+		return m.InspectStatus(), err
+	}
+	if err := os.Rename(tmpCert, certPath); err != nil {
+		_ = os.Remove(tmpCert)
+		return m.InspectStatus(), err
+	}
+
+	m.activeCert.Store(&pair)
+	m.mu.Lock()
+	m.lastLoadedAt = time.Now().UTC().Format(time.RFC3339)
+	m.mu.Unlock()
+	return m.InspectStatus(), nil
 }
 
 // GenerateSelfSigned generates a persistent ECDSA P-256 X.509 certificate in DATA_DIR/certs using Go stdlib.
@@ -223,7 +290,7 @@ func (m *Manager) GenerateSelfSigned(opts SelfSignedOptions) (Status, error) {
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
 			CommonName:   cn,
-			Organization: []string{"NetPlus Console"},
+			Organization: []string{"NetPulse Console"},
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(time.Duration(days) * 24 * time.Hour),
@@ -283,12 +350,17 @@ func (m *Manager) InspectStatus() Status {
 
 	m.mu.RLock()
 	lastLoaded := m.lastLoadedAt
+	livePort := m.httpsPort
 	m.mu.RUnlock()
 
+	listening := m.httpsListening.Load()
+	hasFiles := certPath != "" && keyPath != ""
 	st := Status{
-		Enabled:            certPath != "" && keyPath != "",
-		HTTPSListening:     m.httpsListening.Load(),
-		HTTPSPort:          m.httpsPort,
+		Enabled:            hasFiles,
+		HasCert:            hasFiles,
+		HTTPSEnabled:       listening,
+		HTTPSListening:     listening,
+		HTTPSPort:          livePort,
 		Source:             source,
 		CertDir:            m.certDir,
 		CustomCertDir:      m.customCertDir,

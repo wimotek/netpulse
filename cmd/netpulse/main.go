@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/wimotek/netpulse/internal/config"
 	"github.com/wimotek/netpulse/internal/crypto"
 	"github.com/wimotek/netpulse/internal/panel"
+	"github.com/wimotek/netpulse/internal/server"
 	"github.com/wimotek/netpulse/internal/store"
 	"github.com/wimotek/netpulse/internal/terminal"
 	"github.com/wimotek/netpulse/internal/tlsmanager"
@@ -27,19 +29,32 @@ import (
 
 var version = "dev"
 
+func resolvePanelPort(cfg *config.Config, st *store.Store) int {
+	if st != nil {
+		if p := st.Security().PanelPort; p >= 1 && p <= 65535 {
+			return p
+		}
+	}
+	if cfg.HTTPPort >= 1 && cfg.HTTPPort <= 65535 {
+		return cfg.HTTPPort
+	}
+	return 3000
+}
+
 func runHealthcheck() int {
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck config error: %v\n", err)
 		return 1
 	}
-	targetURL := ""
-	if cfg.HTTPPort > 0 {
-		targetURL = fmt.Sprintf("http://127.0.0.1:%d/api/health", cfg.HTTPPort)
-	} else if cfg.HTTPSPort > 0 {
-		targetURL = fmt.Sprintf("https://127.0.0.1:%d/api/health", cfg.HTTPSPort)
-	} else {
-		return 1
+	port := cfg.HTTPPort
+	if cm := crypto.NewManager(cfg.DataDir, cfg.AppEncryptionKey); cm != nil {
+		if st, sErr := store.Open(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cm); sErr == nil {
+			port = resolvePanelPort(cfg, st)
+		}
+	}
+	if port <= 0 {
+		port = 3000
 	}
 	client := &http.Client{
 		Timeout: 4 * time.Second,
@@ -47,15 +62,19 @@ func runHealthcheck() int {
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
-	resp, err := client.Get(targetURL)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
-		return 1
+	for _, targetURL := range []string{
+		fmt.Sprintf("http://127.0.0.1:%d/api/health", port),
+		fmt.Sprintf("https://127.0.0.1:%d/api/health", port),
+	} {
+		resp, err := client.Get(targetURL)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return 0
+			}
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return 0
-	}
+	fmt.Fprintf(os.Stderr, "healthcheck failed on port %d\n", port)
 	return 1
 }
 
@@ -74,10 +93,12 @@ func handleFastCLI(args []string) bool {
 		fmt.Println("NetPulse Go Single-Binary Control Console")
 		fmt.Println("")
 		fmt.Println("Usage:")
-		fmt.Println("  netpulse                         Start HTTP/HTTPS panel server")
+		fmt.Println("  netpulse                         Start single-port HTTP/HTTPS panel server")
 		fmt.Println("  netpulse version                 Print binary version")
 		fmt.Println("  netpulse healthcheck             Probe local /api/health endpoint (exit 0/1)")
-		fmt.Println("  netpulse user-info               Display admin username, ports, and security entrance")
+		fmt.Println("  netpulse user-info               Display admin username, port, HTTPS, and security entrance")
+		fmt.Println("  netpulse set-port <1-65535>      Change panel listening port (emergency / CLI override)")
+		fmt.Println("  netpulse disable-https           Disable panel HTTPS on shared port (emergency recovery)")
 		fmt.Println("  netpulse reset-entrance          Disable panel security entrance")
 		fmt.Println("  netpulse set-entrance <path>     Set custom security entrance (4-64 chars)")
 		fmt.Println("  netpulse reset-password [pass]   Reset admin password (random if omitted) & revoke sessions")
@@ -93,7 +114,7 @@ func handleCLI(args []string) bool {
 	}
 	cmd := strings.ToLower(strings.TrimSpace(args[0]))
 	switch cmd {
-	case "user-info", "reset-entrance", "set-entrance", "reset-password", "set-user":
+	case "user-info", "reset-entrance", "set-entrance", "reset-password", "set-user", "disable-https", "set-port":
 		cfg, err := config.Load()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
@@ -109,19 +130,20 @@ func handleCLI(args []string) bool {
 		case "user-info":
 			sec := st.Security()
 			entrance := strings.TrimSpace(sec.SecurityEntrance)
+			activePort := resolvePanelPort(cfg, st)
+			scheme := "http"
+			if sec.PanelHTTPSEnabled {
+				scheme = "https"
+			}
 			fmt.Println("========================================")
 			fmt.Printf("NetPulse Version : %s\n", version)
 			fmt.Printf("Data Directory   : %s\n", cfg.DataDir)
 			fmt.Printf("Admin Username   : %s\n", st.AdminUsername())
-			if cfg.HTTPPort > 0 {
-				fmt.Printf("HTTP Port        : %d\n", cfg.HTTPPort)
+			fmt.Printf("Panel Port       : %d (%s single-port)\n", activePort, scheme)
+			if sec.PanelHTTPSEnabled {
+				fmt.Printf("Panel HTTPS      : enabled (auto-redirect=%v)\n", sec.EffectivePanelHTTPSRedirect())
 			} else {
-				fmt.Println("HTTP Port        : disabled")
-			}
-			if cfg.HTTPSPort > 0 {
-				fmt.Printf("HTTPS Port       : %d\n", cfg.HTTPSPort)
-			} else {
-				fmt.Println("HTTPS Port       : disabled")
+				fmt.Println("Panel HTTPS      : disabled (HTTP only)")
 			}
 			if entrance != "" {
 				fmt.Printf("Security Entrance: /%s\n", entrance)
@@ -129,6 +151,29 @@ func handleCLI(args []string) bool {
 				fmt.Println("Security Entrance: disabled (root /)")
 			}
 			fmt.Println("========================================")
+		case "disable-https":
+			sec := st.Security()
+			if err := st.UpdatePanelNetwork(resolvePanelPort(cfg, st), false, sec.EffectivePanelHTTPSRedirect()); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to disable panel HTTPS: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Println("[NetPulse] Panel HTTPS disabled. Restart netpulse service to apply immediately if running.")
+		case "set-port":
+			if len(args) < 2 {
+				fmt.Fprintln(os.Stderr, "Usage: netpulse set-port <1-65535>")
+				os.Exit(1)
+			}
+			newPort, pErr := strconv.Atoi(strings.TrimSpace(args[1]))
+			if pErr != nil || newPort < 1 || newPort > 65535 {
+				fmt.Fprintf(os.Stderr, "Invalid port %q: must be 1-65535\n", args[1])
+				os.Exit(1)
+			}
+			sec := st.Security()
+			if err := st.UpdatePanelNetwork(newPort, sec.PanelHTTPSEnabled, sec.EffectivePanelHTTPSRedirect()); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to save panel port: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("[NetPulse] Panel port updated to %d. Restart netpulse service to apply if running.\n", newPort)
 		case "reset-entrance":
 			if _, err := st.SetSecurityEntrance(""); err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to reset security entrance: %v\n", err)
@@ -226,8 +271,16 @@ func main() {
 		}
 	}
 
+	sec := st.Security()
+	activePort := resolvePanelPort(cfg, st)
+	panelHTTPSEnabled := sec.PanelHTTPSEnabled
+	if cfg.PanelHTTPSSet {
+		panelHTTPSEnabled = cfg.PanelHTTPS
+	}
+	panelHTTPSRedirect := sec.EffectivePanelHTTPSRedirect()
+
 	tlsMgr := tlsmanager.New(
-		cfg.HTTPSPort,
+		activePort,
 		cfg.DataDir,
 		cfg.TLSCertDir,
 		cfg.TLSStagedDir,
@@ -244,6 +297,9 @@ func main() {
 	apiServer := api.NewServer(cfg, cryptoMgr, st, tlsMgr, guard, termMgr, panelMgr, version)
 	handler := apiServer.Handler()
 
+	srvMgr := server.NewManager(cfg.Host, activePort, panelHTTPSEnabled, panelHTTPSRedirect, handler, tlsMgr, logger)
+	apiServer.SetNetworkController(srvMgr)
+
 	adminInit := st.ConsumeAdminInit()
 	keyInfo := cryptoMgr.Info()
 	activeEntrance := st.Security().SecurityEntrance
@@ -253,8 +309,9 @@ func main() {
 		"uid", os.Getuid(),
 		"gid", os.Getgid(),
 		"dataDir", cfg.DataDir,
-		"httpPort", cfg.HTTPPort,
-		"httpsPort", cfg.HTTPSPort,
+		"panelPort", activePort,
+		"panelHttpsEnabled", panelHTTPSEnabled,
+		"legacyExtraHttpsPort", cfg.HTTPSPort,
 		"securityEntranceEnabled", activeEntrance != "",
 		"keySource", keyInfo.Source,
 		"adminUser", adminInit.Username,
@@ -265,7 +322,7 @@ func main() {
 	}
 	if adminInit.GeneratedInitial != "" {
 		fmt.Println("========================================================================")
-		fmt.Println("[NetPlus][Auth] First-run initial administrator credentials generated:")
+		fmt.Println("[NetPulse][Auth] First-run initial administrator credentials generated:")
 		fmt.Printf("  Username: %s\n", adminInit.Username)
 		fmt.Printf("  Password: %s\n", adminInit.GeneratedInitial)
 		if activeEntrance != "" {
@@ -275,49 +332,29 @@ func main() {
 		fmt.Println("========================================================================")
 	}
 
-	var servers []*http.Server
-	errCh := make(chan error, 2)
-
-	if cfg.HTTPPort > 0 {
-		addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.HTTPPort)
-		httpSrv := &http.Server{
-			Addr:              addr,
-			Handler:           handler,
-			ReadHeaderTimeout: 15 * time.Second,
-			IdleTimeout:       120 * time.Second,
-		}
-		servers = append(servers, httpSrv)
-		go func() {
-			logger.Info("HTTP listener started", "addr", "http://"+addr)
-			if serveErr := httpSrv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-				errCh <- fmt.Errorf("HTTP server (%s): %w", addr, serveErr)
-			}
-		}()
+	if err := srvMgr.Start(); err != nil {
+		logger.Error("failed to start panel single-port listener", "port", activePort, "error", err)
+		os.Exit(1)
 	}
 
-	if cfg.HTTPSPort > 0 {
+	// Optional legacy extra HTTPS_PORT listener only when explicitly configured to a different port
+	var extraHTTPS *http.Server
+	if cfg.HTTPSPort > 0 && cfg.HTTPSPort != activePort {
 		if certErr := tlsMgr.EnsureCertificate(); certErr != nil {
-			if cfg.HTTPPort <= 0 {
-				logger.Error("HTTP is disabled and HTTPS certificate setup failed", "error", certErr)
-				os.Exit(1)
-			}
-			logger.Warn("HTTPS listener skipped because certificate is unavailable", "error", certErr)
+			logger.Warn("optional extra HTTPS_PORT listener skipped because certificate is unavailable", "port", cfg.HTTPSPort, "error", certErr)
 		} else {
 			addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.HTTPSPort)
-			httpsSrv := &http.Server{
+			extraHTTPS = &http.Server{
 				Addr:              addr,
 				Handler:           handler,
 				TLSConfig:         tlsMgr.TLSConfig(),
 				ReadHeaderTimeout: 15 * time.Second,
 				IdleTimeout:       120 * time.Second,
 			}
-			servers = append(servers, httpsSrv)
-			tlsMgr.SetListening(true)
 			go func() {
-				logger.Info("HTTPS listener started", "addr", "https://"+addr)
-				if serveErr := httpsSrv.ListenAndServeTLS("", ""); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-					tlsMgr.SetListening(false)
-					errCh <- fmt.Errorf("HTTPS server (%s): %w", addr, serveErr)
+				logger.Info("optional legacy HTTPS listener started", "addr", "https://"+addr)
+				if serveErr := extraHTTPS.ListenAndServeTLS("", ""); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+					logger.Warn("optional legacy HTTPS listener exited", "addr", addr, "error", serveErr)
 				}
 			}()
 		}
@@ -338,12 +375,8 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
-	select {
-	case sig := <-sigCh:
-		logger.Info("shutdown signal received", "signal", sig.String())
-	case srvErr := <-errCh:
-		logger.Error("fatal listener error", "error", srvErr)
-	}
+	sig := <-sigCh
+	logger.Info("shutdown signal received", "signal", sig.String())
 
 	bgCancel()
 	apiServer.Redis().Close()
@@ -351,8 +384,9 @@ func main() {
 	panelMgr.CloseAll()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, srv := range servers {
-		_ = srv.Shutdown(ctx)
+	_ = srvMgr.Shutdown(ctx)
+	if extraHTTPS != nil {
+		_ = extraHTTPS.Shutdown(ctx)
 	}
 	logger.Info("NetPulse Go exited cleanly")
 }

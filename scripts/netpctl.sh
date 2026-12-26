@@ -34,7 +34,7 @@ require_root() {
 load_env() {
   HOST="0.0.0.0"
   PORT="3000"
-  HTTPS_PORT="3443"
+  HTTPS_PORT="0"
   DATA_DIR="/opt/netpulse/data"
   TLS_CERT_DIR="/opt/netpulse/certs"
   OPENRESTY_BASE_DIR="/opt/netpulse/data/openresty"
@@ -173,10 +173,8 @@ cmd_user_info() {
   printf "${BOLD}==============================================${NC}\n"
   run_netpulse_cli user-info
   printf "监听地址:   %s\n" "$HOST"
-  printf "HTTP 端口:  %s\n" "$PORT"
-  printf "HTTPS 端口: %s\n" "$HTTPS_PORT"
   printf "数据目录:   %s\n" "$DATA_DIR"
-  printf "参考地址:   http://%s:%s  |  https://%s:%s\n" "$ext_ip" "$PORT" "$ext_ip" "$HTTPS_PORT"
+  printf "外网 IP:    %s\n" "$ext_ip"
   printf "${BOLD}==============================================${NC}\n"
 }
 
@@ -238,30 +236,30 @@ cmd_set_user() {
   ok "管理员用户名已更新为 ${new_user}"
 }
 
+cmd_reset_https() {
+  require_root reset https
+  set_env_kv "PANEL_HTTPS" "false"
+  run_netpulse_cli disable-https
+  systemctl restart "$SERVICE_NAME" 2>/dev/null || true
+  ok "面板 HTTPS 已关闭（恢复同端口 HTTP 访问），服务已重启"
+}
+
 cmd_set_port() {
   require_root set port
   load_env
-  local new_http new_https
-  read -r -p "HTTP 端口 [当前: ${PORT}，输入 0 关闭]: " new_http
-  new_http="${new_http:-$PORT}"
-  if ! is_valid_port_or_off "$new_http"; then
-    err "无效的 HTTP 端口: $new_http"
+  local new_port="${1:-}"
+  if [[ -z "$new_port" ]]; then
+    read -r -p "面板监听端口（HTTP/HTTPS 共用）[当前: ${PORT}]: " new_port
+    new_port="${new_port:-$PORT}"
+  fi
+  if [[ ! "$new_port" =~ ^[0-9]+$ ]] || (( new_port < 1 || new_port > 65535 )); then
+    err "无效的端口号: $new_port（请填写 1-65535）"
     exit 1
   fi
-  read -r -p "HTTPS 端口 [当前: ${HTTPS_PORT}，输入 0 关闭]: " new_https
-  new_https="${new_https:-$HTTPS_PORT}"
-  if ! is_valid_port_or_off "$new_https"; then
-    err "无效的 HTTPS 端口: $new_https"
-    exit 1
-  fi
-  if [[ "$new_http" =~ ^(0|off|false|disabled)$ && "$new_https" =~ ^(0|off|false|disabled)$ ]]; then
-    err "HTTP 和 HTTPS 端口不能同时关闭"
-    exit 1
-  fi
-  set_env_kv "PORT" "$new_http"
-  set_env_kv "HTTPS_PORT" "$new_https"
+  set_env_kv "PORT" "$new_port"
+  run_netpulse_cli set-port "$new_port"
   systemctl restart "$SERVICE_NAME"
-  ok "端口已更新为 HTTP=${new_http}, HTTPS=${new_https}，服务已重启"
+  ok "面板监听端口已更新为 ${new_port}，服务已重启"
 }
 
 cmd_listen_ip() {
@@ -340,10 +338,11 @@ NetPulse 命令行管理工具 (netpctl)
   netpctl user-info              查看面板地址、管理员及安全入口状态
   netpctl version                查看当前版本
   netpctl reset entrance         关闭/重置安全入口 (忘记入口时应急恢复)
+  netpctl reset https            关闭面板 HTTPS (证书异常时应急恢复 HTTP)
   netpctl set entrance <path>    设置或修改安全入口路径
   netpctl reset password [pass]  重置管理员密码 (留空则随机生成)
   netpctl set user <username>    修改管理员用户名
-  netpctl set port               修改 HTTP / HTTPS 监听端口 (支持 0 关闭)
+  netpctl set port [port]        修改面板监听端口 (HTTP/HTTPS 单端口共用)
   netpctl listen-ip <ipv4|ipv6>  切换监听协议栈
   netpctl update [version]       在线更新至最新或指定版本
   netpctl uninstall              卸载 NetPulse 服务
@@ -404,6 +403,7 @@ main() {
     reset)
       case "${2:-}" in
         entrance) cmd_reset_entrance ;;
+        https) cmd_reset_https ;;
         password) cmd_reset_password "${3:-}" ;;
         *) err "未知 reset 子命令: ${2:-}"; show_usage; exit 1 ;;
       esac
@@ -412,7 +412,7 @@ main() {
       case "${2:-}" in
         entrance) cmd_set_entrance "${3:-}" ;;
         user) cmd_set_user "${3:-}" ;;
-        port) cmd_set_port ;;
+        port) cmd_set_port "${3:-}" ;;
         *) err "未知 set 子命令: ${2:-}"; show_usage; exit 1 ;;
       esac
       ;;
