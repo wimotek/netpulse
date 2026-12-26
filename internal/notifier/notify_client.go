@@ -10,18 +10,18 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/wimotek/netpulse/internal/crypto"
 )
 
 const (
-	defaultNotifyBaseURL = "https://ntfy.wimotek.com"
-	notifyClientTimeout  = 8 * time.Second
+	notifyClientTimeout = 8 * time.Second
 )
 
-// NotifyPayload matches the wimotek/notify Push Key API contract.
-// Target routing is handled automatically by wimotek/notify rules (defaults to all channels).
+// NotifyPayload matches the Wimotek/Notify API contract.
+// Target routing is handled automatically by Wimotek/Notify rules (defaults to all channels).
 type NotifyPayload struct {
 	Title    string `json:"title"`
 	Content  string `json:"content"`
@@ -29,7 +29,7 @@ type NotifyPayload struct {
 	Source   string `json:"source"`
 }
 
-// NotifyOptions allows overriding env defaults (NOTIFY_BASE_URL / NOTIFY_SENDKEY) per channel if configured.
+// NotifyOptions holds per-channel Wimotek/Notify configuration.
 type NotifyOptions struct {
 	BaseURL string
 	SendKey string
@@ -40,7 +40,7 @@ var defaultNotifyHTTPClient = &http.Client{
 	Timeout: notifyClientTimeout,
 }
 
-// normalizeNotifyPriority maps internal event severities to wimotek/notify priority levels.
+// normalizeNotifyPriority maps internal event severities to Wimotek/Notify priority levels.
 func normalizeNotifyPriority(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "critical":
@@ -54,34 +54,33 @@ func normalizeNotifyPriority(raw string) string {
 	}
 }
 
-// ResolveNotifyBaseURL returns the configured base URL from override or NOTIFY_BASE_URL env var.
+// ResolveNotifyBaseURL returns the configured channel base URL (no environment variable fallback).
 func ResolveNotifyBaseURL(override string) string {
-	base := strings.TrimSpace(override)
-	if base == "" {
-		base = strings.TrimSpace(os.Getenv("NOTIFY_BASE_URL"))
-	}
-	if base == "" {
-		base = defaultNotifyBaseURL
-	}
-	return strings.TrimRight(base, "/")
+	return strings.TrimRight(strings.TrimSpace(override), "/")
 }
 
-// ResolveNotifySendKey returns the push key from override or NOTIFY_SENDKEY env var (never hardcoded).
+// ResolveNotifySendKey returns the configured channel send key (no environment variable fallback).
 func ResolveNotifySendKey(override string) string {
-	key := strings.TrimSpace(override)
-	if key == "" {
-		key = strings.TrimSpace(os.Getenv("NOTIFY_SENDKEY"))
-	}
-	return key
+	return strings.TrimSpace(override)
 }
 
-// NotifyClient sends a notification via wimotek/notify Push Key with an 8-second timeout.
+// NotifyClient sends a notification via Wimotek/Notify with an 8-second timeout.
 // On failure it logs the error so callers can decide whether to ignore it without blocking main flows.
 func NotifyClient(ctx context.Context, payload NotifyPayload, opts NotifyOptions) (string, error) {
 	baseURL := ResolveNotifyBaseURL(opts.BaseURL)
 	sendKey := ResolveNotifySendKey(opts.SendKey)
+	if baseURL == "" {
+		err := errors.New("Wimotek/Notify Base URL 未配置")
+		log.Printf("[notify] skipped push: %v", err)
+		return "", err
+	}
+	if err := crypto.ValidateSafeExternalURL(baseURL); err != nil {
+		wrapped := fmt.Errorf("Wimotek/Notify Base URL 无效: %w", err)
+		log.Printf("[notify] skipped push: %v", wrapped)
+		return "", wrapped
+	}
 	if sendKey == "" {
-		err := errors.New("NOTIFY_SENDKEY is not configured")
+		err := errors.New("Wimotek/Notify SendKey 未配置")
 		log.Printf("[notify] skipped push: %v", err)
 		return "", err
 	}

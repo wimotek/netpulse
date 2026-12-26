@@ -23,7 +23,7 @@ export const PERMISSION_MODULES: PermissionModuleMeta[] = [
   { id: 'cloud', label: '多云与 OCI', group: '云网与安全', description: '云账号、实例资产与 OCI 抢机' },
   { id: 'ops', label: '自动化任务', group: '云网与安全', description: '定时调度任务与系统事件中心' },
   { id: 'mcp', label: 'MCP / API', group: '系统与审计', description: '个人隔离 MCP Token、API 文档与 AI 提示词' },
-  { id: 'notifications', label: '通知渠道', group: '系统与审计', description: 'SMTP、wimotek/notify 与第三方消息推送渠道' },
+  { id: 'notifications', label: '通知渠道', group: '系统与审计', description: 'SMTP、Wimotek/Notify 与第三方消息推送渠道' },
   { id: 'audit', label: '审计日志', group: '系统与审计', description: '操作与安全审计追踪查询及导出' },
   { id: 'users', label: '用户与权限', group: '系统与审计', description: '多用户账号管理与 RBAC 权限分配' },
   { id: 'security', label: '设置', group: '系统与审计', description: '基础设置、安全策略、SMTP 邮件、SSO、备份与迁移、Redis' },

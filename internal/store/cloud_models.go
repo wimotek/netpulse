@@ -153,7 +153,7 @@ func (t StoredOciSniperTask) NormalizedCopy() StoredOciSniperTask {
 type StoredCloudAccount struct {
 	ID                          string `json:"id"`
 	Name                        string `json:"name"`
-	Provider                    string `json:"provider"` // "aws" | "aliyun" | "gcp"
+	Provider                    string `json:"provider"` // "aws" | "aliyun" | "tencent" | "gcp"
 	Region                      string `json:"region"`
 	Zone                        string `json:"zone,omitempty"`
 	ProjectID                   string `json:"projectId,omitempty"`
@@ -232,7 +232,7 @@ type StoredCloudHost struct {
 	ID                           string         `json:"id"`
 	Name                         string         `json:"name"`
 	GroupName                    string         `json:"groupName,omitempty"`
-	Provider                     string         `json:"provider"` // "oracle" | "aws" | "aliyun" | "gcp"
+	Provider                     string         `json:"provider"` // "oracle" | "aws" | "aliyun" | "tencent" | "gcp"
 	Region                       string         `json:"region"`
 	InstanceID                   string         `json:"instanceId"`
 	Architecture                 string         `json:"architecture"` // "arm64" | "x86_64"
@@ -388,7 +388,7 @@ type CloudOverviewStats struct {
 // ManagedProviders is the allowlist of API-managed cloud providers.
 func IsManagedProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "oracle", "aws", "aliyun", "gcp":
+	case "oracle", "aws", "aliyun", "tencent", "gcp":
 		return true
 	default:
 		return false
@@ -625,7 +625,7 @@ func (s *Store) DeleteSniperTask(id string) (StoredOciSniperTask, bool, error) {
 	return StoredOciSniperTask{}, false, nil
 }
 
-// ---------------- External Cloud Accounts CRUD (AWS / Aliyun / GCP) ----------------
+// ---------------- External Cloud Accounts CRUD (AWS / Aliyun / Tencent / GCP) ----------------
 
 func (s *Store) ListCloudAccounts() []StoredCloudAccount {
 	s.mu.RLock()

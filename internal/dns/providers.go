@@ -1129,10 +1129,14 @@ func ListProviderDomains(ctx context.Context, provider store.StoredDnsProvider, 
 		}
 		return out, true, nil
 
-	case "dnspod":
+	case "tencent", "dnspod":
+		if isTencentTC3Creds(provider.Type, secrets) {
+			domains, tErr := tencentListDomains(ctx, secrets)
+			return domains, true, tErr
+		}
 		lt := dnspodLoginToken(secrets)
 		if !strings.Contains(lt, ",") {
-			return []ProviderDomainSummary{}, true, errors.New("DNSPod 凭据格式应为 ID,Token")
+			return []ProviderDomainSummary{}, true, errors.New("DNSPod 凭据格式应为 ID,Token（或使用腾讯云 SecretId/SecretKey 选择「腾讯云 DNSPod API v3」）")
 		}
 		raw, rErr := doDnspodForm(ctx, "https://dnsapi.cn/Domain.List", url.Values{
 			"login_token": {lt},
@@ -1324,7 +1328,11 @@ func PullProviderDnsRecords(ctx context.Context, provider store.StoredDnsProvide
 		}
 		return all, zoneID, nil
 
-	case "dnspod":
+	case "tencent", "dnspod":
+		if isTencentTC3Creds(provider.Type, secrets) {
+			all, tErr := tencentPullRecords(ctx, secrets, cleanDom)
+			return all, "", tErr
+		}
 		lt := dnspodLoginToken(secrets)
 		if !strings.Contains(lt, ",") {
 			return nil, "", errors.New("DNSPod 凭据格式应为 ID,Token")
@@ -1652,7 +1660,10 @@ func CreateProviderDnsRecord(ctx context.Context, provider store.StoredDnsProvid
 		}
 		return RecordMutationResult{OK: true, Synced: true, RemoteRecordID: resp.Result.ID, ZoneID: zoneID, Message: "已同步创建 Cloudflare 记录"}
 
-	case "dnspod":
+	case "tencent", "dnspod":
+		if isTencentTC3Creds(provider.Type, secrets) {
+			return tencentCreateRecord(ctx, secrets, rec)
+		}
 		lt := dnspodLoginToken(secrets)
 		if !strings.Contains(lt, ",") {
 			return RecordMutationResult{OK: false, Message: "DNSPod 凭据格式应为 ID,Token"}
@@ -1837,7 +1848,10 @@ func UpdateProviderDnsRecord(ctx context.Context, provider store.StoredDnsProvid
 		}
 		return RecordMutationResult{OK: true, Synced: true, RemoteRecordID: nonEmptyStr(resp.Result.ID, existing.RemoteRecordID), ZoneID: zoneID, Message: "已同步更新 Cloudflare 记录"}
 
-	case "dnspod":
+	case "tencent", "dnspod":
+		if isTencentTC3Creds(provider.Type, secrets) {
+			return tencentUpdateRecord(ctx, secrets, existing, updated)
+		}
 		lt := dnspodLoginToken(secrets)
 		form := url.Values{
 			"login_token": {lt},
@@ -1999,7 +2013,10 @@ func DeleteProviderDnsRecord(ctx context.Context, provider store.StoredDnsProvid
 		}
 		return RecordMutationResult{OK: true, Synced: true, Message: "已同步删除 Cloudflare 远端记录"}
 
-	case "dnspod":
+	case "tencent", "dnspod":
+		if isTencentTC3Creds(provider.Type, secrets) {
+			return tencentDeleteRecord(ctx, secrets, existing)
+		}
 		raw, err := doDnspodForm(ctx, "https://dnsapi.cn/Record.Remove", url.Values{
 			"login_token": {dnspodLoginToken(secrets)},
 			"format":      {"json"},
@@ -2182,7 +2199,10 @@ func CreateProviderDomain(ctx context.Context, provider store.StoredDnsProvider,
 			Message:             fmt.Sprintf("已在 Cloudflare 成功添加域名 %s，请按提示修改注册商 NS 服务器", created.Result.Name),
 		}
 
-	case "dnspod":
+	case "tencent", "dnspod":
+		if isTencentTC3Creds(provider.Type, secrets) {
+			return tencentCreateDomain(ctx, secrets, cleanDom)
+		}
 		lt := dnspodLoginToken(secrets)
 		if !strings.Contains(lt, ",") {
 			msg := "DNSPod 凭据格式应为 ID,Token"

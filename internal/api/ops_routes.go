@@ -132,8 +132,18 @@ func (s *Server) handleCreateNotificationChannel(w http.ResponseWriter, r *http.
 		return
 	}
 	if chType == "serverchan" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Server酱渠道已移除，请改用 wimotek/notify Push Key"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Server酱渠道已移除，请改用 Wimotek/Notify"})
 		return
+	}
+	if chType == "notify" {
+		if strings.TrimSpace(body.Target) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写 Notify Base URL"})
+			return
+		}
+		if strings.TrimSpace(body.Secret) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写 Push SendKey"})
+			return
+		}
 	}
 	enabled := true
 	if body.Enabled != nil {
@@ -210,7 +220,7 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 	if body.Type != nil {
 		nextType := strings.ToLower(strings.TrimSpace(*body.Type))
 		if nextType == "serverchan" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Server酱渠道已移除，请改用 wimotek/notify Push Key"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Server酱渠道已移除，请改用 Wimotek/Notify"})
 			return
 		}
 		ch.Type = nextType
@@ -245,6 +255,17 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 	}
 	if body.Target != nil {
 		ch.Target = strings.TrimSpace(*body.Target)
+	}
+	if ch.Type == "notify" {
+		if strings.TrimSpace(ch.Target) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写 Notify Base URL"})
+			return
+		}
+		hasNewSecret := body.Secret != nil && strings.TrimSpace(*body.Secret) != ""
+		if !hasNewSecret && strings.TrimSpace(ch.SecretEncrypted) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写 Push SendKey"})
+			return
+		}
 	}
 	if ch.Type == "email" {
 		ch.SMTPHost = ""

@@ -85,8 +85,14 @@ func syncSingleRecord(
 		ok, msg := upsertCloudflareRecord(ctx, secrets.Secret, provider.AccountEmail, zoneID, recordType, fqdn, address, rule.TTL, proxied, multiSame)
 		return RecordSyncResult{RecordType: recordType, FQDN: fqdn, Address: address, OK: ok, DryRun: false, Message: msg}
 
-	case "dnspod":
-		ok, msg := upsertDnspodRecord(ctx, secrets, baseDomain, subRecordName, recordType, address, rule.TTL, rule.Line)
+	case "tencent", "dnspod":
+		var ok bool
+		var msg string
+		if isTencentTC3Creds(provider.Type, secrets) {
+			ok, msg = upsertTencentRecord(ctx, secrets, baseDomain, subRecordName, recordType, address, rule.TTL, rule.Line)
+		} else {
+			ok, msg = upsertDnspodRecord(ctx, secrets, baseDomain, subRecordName, recordType, address, rule.TTL, rule.Line)
+		}
 		return RecordSyncResult{RecordType: recordType, FQDN: fqdn, Address: address, OK: ok, DryRun: false, Message: msg}
 
 	case "aliyun":

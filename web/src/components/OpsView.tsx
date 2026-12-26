@@ -60,7 +60,7 @@ const IP_POLICY_ACTIONS = [
 ];
 
 const CHANNEL_TYPES = [
-  { value: 'notify', label: 'wimotek/notify Push Key' },
+  { value: 'notify', label: 'Wimotek/Notify' },
   { value: 'telegram', label: 'Telegram Bot' },
   { value: 'email', label: 'SMTP 邮件（复用系统设置）' },
   { value: 'bark', label: 'Bark (iOS)' },
@@ -581,6 +581,16 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
       notify('error', '请先在「系统与审计 → 设置 → SMTP 邮件」中启用并完成 SMTP 配置');
       return;
     }
+    if (chForm.type === 'notify') {
+      if (!chForm.target.trim()) {
+        notify('error', '请填写 Notify Base URL');
+        return;
+      }
+      if (!editingCh?.hasSecret && !chForm.secret.trim()) {
+        notify('error', '请填写 Push SendKey');
+        return;
+      }
+    }
     setBusy('save-ch');
     try {
       const payload: Record<string, any> = {
@@ -761,7 +771,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
             {mode === 'monitors'
               ? 'HTTP / HTTPS / TCP / DNS 拨测探活、TLS 证书到期检测与单监控项独立告警通知路由'
               : mode === 'notifications'
-              ? '支持 wimotek/notify Push Key、Telegram、SMTP 邮件（复用系统设置）、Bark、钉钉、企业微信、飞书与通用 Webhook'
+              ? '支持 Wimotek/Notify、Telegram、SMTP 邮件（复用系统设置）、Bark、钉钉、企业微信、飞书与通用 Webhook'
               : 'Cron 计划任务（含定时备份与容器自动更新）· 系统事件通知路由矩阵'}
           </p>
         </div>
@@ -1412,7 +1422,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-500">
-              支持 wimotek/notify Push Key、Telegram、SMTP 邮件（复用设置中的 SMTP 配置）、Bark、Discord、钉钉、企业微信、飞书与通用 Webhook
+              支持 Wimotek/Notify、Telegram、SMTP 邮件（复用设置中的 SMTP 配置）、Bark、Discord、钉钉、企业微信、飞书与通用 Webhook
             </p>
             <button
               onClick={() => openChModal()}
@@ -1459,8 +1469,12 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-sm text-slate-900 dark:text-white">{ch.name}</span>
-                        <span className="text-xs font-mono uppercase text-indigo-600 dark:text-indigo-400">
-                          {ch.type === 'notify' ? 'wimotek/notify' : ch.type}
+                        <span
+                          className={`text-xs font-mono text-indigo-600 dark:text-indigo-400 ${
+                            ch.type === 'notify' ? '' : 'uppercase'
+                          }`}
+                        >
+                          {ch.type === 'notify' ? 'Wimotek/Notify' : ch.type}
                         </span>
                         <span
                           className={`text-xs ${
@@ -1474,7 +1488,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
                         {ch.type === 'email'
                           ? `复用全局 SMTP -> ${ch.emailTo || '(未填收件人)'}`
                           : ch.type === 'notify'
-                          ? `${ch.target || 'env:NOTIFY_BASE_URL (https://ntfy.wimotek.com)'} · ${ch.hasSecret ? ch.secretPreview || '自定义 SendKey' : 'env:NOTIFY_SENDKEY'}`
+                          ? `${ch.target || '(未填 Base URL)'} · ${ch.hasSecret ? ch.secretPreview || '已配置 SendKey' : '(未配置 SendKey)'}`
                           : ch.target || ch.secretPreview || '已配置凭据'}
                       </div>
                     </div>
@@ -2174,10 +2188,10 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
             ) : chForm.type === 'notify' ? (
               <div className="space-y-3">
                 <div className="rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px] text-slate-500 leading-relaxed">
-                  通过 <span className="font-mono">POST &#123;NOTIFY_BASE_URL&#125;/send/&#123;NOTIFY_SENDKEY&#125;</span> 投递 JSON，无需硬编码目标路由（notify 将按规则自动分发）。推荐在服务器环境变量中配置 <span className="font-mono">NOTIFY_BASE_URL</span> 与 <span className="font-mono">NOTIFY_SENDKEY</span>，此处留空即可自动读取。
+                  通过 <span className="font-mono">POST &#123;BaseURL&#125;/send/&#123;SendKey&#125;</span> 投递 JSON，无需硬编码目标路由（Wimotek/Notify 将按规则自动分发）。
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-1">Notify Base URL（可选，留空读取 NOTIFY_BASE_URL）</label>
+                  <label className="block text-slate-500 mb-1">Notify Base URL</label>
                   <input
                     value={chForm.target}
                     onChange={(e) => setChForm({ ...chForm, target: e.target.value })}
@@ -2186,12 +2200,12 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-1">Push SendKey（可选，留空读取 NOTIFY_SENDKEY）</label>
+                  <label className="block text-slate-500 mb-1">Push SendKey</label>
                   <input
                     type="password"
                     value={chForm.secret}
                     onChange={(e) => setChForm({ ...chForm, secret: e.target.value })}
-                    placeholder={editingCh?.hasSecret ? '留空保持已保存的 Key' : '留空自动使用环境变量 NOTIFY_SENDKEY'}
+                    placeholder={editingCh?.hasSecret ? '留空保持已保存的 Key' : '请输入 Push SendKey'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                   />
                 </div>

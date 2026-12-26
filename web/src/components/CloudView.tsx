@@ -74,7 +74,40 @@ const PROVIDER_LABELS: Record<string, string> = {
   oracle: 'Oracle OCI',
   aws: 'AWS EC2',
   aliyun: '阿里云 ECS',
+  tencent: '腾讯云 CVM / 轻量',
   gcp: 'Google Cloud',
+};
+
+const CLOUD_REGION_PRESETS: Record<string, Array<{ id: string; label: string }>> = {
+  tencent: [
+    { id: 'ap-guangzhou', label: '广州' },
+    { id: 'ap-shanghai', label: '上海' },
+    { id: 'ap-beijing', label: '北京' },
+    { id: 'ap-chengdu', label: '成都' },
+    { id: 'ap-nanjing', label: '南京' },
+    { id: 'ap-hongkong', label: '中国香港' },
+    { id: 'ap-singapore', label: '新加坡' },
+    { id: 'ap-tokyo', label: '东京' },
+    { id: 'ap-seoul', label: '首尔' },
+    { id: 'na-siliconvalley', label: '硅谷' },
+    { id: 'eu-frankfurt', label: '法兰克福' },
+  ],
+  aliyun: [
+    { id: 'cn-hongkong', label: '中国香港' },
+    { id: 'cn-shanghai', label: '上海' },
+    { id: 'cn-beijing', label: '北京' },
+    { id: 'cn-shenzhen', label: '深圳' },
+    { id: 'ap-southeast-1', label: '新加坡' },
+    { id: 'ap-northeast-1', label: '东京' },
+  ],
+  aws: [
+    { id: 'ap-northeast-1', label: '东京' },
+    { id: 'ap-southeast-1', label: '新加坡' },
+    { id: 'ap-east-1', label: '香港' },
+    { id: 'us-west-2', label: '俄勒冈' },
+    { id: 'us-east-1', label: '弗吉尼亚' },
+    { id: 'eu-central-1', label: '法兰克福' },
+  ],
 };
 
 const OS_PRESETS = [
@@ -1327,7 +1360,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
             多云主机与 OCI 实控中心
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Oracle OCI · AWS EC2 · 阿里云 ECS · GCP 实例导入、电源控制、弹性 IP 换绑、DNS 级联推送与 OCI ARM 狙击抢机
+            Oracle OCI · AWS EC2 · 阿里云 ECS · 腾讯云 CVM / 轻量 · GCP 实例导入、电源控制、弹性 IP 换绑、DNS 级联推送与 OCI ARM 狙击抢机
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1355,7 +1388,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
           { id: 'hosts' as const, label: `云主机资产 (${hosts.length})`, icon: Server },
           { id: 'sniper' as const, label: `OCI 抢机狙击 (${snipers.length})`, icon: Cpu },
           { id: 'oci' as const, label: `OCI 区域凭据 (${ociProfiles.length})`, icon: Shield },
-          { id: 'accounts' as const, label: `AWS / 阿里云 / GCP (${accounts.length})`, icon: Cloud },
+          { id: 'accounts' as const, label: `AWS / 阿里云 / 腾讯云 / GCP (${accounts.length})`, icon: Cloud },
         ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -1399,6 +1432,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
                 <option value="oracle">Oracle OCI</option>
                 <option value="aws">AWS EC2</option>
                 <option value="aliyun">阿里云 ECS</option>
+                <option value="tencent">腾讯云 CVM / 轻量</option>
                 <option value="gcp">Google Cloud</option>
               </select>
               <select
@@ -1430,7 +1464,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
               <Server className="w-8 h-8 text-slate-400 mx-auto mb-2" />
               <p className="text-sm font-medium text-slate-700 dark:text-slate-300">暂无云主机资产</p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                请先在「OCI 区域凭据」或「AWS / 阿里云 / GCP」中添加云账号，再点击「从云端导入实例」或「一键同步」。
+                请先在「OCI 区域凭据」或「AWS / 阿里云 / 腾讯云 / GCP」中添加云账号，再点击「从云端导入实例」或「一键同步」。
               </p>
             </div>
           ) : (
@@ -1965,7 +1999,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              管理 AWS EC2、阿里云 ECS 与 Google Cloud (GCP) API 凭据，用于主机资产同步、电源控制与弹性 IP 换绑。
+              管理 AWS EC2、阿里云 ECS、腾讯云 CVM / 轻量应用服务器与 Google Cloud (GCP) API 凭据，用于主机资产同步、电源控制与弹性 IP 换绑。
             </p>
             <button
               onClick={() => openAcctModal()}
@@ -1979,7 +2013,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
           {accounts.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
               <Cloud className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">暂无 AWS / 阿里云 / GCP 账号</p>
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">暂无 AWS / 阿里云 / 腾讯云 / GCP 账号</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2025,7 +2059,10 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
                         <div className="truncate">Service Account: {acct.clientEmail || '-'}</div>
                       </>
                     ) : (
-                      <div>AccessKey: {acct.accessKeyIdPreview || (acct.hasCredentials ? '已加密保存' : '未配置')}</div>
+                      <div>
+                        {acct.provider === 'tencent' ? 'SecretId' : 'AccessKey'}:{' '}
+                        {acct.accessKeyIdPreview || (acct.hasCredentials ? '已加密保存' : '未配置')}
+                      </div>
                     )}
                     {acct.notes && <div>备注: {acct.notes}</div>}
                   </div>
@@ -2228,6 +2265,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
                         <option value="oracle">Oracle OCI</option>
                         <option value="aws">AWS EC2</option>
                         <option value="aliyun">阿里云 ECS</option>
+                        <option value="tencent">腾讯云 CVM / 轻量</option>
                         <option value="gcp">Google Cloud</option>
                       </select>
                     </div>
@@ -3062,7 +3100,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-xl">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-semibold text-slate-900 dark:text-white">
-                {editingAcct ? '编辑多云账号' : '新增 AWS / 阿里云 / GCP 账号'}
+                {editingAcct ? '编辑多云账号' : '新增 AWS / 阿里云 / 腾讯云 / GCP 账号'}
               </h3>
               <button onClick={() => setAcctModalOpen(false)} className="text-slate-400">
                 <X className="w-4 h-4" />
@@ -3080,13 +3118,21 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
                       setAcctForm({
                         ...acctForm,
                         provider: p,
-                        region: p === 'aliyun' ? 'cn-hongkong' : p === 'gcp' ? 'all' : 'ap-northeast-1',
+                        region:
+                          p === 'aliyun'
+                            ? 'cn-hongkong'
+                            : p === 'tencent'
+                              ? 'ap-guangzhou'
+                              : p === 'gcp'
+                                ? 'all'
+                                : 'ap-northeast-1',
                       });
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                   >
                     <option value="aws">AWS EC2</option>
                     <option value="aliyun">阿里云 ECS</option>
+                    <option value="tencent">腾讯云 CVM / 轻量</option>
                     <option value="gcp">Google Cloud (GCP)</option>
                   </select>
                 </div>
@@ -3095,33 +3141,81 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
                   <input
                     value={acctForm.name}
                     onChange={(e) => setAcctForm({ ...acctForm, name: e.target.value })}
-                    placeholder="AWS 东京生产"
+                    placeholder={
+                      acctForm.provider === 'tencent'
+                        ? '腾讯云广州主力'
+                        : acctForm.provider === 'aliyun'
+                          ? '阿里云香港生产'
+                          : acctForm.provider === 'gcp'
+                            ? 'GCP 台湾项目'
+                            : 'AWS 东京生产'
+                    }
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-500 mb-1">区域 Region</label>
-                  <input
-                    value={acctForm.region}
-                    onChange={(e) => setAcctForm({ ...acctForm, region: e.target.value })}
-                    placeholder={acctForm.provider === 'gcp' ? 'all 或 asia-east1' : 'ap-northeast-1'}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-                {acctForm.provider === 'gcp' && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-500 mb-1">GCP Zone (可选)</label>
+                    <label className="block text-slate-500 mb-1">区域 Region</label>
                     <input
-                      value={acctForm.zone}
-                      onChange={(e) => setAcctForm({ ...acctForm, zone: e.target.value })}
-                      placeholder="asia-east1-b"
+                      value={acctForm.region}
+                      onChange={(e) => setAcctForm({ ...acctForm, region: e.target.value })}
+                      placeholder={
+                        acctForm.provider === 'gcp'
+                          ? 'all 或 asia-east1'
+                          : acctForm.provider === 'tencent'
+                            ? 'ap-guangzhou'
+                            : acctForm.provider === 'aliyun'
+                              ? 'cn-hongkong'
+                              : 'ap-northeast-1'
+                      }
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                     />
                   </div>
+                  {acctForm.provider === 'gcp' && (
+                    <div>
+                      <label className="block text-slate-500 mb-1">GCP Zone (可选)</label>
+                      <input
+                        value={acctForm.zone}
+                        onChange={(e) => setAcctForm({ ...acctForm, zone: e.target.value })}
+                        placeholder="asia-east1-b"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+                {CLOUD_REGION_PRESETS[acctForm.provider] && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400">常用区域:</span>
+                    {CLOUD_REGION_PRESETS[acctForm.provider].map((preset) => {
+                      const active = acctForm.region.trim().toLowerCase() === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setAcctForm({ ...acctForm, region: preset.id })}
+                          className={`px-2 py-0.5 text-[11px] rounded border transition-colors ${
+                            active
+                              ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-medium'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {preset.label} ({preset.id})
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
+
+              {acctForm.provider === 'tencent' && (
+                <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-[11px] text-blue-800 dark:text-blue-200 leading-relaxed">
+                  已支持腾讯云 <strong>TC3-HMAC-SHA256</strong> 原生签名，自动拉取同区域的 <strong>CVM 云服务器</strong> 与{' '}
+                  <strong>轻量应用服务器 (Lighthouse)</strong>；CVM 支持电源控制、VPC EIP 弹性公网 IP 换绑及 ENI IPv6 管理。
+                  建议在 CAM 创建子用户密钥，按最小权限授予 CVM / VPC / Lighthouse 相关策略。
+                </div>
+              )}
 
               {acctForm.provider === 'gcp' ? (
                 <div>
@@ -3155,17 +3249,20 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-slate-500 mb-1">
-                      AccessKey ID {editingAcct ? '(留空保留)' : ''}
+                      {acctForm.provider === 'tencent' ? 'SecretId' : 'AccessKey ID'}{' '}
+                      {editingAcct ? '(留空保留)' : ''}
                     </label>
                     <input
                       value={acctForm.accessKeyId}
                       onChange={(e) => setAcctForm({ ...acctForm, accessKeyId: e.target.value })}
+                      placeholder={acctForm.provider === 'tencent' ? 'AKID...' : ''}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                     />
                   </div>
                   <div>
                     <label className="block text-slate-500 mb-1">
-                      AccessKey Secret {editingAcct ? '(留空保留)' : ''}
+                      {acctForm.provider === 'tencent' ? 'SecretKey' : 'AccessKey Secret'}{' '}
+                      {editingAcct ? '(留空保留)' : ''}
                     </label>
                     <input
                       type="password"

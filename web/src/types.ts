@@ -255,7 +255,7 @@ export interface SecurityConfig {
 export interface DnsProvider {
   id: string;
   name: string;
-  type: 'cloudflare' | 'dnspod' | 'aliyun' | 'route53' | 'porkbun' | 'namecheap' | 'huawei' | 'webhook' | string;
+  type: 'cloudflare' | 'tencent' | 'dnspod' | 'aliyun' | 'route53' | 'porkbun' | 'namecheap' | 'huawei' | 'webhook' | string;
   zoneId?: string;
   domain?: string;
   endpointUrl?: string;
@@ -415,7 +415,7 @@ export interface ManagedIPRecord {
 export interface CloudAccount {
   id: string;
   name: string;
-  provider: 'aws' | 'aliyun' | 'gcp' | string;
+  provider: 'aws' | 'aliyun' | 'tencent' | 'gcp' | string;
   region: string;
   zone?: string;
   projectId?: string;

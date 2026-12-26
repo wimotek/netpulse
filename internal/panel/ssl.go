@@ -1067,7 +1067,12 @@ func mapDnsProviderToAcmeSh(prov store.StoredDnsProvider, sec store.DnsProviderS
 		return "dns_cf", []string{"CF_Token=" + sec.Secret}, nil
 	case "aliyun":
 		return "dns_ali", []string{"Ali_Key=" + sec.SecretID, "Ali_Secret=" + sec.Secret}, nil
+	case "tencent":
+		return "dns_tencent", []string{"Tencent_SecretId=" + sec.SecretID, "Tencent_SecretKey=" + sec.Secret}, nil
 	case "dnspod":
+		if strings.HasPrefix(strings.TrimSpace(sec.SecretID), "AKID") {
+			return "dns_tencent", []string{"Tencent_SecretId=" + sec.SecretID, "Tencent_SecretKey=" + sec.Secret}, nil
+		}
 		return "dns_dp", []string{"DP_Id=" + sec.SecretID, "DP_Key=" + sec.Secret}, nil
 	case "huawei":
 		return "dns_huaweicloud", []string{"HUAWEICLOUD_Username=" + sec.SecretID, "HUAWEICLOUD_Password=" + sec.Secret}, nil

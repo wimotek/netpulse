@@ -55,7 +55,8 @@ interface DomainRowSummary {
 
 const DNS_PROVIDER_TYPES = [
   { id: 'cloudflare', label: 'Cloudflare' },
-  { id: 'dnspod', label: 'DNSPod / 腾讯云' },
+  { id: 'tencent', label: '腾讯云 DNSPod (API v3)' },
+  { id: 'dnspod', label: 'DNSPod (旧版 Token)' },
   { id: 'aliyun', label: '阿里云 DNS' },
   { id: 'route53', label: 'AWS Route53' },
   { id: 'huawei', label: '华为云 DNS' },
@@ -2281,12 +2282,37 @@ export const DnsView: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label className="block text-slate-500 mb-1">Secret ID / Key ID（可选）</label>
-                <input value={provForm.secretId} onChange={(e) => setProvForm({ ...provForm, secretId: e.target.value })} placeholder={editingProvId ? '留空保持原密钥' : 'DNSPod/Aliyun/AWS KeyId'} className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                <label className="block text-slate-500 mb-1">
+                  {provForm.type === 'tencent'
+                    ? '腾讯云 SecretId'
+                    : provForm.type === 'dnspod'
+                      ? 'DNSPod Token ID'
+                      : 'Secret ID / Key ID（可选）'}
+                </label>
+                <input
+                  value={provForm.secretId}
+                  onChange={(e) => setProvForm({ ...provForm, secretId: e.target.value })}
+                  placeholder={
+                    editingProvId
+                      ? '留空保持原密钥'
+                      : provForm.type === 'tencent'
+                        ? 'AKID...'
+                        : 'DNSPod/Aliyun/AWS KeyId'
+                  }
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
               </div>
               <div>
-                <label className="block text-slate-500 mb-1">API Token / Secret Key</label>
-                <input type="password" value={provForm.secret} onChange={(e) => setProvForm({ ...provForm, secret: e.target.value })} placeholder={editingProvId ? '留空保持原密钥' : '输入 API Token / Secret'} className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                <label className="block text-slate-500 mb-1">
+                  {provForm.type === 'tencent' ? '腾讯云 SecretKey' : 'API Token / Secret Key'}
+                </label>
+                <input
+                  type="password"
+                  value={provForm.secret}
+                  onChange={(e) => setProvForm({ ...provForm, secret: e.target.value })}
+                  placeholder={editingProvId ? '留空保持原密钥' : '输入 API Token / Secret'}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
               </div>
               <div>
                 <label className="block text-slate-500 mb-1">默认 Zone ID（可选）</label>

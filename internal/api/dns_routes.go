@@ -75,7 +75,7 @@ func (s *Server) registerDnsRoutes(r chi.Router) {
 
 func isValidDnsProviderType(t string) bool {
 	switch t {
-	case "cloudflare", "dnspod", "aliyun", "route53", "porkbun", "namecheap", "huawei", "webhook":
+	case "cloudflare", "tencent", "dnspod", "aliyun", "route53", "porkbun", "namecheap", "huawei", "webhook":
 		return true
 	default:
 		return false
@@ -85,6 +85,9 @@ func isValidDnsProviderType(t string) bool {
 func providerHasCreds(p store.StoredDnsProvider, secrets store.DnsProviderSecrets) bool {
 	if p.Type == "webhook" {
 		return strings.TrimSpace(p.EndpointURL) != ""
+	}
+	if p.Type == "tencent" {
+		return strings.TrimSpace(secrets.SecretID) != "" && strings.TrimSpace(secrets.Secret) != ""
 	}
 	return strings.TrimSpace(secrets.Secret) != ""
 }

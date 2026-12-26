@@ -27,7 +27,7 @@ var (
 
 // CloudDiscoveredInstance mirrors CloudDiscoveredInstance in models.ts.
 type CloudDiscoveredInstance struct {
-	Provider           string   `json:"provider"` // "aws" | "aliyun" | "gcp"
+	Provider           string   `json:"provider"` // "aws" | "aliyun" | "tencent" | "gcp"
 	InstanceID         string   `json:"instanceId"`
 	DisplayName        string   `json:"displayName"`
 	Region             string   `json:"region"`
@@ -94,6 +94,8 @@ func ValidateCloudRegion(provider, region string) bool {
 		return awsRegionRegex.MatchString(clean)
 	case "aliyun":
 		return aliyunRegionRegex.MatchString(clean) && len(clean) <= 32
+	case "tencent":
+		return tencentRegionRegex.MatchString(clean) && len(clean) <= 32
 	case "gcp":
 		return clean == "all" || gcpRegionRegex.MatchString(clean) || gcpZoneRegex.MatchString(clean)
 	default:
@@ -209,6 +211,8 @@ func ListCloudAccountInstances(ctx context.Context, account store.StoredCloudAcc
 		return listAwsInstances(ctx, account, secrets)
 	case "aliyun":
 		return listAliyunInstances(ctx, account, secrets)
+	case "tencent":
+		return listTencentInstances(ctx, account, secrets)
 	case "gcp":
 		return listGcpInstances(ctx, account, secrets)
 	default:
@@ -230,6 +234,8 @@ func GetCloudHostDetail(ctx context.Context, account store.StoredCloudAccount, s
 		return getAwsInstanceDetail(ctx, account, secrets, host.InstanceID)
 	case "aliyun":
 		return getAliyunInstanceDetail(ctx, account, secrets, host.InstanceID)
+	case "tencent":
+		return getTencentInstanceDetail(ctx, account, secrets, host.InstanceID)
 	case "gcp":
 		return getGcpInstanceDetail(ctx, account, secrets, host.InstanceID, host.CloudZone)
 	default:
@@ -247,6 +253,8 @@ func CloudHostPowerAction(ctx context.Context, account store.StoredCloudAccount,
 		return awsPowerAction(ctx, account, secrets, host.InstanceID, act)
 	case "aliyun":
 		return aliyunPowerAction(ctx, account, secrets, host.InstanceID, act)
+	case "tencent":
+		return tencentPowerAction(ctx, account, secrets, host.InstanceID, act)
 	case "gcp":
 		return gcpPowerAction(ctx, account, secrets, host.InstanceID, host.CloudZone, act)
 	default:
@@ -260,6 +268,9 @@ func CloudHostAddIPv4(ctx context.Context, account store.StoredCloudAccount, sec
 		return awsAllocateAndBindIPv4(ctx, account, secrets, host.InstanceID, "", "")
 	case "aliyun":
 		newAddr, allocID, err = aliyunAllocateAndBindIPv4(ctx, account, secrets, host.InstanceID, "")
+		return newAddr, allocID, "", err
+	case "tencent":
+		newAddr, allocID, err = tencentAllocateAndBindIPv4(ctx, account, secrets, host.InstanceID, "")
 		return newAddr, allocID, "", err
 	case "gcp":
 		newAddr, err = gcpAllocateOrSwapIPv4(ctx, account, secrets, host.InstanceID, host.CloudZone, false)
@@ -289,6 +300,15 @@ func CloudHostSwapIPv4(ctx context.Context, account store.StoredCloudAccount, se
 		}
 		newAddr, allocID, err = aliyunAllocateAndBindIPv4(ctx, account, secrets, host.InstanceID, oldAlloc)
 		return oldAddr, newAddr, allocID, "", err
+	case "tencent":
+		oldAlloc := host.CloudEipAllocationID
+		if oldAlloc == "" && !isTencentLighthouseID(host.InstanceID) {
+			if det, detErr := getTencentInstanceDetail(ctx, account, secrets, host.InstanceID); detErr == nil && det != nil {
+				oldAlloc = det.EipAllocationID
+			}
+		}
+		newAddr, allocID, err = tencentAllocateAndBindIPv4(ctx, account, secrets, host.InstanceID, oldAlloc)
+		return oldAddr, newAddr, allocID, "", err
 	case "gcp":
 		newAddr, err = gcpAllocateOrSwapIPv4(ctx, account, secrets, host.InstanceID, host.CloudZone, true)
 		return oldAddr, newAddr, "", "", err
@@ -303,6 +323,8 @@ func CloudHostDeleteIPv4(ctx context.Context, account store.StoredCloudAccount, 
 		return awsDeletePublicIPv4(ctx, account, secrets, host.InstanceID, host.CloudEipAllocationID, host.CloudAllocationAssociationID)
 	case "aliyun":
 		return aliyunDeletePublicIPv4(ctx, account, secrets, host.InstanceID, host.CloudEipAllocationID)
+	case "tencent":
+		return tencentDeletePublicIPv4(ctx, account, secrets, host.InstanceID, host.CloudEipAllocationID)
 	case "gcp":
 		return gcpDeletePublicIPv4(ctx, account, secrets, host.InstanceID, host.CloudZone)
 	default:
@@ -330,8 +352,14 @@ func CloudHostAddIPv6(ctx context.Context, account store.StoredCloudAccount, sec
 	if nicID == "" {
 		return "", errors.New("未获取到主网卡 ID (ENI)，请先点击检测刷新状态")
 	}
+	if account.Provider == "tencent" && isTencentLighthouseID(host.InstanceID) {
+		return "", errors.New("腾讯云轻量应用服务器暂不支持通过 VPC ENI API 分配 IPv6 地址")
+	}
 	if account.Provider == "aws" {
 		return awsAddIPv6(ctx, account, secrets, nicID, requestedAddr)
+	}
+	if account.Provider == "tencent" {
+		return tencentAddIPv6(ctx, account, secrets, nicID, requestedAddr)
 	}
 	return aliyunAddIPv6(ctx, account, secrets, nicID, requestedAddr)
 }
@@ -350,8 +378,14 @@ func CloudHostDeleteIPv6(ctx context.Context, account store.StoredCloudAccount, 
 	if nicID == "" {
 		return errors.New("未获取到主网卡 ID (ENI)，请先点击检测刷新状态")
 	}
+	if account.Provider == "tencent" && isTencentLighthouseID(host.InstanceID) {
+		return errors.New("腾讯云轻量应用服务器暂不支持通过 VPC ENI API 释放 IPv6 地址")
+	}
 	if account.Provider == "aws" {
 		return awsDeleteIPv6(ctx, account, secrets, nicID, address)
+	}
+	if account.Provider == "tencent" {
+		return tencentDeleteIPv6(ctx, account, secrets, nicID, address)
 	}
 	return aliyunDeleteIPv6(ctx, account, secrets, nicID, address)
 }

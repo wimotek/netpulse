@@ -36,7 +36,7 @@ func (s *Server) registerCloudRoutes(r chi.Router) {
 	r.With(s.requirePerm("cloud", "read")).Get("/api/oci/sniper/{id}/script", s.handleSniperScript)
 	r.With(s.requirePerm("cloud", "write")).Delete("/api/oci/sniper/{id}", s.handleDeleteSniperTask)
 
-	// ---- Multi-Cloud API Accounts (AWS / Aliyun / GCP) ----
+	// ---- Multi-Cloud API Accounts (AWS / Aliyun / Tencent / GCP) ----
 	r.With(s.requirePerm("cloud", "read")).Get("/api/clouds/accounts", s.handleListCloudAccounts)
 	r.With(s.requirePerm("cloud", "write")).Post("/api/clouds/accounts/parse-gcp-json", s.handleParseGCPJSON)
 	r.With(s.requirePerm("cloud", "write")).Post("/api/clouds/accounts", s.handleCreateCloudAccount)
@@ -969,7 +969,7 @@ func (s *Server) handleDeleteSniperTask(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// ==================== Multi-Cloud Accounts (AWS / Aliyun / GCP) ====================
+// ==================== Multi-Cloud Accounts (AWS / Aliyun / Tencent / GCP) ====================
 
 func (s *Server) handleListCloudAccounts(w http.ResponseWriter, _ *http.Request) {
 	accounts := s.store.ListCloudAccounts()
@@ -1016,8 +1016,8 @@ func (s *Server) handleCreateCloudAccount(w http.ResponseWriter, r *http.Request
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(b.Provider))
-	if provider != "aws" && provider != "aliyun" && provider != "gcp" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "仅支持配置 AWS (EC2)、阿里云 (ECS) 或 Google Cloud (GCP) 云账号凭据"})
+	if provider != "aws" && provider != "aliyun" && provider != "tencent" && provider != "gcp" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "仅支持配置 AWS (EC2)、阿里云 (ECS)、腾讯云 (CVM/轻量) 或 Google Cloud (GCP) 云账号凭据"})
 		return
 	}
 	name := strings.TrimSpace(b.Name)
@@ -1050,7 +1050,11 @@ func (s *Server) handleCreateCloudAccount(w http.ResponseWriter, r *http.Request
 		clientEmail = parsed.ClientEmail
 	} else {
 		if strings.TrimSpace(b.AccessKeyID) == "" || strings.TrimSpace(b.SecretKey) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写完整的 AccessKey ID 与 AccessKey Secret"})
+			if provider == "tencent" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写完整的腾讯云 SecretId 与 SecretKey"})
+			} else {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写完整的 AccessKey ID 与 AccessKey Secret"})
+			}
 			return
 		}
 	}
@@ -1677,7 +1681,7 @@ func (s *Server) handleSyncAllClouds(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(readyOci) == 0 && len(readyAccts) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "尚未配置任何可用云凭据（OCI 私钥或 AWS / 阿里云 / GCP 账号），请先添加云账号凭据。"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "尚未配置任何可用云凭据（OCI 私钥或 AWS / 阿里云 / 腾讯云 / GCP 账号），请先添加云账号凭据。"})
 		return
 	}
 
@@ -1977,7 +1981,7 @@ func (s *Server) handleRefreshCloudHostStatus(w http.ResponseWriter, r *http.Req
 				}
 			}
 		}
-	} else if (host.Provider == "aws" || host.Provider == "aliyun" || host.Provider == "gcp") && host.CloudAccountID != "" {
+	} else if (host.Provider == "aws" || host.Provider == "aliyun" || host.Provider == "tencent" || host.Provider == "gcp") && host.CloudAccountID != "" {
 		if acct, found := s.store.GetCloudAccount(host.CloudAccountID); found {
 			sec := s.store.GetCloudAccountSecrets(acct.ID)
 			if det, err := cloud.GetCloudHostDetail(ctx, acct, sec, host); err == nil {
