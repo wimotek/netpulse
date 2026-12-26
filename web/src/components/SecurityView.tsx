@@ -38,6 +38,7 @@ import type {
 import type { ThemePreference } from '../lib/theme';
 import { FloatingNotice } from './FloatingNotice';
 import { BackupMigrationPanel } from './BackupMigrationPanel';
+import { HelpTip } from './HelpTip';
 
 type SettingsTab = 'general' | 'security' | 'smtp' | 'oauth' | 'migration' | 'redis';
 
@@ -92,6 +93,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   // Single-port listening port + HTTPS hot-toggle state
   const [netPortInput, setNetPortInput] = useState('3000');
   const [netActivePort, setNetActivePort] = useState(3000);
+  const [netActiveHttps, setNetActiveHttps] = useState(false);
   const [netHttpsEnabled, setNetHttpsEnabled] = useState(false);
   const [netHttpsRedirect, setNetHttpsRedirect] = useState(true);
   const [netInContainer, setNetInContainer] = useState(false);
@@ -198,6 +200,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
     if (netRes) {
       setNetPortInput(String(netRes.port || 3000));
       setNetActivePort(netRes.port || 3000);
+      setNetActiveHttps(Boolean(netRes.httpsEnabled));
       setNetHttpsEnabled(Boolean(netRes.httpsEnabled));
       setNetHttpsRedirect(netRes.httpsRedirect !== false);
       setNetInContainer(Boolean(netRes.inContainer));
@@ -443,7 +446,10 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
         setNetActivePort(res.port);
         setNetPortInput(String(res.port));
       }
-      if (typeof res.httpsEnabled === 'boolean') setNetHttpsEnabled(res.httpsEnabled);
+      if (typeof res.httpsEnabled === 'boolean') {
+        setNetHttpsEnabled(res.httpsEnabled);
+        setNetActiveHttps(res.httpsEnabled);
+      }
       if (typeof res.httpsRedirect === 'boolean') setNetHttpsRedirect(res.httpsRedirect);
       if (typeof res.inContainer === 'boolean') setNetInContainer(res.inContainer);
       setCertMode('keep');
@@ -1173,7 +1179,10 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
           <form onSubmit={savePanelNetwork} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
-                <h3 className="text-sm font-semibold">面板端口与 HTTPS（单端口复用）</h3>
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <span>面板端口与 HTTPS（单端口复用）</span>
+                  <HelpTip text="HTTP 与 HTTPS 共用同一监听端口，开启 HTTPS 后无需重启即可热生效；若使用反向代理，通常保持关闭由反代终止 TLS。" />
+                </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   HTTP 与 HTTPS 共用同一监听端口，默认关闭 HTTPS 以免首次部署出现自签名告警或与反代冲突；开启后支持免重启热生效。
                 </p>
@@ -1198,22 +1207,33 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  面板监听端口（1 - 65535）
+                <label className="flex items-center gap-1 text-slate-500 dark:text-slate-400 mb-1">
+                  <span>面板监听端口（1 - 65535）</span>
+                  <HelpTip text="宿主机安装或 Host 网络模式下保存后自动热切换新端口；Docker bridge 映射模式修改后需同步修改 compose 端口映射并重建容器。" />
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="number"
                     min={1}
                     max={65535}
                     value={netPortInput}
                     onChange={(e) => setNetPortInput(e.target.value)}
-                    className="w-36 h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                    className="w-32 h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono shrink-0"
                     placeholder="3000"
                   />
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    当前运行: {netHttpsEnabled ? 'https' : 'http'}://:{netActivePort}
-                  </span>
+                  {(() => {
+                    const rawHost = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
+                    const formattedHost = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+                    const activeUrl = `${netActiveHttps ? 'https' : 'http'}://${formattedHost}:${netActivePort}`;
+                    return (
+                      <span
+                        className="text-[11px] font-mono text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 break-all"
+                        title={activeUrl}
+                      >
+                        当前运行: {activeUrl}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1">
                   宿主机安装或 Host 网络模式保存后自动热切换新端口；修改前请先确认防火墙/安全组已放行新端口。
@@ -1229,6 +1249,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
                     className="w-4 h-4 rounded accent-blue-600"
                   />
                   <span>启用面板 HTTPS（与 HTTP 共用 :{netPortInput || netActivePort} 端口）</span>
+                  <HelpTip align="right" text="开启后将在当前端口同时识别 TLS 与 HTTP 流量；勾选后需点击底部「保存端口与 HTTPS 设置」才会生效。" />
                 </label>
                 {netHttpsEnabled && (
                   <label className="flex items-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer pl-6">
@@ -1265,7 +1286,10 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
               {netHttpsEnabled && (
                 <div className="space-y-3 pt-1 border-t border-slate-200/80 dark:border-slate-800">
                   <div className="flex flex-wrap items-center gap-4">
-                    <span className="text-slate-500 dark:text-slate-400">证书来源：</span>
+                    <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                      <span>证书来源：</span>
+                      <HelpTip text="可复用「证书管理」中由 ACME 自动续期的域名证书，或手动粘贴 PEM 证书链与私钥；未指定时自动使用自签名证书。" />
+                    </span>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="radio"

@@ -58,6 +58,8 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 
 	// Compose Stacks
 	r.With(s.requirePerm("containers", "read")).Get("/api/panel/stacks", s.handlePanelListStacks)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/stacks/detect", s.handlePanelDetectStacks)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/stacks/import", s.handlePanelImportStack)
 	r.With(s.requirePerm("containers", "write")).Post("/api/panel/stacks", s.handlePanelSaveStack)
 	r.With(s.requirePerm("containers", "write")).Post("/api/panel/stacks/{id}/{action}", s.handlePanelStackAction)
 
@@ -874,12 +876,52 @@ func (s *Server) handlePanelListStacks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"stacks": s.store.ListPanelStacks(nodeID)})
 }
 
+func (s *Server) handlePanelDetectStacks(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
+	detected, err := s.panel.DetectComposeStacks(r.Context(), nodeID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"detected": detected})
+}
+
+func (s *Server) handlePanelImportStack(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID      string `json:"nodeId"`
+		Name        string `json:"name"`
+		WorkDir     string `json:"workDir"`
+		ComposeFile string `json:"composeFile"`
+	}
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	stack, err := s.panel.ImportComposeStack(r.Context(), nodeID, body.Name, body.WorkDir, body.ComposeFile)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "COMPOSE_STACK_IMPORTED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s/%s", nodeID, stack.Name),
+		Details:  fmt.Sprintf("workDir=%s, composeFile=%s", stack.WorkDir, stack.ComposeFile),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"stack": stack, "output": fmt.Sprintf("已导入编排 %s（%s）", stack.Name, stack.ComposeFile)})
+}
+
 func (s *Server) handlePanelSaveStack(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID          string `json:"id"`
 		NodeID      string `json:"nodeId"`
 		Name        string `json:"name"`
 		WorkDir     string `json:"workDir"`
+		ComposeFile string `json:"composeFile"`
 		ComposeYaml string `json:"composeYaml"`
 		DeployNow   bool   `json:"deployNow"`
 	}
@@ -888,7 +930,7 @@ func (s *Server) handlePanelSaveStack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodeID := resolveNodeID(r, body.NodeID)
-	stack, out, err := s.panel.SaveComposeStack(r.Context(), body.ID, nodeID, body.Name, body.WorkDir, body.ComposeYaml, body.DeployNow)
+	stack, out, err := s.panel.SaveComposeStackWithFile(r.Context(), body.ID, nodeID, body.Name, body.WorkDir, body.ComposeFile, body.ComposeYaml, body.DeployNow)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": out})
 		return

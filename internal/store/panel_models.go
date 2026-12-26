@@ -16,6 +16,7 @@ type PanelComposeStack struct {
 	Name        string `json:"name"`
 	NodeID      string `json:"nodeId"`
 	WorkDir     string `json:"workDir"`
+	ComposeFile string `json:"composeFile,omitempty"`
 	ComposeYaml string `json:"composeYaml"`
 	LastStatus  string `json:"lastStatus,omitempty"`
 	CreatedAt   string `json:"createdAt"`

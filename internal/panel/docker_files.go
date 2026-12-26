@@ -392,8 +392,278 @@ func (m *Manager) ListNetworks(ctx context.Context, nodeID string) ([]DockerNetw
 	return out, nil
 }
 
+// DetectedComposeStack describes a Compose project discovered from running or stopped Docker container labels.
+type DetectedComposeStack struct {
+	Name        string   `json:"name"`
+	WorkDir     string   `json:"workDir"`
+	ComposeFile string   `json:"composeFile"`
+	Services    []string `json:"services"`
+	Containers  []string `json:"containers"`
+	Running     int      `json:"running"`
+	Total       int      `json:"total"`
+	Status      string   `json:"status"` // running | partial | stopped
+	Readable    bool     `json:"readable"`
+	Imported    bool     `json:"imported"`
+	StackID     string   `json:"stackId,omitempty"`
+	IsSelf      bool     `json:"isSelf,omitempty"`
+}
+
+func resolveStackComposeFile(stack store.PanelComposeStack) (string, error) {
+	cleanDir, err := SanitizePosixPath(stack.WorkDir)
+	if err != nil {
+		return "", err
+	}
+	rawFile := strings.TrimSpace(stack.ComposeFile)
+	if rawFile == "" {
+		return path.Join(cleanDir, "docker-compose.yml"), nil
+	}
+	if !strings.HasPrefix(rawFile, "/") {
+		rawFile = path.Join(cleanDir, rawFile)
+	}
+	cleanFile, err := SanitizePosixPath(rawFile)
+	if err != nil {
+		return "", err
+	}
+	if cleanFile != cleanDir && !strings.HasPrefix(cleanFile, cleanDir+"/") {
+		return "", errors.New("Compose 文件路径必须位于工作目录内")
+	}
+	return cleanFile, nil
+}
+
+// DetectComposeStacks inspects containers on the target node and groups Compose projects via com.docker.compose.* labels.
+func (m *Manager) DetectComposeStacks(ctx context.Context, nodeID string) ([]DetectedComposeStack, error) {
+	if strings.TrimSpace(nodeID) == "" {
+		nodeID = "local"
+	}
+	res, err := m.RunNodeBin(ctx, nodeID, "docker", []string{"ps", "-a", "--format", "{{.ID}}"}, "", 20*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		return nil, errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "docker ps 失败")))
+	}
+	ids := make([]string, 0)
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		id := strings.TrimSpace(line)
+		if id == "" {
+			continue
+		}
+		if _, err := ValidateContainerID(id); err != nil {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return []DetectedComposeStack{}, nil
+	}
+
+	inspectArgs := append([]string{"inspect"}, ids...)
+	insRes, err := m.RunNodeBin(ctx, nodeID, "docker", inspectArgs, "", 25*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if insRes.ExitCode != 0 {
+		return nil, errors.New(strings.TrimSpace(firstNonEmpty(insRes.Stderr, insRes.Stdout, "docker inspect 失败")))
+	}
+	var items []struct {
+		ID    string `json:"Id"`
+		Name  string `json:"Name"`
+		State struct {
+			Status  string `json:"Status"`
+			Running bool   `json:"Running"`
+		} `json:"State"`
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+			Image  string            `json:"Image"`
+		} `json:"Config"`
+	}
+	if err := json.Unmarshal([]byte(insRes.Stdout), &items); err != nil {
+		return nil, fmt.Errorf("解析容器信息失败: %w", err)
+	}
+
+	existing := m.store.ListPanelStacks(nodeID)
+	existingByKey := make(map[string]store.PanelComposeStack, len(existing)*2)
+	for _, st := range existing {
+		existingByKey[st.Name+"|"+st.WorkDir] = st
+		existingByKey[st.Name] = st
+	}
+
+	type acc struct {
+		item        DetectedComposeStack
+		serviceSeen map[string]bool
+	}
+	grouped := make(map[string]*acc)
+	order := make([]string, 0)
+
+	for _, c := range items {
+		labels := c.Config.Labels
+		if strings.EqualFold(strings.TrimSpace(labels["com.docker.compose.oneoff"]), "true") {
+			continue
+		}
+		project := strings.TrimSpace(labels["com.docker.compose.project"])
+		workDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"])
+		if project == "" || workDir == "" {
+			continue
+		}
+		cleanProject, err := ValidateStackName(project)
+		if err != nil {
+			continue
+		}
+		cleanDir, err := SanitizePosixPath(workDir)
+		if err != nil {
+			continue
+		}
+		configFiles := cleanComposeConfigFiles(labels["com.docker.compose.project.config_files"])
+		composeFile := path.Join(cleanDir, "docker-compose.yml")
+		if len(configFiles) > 0 {
+			composeFile = configFiles[0]
+		}
+		service := strings.TrimSpace(labels["com.docker.compose.service"])
+		cName := strings.TrimPrefix(strings.TrimSpace(c.Name), "/")
+
+		key := cleanProject + "|" + cleanDir
+		entry, ok := grouped[key]
+		if !ok {
+			entry = &acc{
+				item: DetectedComposeStack{
+					Name:        cleanProject,
+					WorkDir:     cleanDir,
+					ComposeFile: composeFile,
+					Services:    []string{},
+					Containers:  []string{},
+				},
+				serviceSeen: make(map[string]bool),
+			}
+			grouped[key] = entry
+			order = append(order, key)
+		}
+		if service != "" && !entry.serviceSeen[service] {
+			entry.serviceSeen[service] = true
+			entry.item.Services = append(entry.item.Services, service)
+		}
+		if cName != "" {
+			entry.item.Containers = append(entry.item.Containers, cName)
+		}
+		entry.item.Total++
+		if c.State.Running || strings.EqualFold(c.State.Status, "running") {
+			entry.item.Running++
+		}
+		lowerName := strings.ToLower(cName)
+		lowerImg := strings.ToLower(c.Config.Image)
+		lowerSvc := strings.ToLower(service)
+		if lowerName == "netpulse" || lowerSvc == "netpulse" || strings.Contains(lowerImg, "netpulse") {
+			entry.item.IsSelf = true
+		}
+	}
+
+	out := make([]DetectedComposeStack, 0, len(order))
+	for _, key := range order {
+		d := grouped[key].item
+		switch {
+		case d.Running == d.Total && d.Total > 0:
+			d.Status = "running"
+		case d.Running > 0:
+			d.Status = "partial"
+		default:
+			d.Status = "stopped"
+		}
+		d.Readable = m.nodeFileExists(ctx, nodeID, d.ComposeFile)
+		if st, ok := existingByKey[key]; ok {
+			d.Imported = true
+			d.StackID = st.ID
+		} else if st, ok := existingByKey[d.Name]; ok && st.WorkDir == d.WorkDir {
+			d.Imported = true
+			d.StackID = st.ID
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// ImportComposeStack registers an existing docker-compose.yml / compose.yaml on disk into NetPulse without overwriting it.
+func (m *Manager) ImportComposeStack(ctx context.Context, nodeID, name, workDir, composeFile string) (store.PanelComposeStack, error) {
+	if strings.TrimSpace(nodeID) == "" {
+		nodeID = "local"
+	}
+	rawFile := strings.TrimSpace(composeFile)
+	rawDir := strings.TrimSpace(workDir)
+	if rawDir == "" && rawFile != "" {
+		rawDir = path.Dir(rawFile)
+	}
+	cleanDir, err := SanitizePosixPath(rawDir)
+	if err != nil {
+		return store.PanelComposeStack{}, errors.New("请提供有效的 Compose 工作目录")
+	}
+	if isProtectedSystemPath(cleanDir) {
+		return store.PanelComposeStack{}, errors.New("不允许从系统受保护目录导入 Stack")
+	}
+	if rawFile == "" {
+		candidates := []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
+		for _, c := range candidates {
+			p := path.Join(cleanDir, c)
+			if m.nodeFileExists(ctx, nodeID, p) {
+				rawFile = p
+				break
+			}
+		}
+		if rawFile == "" {
+			return store.PanelComposeStack{}, fmt.Errorf("目录 %s 下未找到 docker-compose.yml 或 compose.yaml", cleanDir)
+		}
+	} else if !strings.HasPrefix(rawFile, "/") {
+		rawFile = path.Join(cleanDir, rawFile)
+	}
+	cleanFile, err := SanitizePosixPath(rawFile)
+	if err != nil {
+		return store.PanelComposeStack{}, err
+	}
+	if cleanFile != cleanDir && !strings.HasPrefix(cleanFile, cleanDir+"/") {
+		return store.PanelComposeStack{}, errors.New("Compose 文件路径必须位于工作目录内")
+	}
+
+	rawName := strings.TrimSpace(name)
+	if rawName == "" {
+		rawName = path.Base(cleanDir)
+	}
+	cleanName, err := ValidateStackName(rawName)
+	if err != nil {
+		return store.PanelComposeStack{}, err
+	}
+
+	_, content, _, err := m.ReadFile(ctx, nodeID, cleanFile)
+	if err != nil {
+		return store.PanelComposeStack{}, fmt.Errorf("读取 Compose 文件失败（请确认容器已挂载宿主机该目录）: %w", err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return store.PanelComposeStack{}, errors.New("Compose 文件内容为空")
+	}
+
+	// Reuse existing ID if the same project+dir is already tracked.
+	existingID := ""
+	for _, st := range m.store.ListPanelStacks(nodeID) {
+		if st.Name == cleanName && st.WorkDir == cleanDir {
+			existingID = st.ID
+			break
+		}
+	}
+	stack := store.PanelComposeStack{
+		ID:          existingID,
+		Name:        cleanName,
+		NodeID:      nodeID,
+		WorkDir:     cleanDir,
+		ComposeFile: cleanFile,
+		ComposeYaml: content,
+		LastStatus:  "running",
+	}
+	return m.store.UpsertPanelStack(stack)
+}
+
 // SaveComposeStack writes docker-compose.yml onto the target node and persists metadata in state.json.
 func (m *Manager) SaveComposeStack(ctx context.Context, id, nodeID, name, workDir, composeYaml string, deployNow bool) (store.PanelComposeStack, string, error) {
+	return m.SaveComposeStackWithFile(ctx, id, nodeID, name, workDir, "", composeYaml, deployNow)
+}
+
+// SaveComposeStackWithFile writes the compose YAML file (supporting custom filenames like compose.yaml) and persists metadata.
+func (m *Manager) SaveComposeStackWithFile(ctx context.Context, id, nodeID, name, workDir, composeFile, composeYaml string, deployNow bool) (store.PanelComposeStack, string, error) {
 	cleanName, err := ValidateStackName(name)
 	if err != nil {
 		return store.PanelComposeStack{}, "", err
@@ -415,11 +685,29 @@ func (m *Manager) SaveComposeStack(ctx context.Context, id, nodeID, name, workDi
 		return store.PanelComposeStack{}, "", errors.New("不允许在系统受保护目录中创建 Stack")
 	}
 
+	targetFile := strings.TrimSpace(composeFile)
+	if targetFile == "" && id != "" {
+		if existing, ok := m.store.GetPanelStack(id); ok && existing.ComposeFile != "" {
+			targetFile = existing.ComposeFile
+		}
+	}
+	if targetFile == "" {
+		targetFile = path.Join(cleanDir, "docker-compose.yml")
+	} else if !strings.HasPrefix(targetFile, "/") {
+		targetFile = path.Join(cleanDir, targetFile)
+	}
+	cleanFile, err := SanitizePosixPath(targetFile)
+	if err != nil {
+		return store.PanelComposeStack{}, "", err
+	}
+	if cleanFile != cleanDir && !strings.HasPrefix(cleanFile, cleanDir+"/") {
+		return store.PanelComposeStack{}, "", errors.New("Compose 文件路径必须位于工作目录内")
+	}
+
 	if err := m.MakeDirectory(ctx, nodeID, cleanDir); err != nil {
 		return store.PanelComposeStack{}, "", err
 	}
-	composeFile := path.Join(cleanDir, "docker-compose.yml")
-	if err := m.WriteFile(ctx, nodeID, composeFile, composeYaml); err != nil {
+	if err := m.WriteFile(ctx, nodeID, cleanFile, composeYaml); err != nil {
 		return store.PanelComposeStack{}, "", err
 	}
 
@@ -428,6 +716,7 @@ func (m *Manager) SaveComposeStack(ctx context.Context, id, nodeID, name, workDi
 		Name:        cleanName,
 		NodeID:      nodeID,
 		WorkDir:     cleanDir,
+		ComposeFile: cleanFile,
 		ComposeYaml: composeYaml,
 		LastStatus:  "saved",
 	}
@@ -452,18 +741,25 @@ func (m *Manager) SaveComposeStack(ctx context.Context, id, nodeID, name, workDi
 	return saved, output, nil
 }
 
-// ComposeStackAction runs up / down / restart / pull / ps / logs / delete on a saved Compose stack.
+// ComposeStackAction runs up / rebuild / down / restart / pull / ps / logs / unregister / delete on a saved Compose stack.
 func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string) (string, error) {
 	stack, ok := m.store.GetPanelStack(stackID)
 	if !ok {
 		return "", errors.New("Compose Stack 不存在")
 	}
-	composeFile := path.Join(stack.WorkDir, "docker-compose.yml")
+	composeFile, err := resolveStackComposeFile(stack)
+	if err != nil {
+		return "", err
+	}
 
 	var subArgs []string
 	switch action {
 	case "up":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "up", "-d", "--remove-orphans"}
+	case "rebuild":
+		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "up", "-d", "--build", "--remove-orphans"}
+	case "recreate":
+		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "up", "-d", "--force-recreate", "--remove-orphans"}
 	case "down":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "down"}
 	case "restart":
@@ -474,6 +770,9 @@ func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "ps"}
 	case "logs":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "logs", "--tail", "150"}
+	case "unregister":
+		_, err := m.store.DeletePanelStack(stackID)
+		return "已从面板移除记录（保留宿主机文件与运行中容器）", err
 	case "delete":
 		_, _ = m.RunNodeBin(ctx, stack.NodeID, "docker", []string{"compose", "-p", stack.Name, "-f", composeFile, "down"}, stack.WorkDir, 60*time.Second)
 		_, err := m.store.DeletePanelStack(stackID)
@@ -482,7 +781,7 @@ func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string
 		return "", fmt.Errorf("不支持的 Stack 操作: %s", action)
 	}
 
-	res, err := m.RunNodeBin(ctx, stack.NodeID, "docker", subArgs, stack.WorkDir, 3*time.Minute)
+	res, err := m.RunNodeBin(ctx, stack.NodeID, "docker", subArgs, stack.WorkDir, 5*time.Minute)
 	if err != nil {
 		return "", err
 	}
@@ -493,7 +792,7 @@ func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string
 		return combined, errors.New(firstNonEmpty(combined, "docker compose 执行失败"))
 	}
 	switch action {
-	case "up", "restart":
+	case "up", "rebuild", "recreate", "restart":
 		stack.LastStatus = "running"
 	case "down":
 		stack.LastStatus = "stopped"

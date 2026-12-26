@@ -46,6 +46,8 @@ import type {
 import { StreamSniPanel, NginxTunerPanel } from './StreamSniPanel';
 import { FloatingNotice } from './FloatingNotice';
 import { WebsitesView } from './WebsitesView';
+import { HelpTip } from './HelpTip';
+import { DirPickerModal } from './DirPickerModal';
 
 type WebsiteTab = 'openresty' | 'ssl' | 'databases';
 
@@ -102,12 +104,25 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; msg: string } | null>(null);
 
   // OpenResty init config & deploy progress/result modal
+  const DEFAULT_OPENRESTY_DIR = '/opt/netpulse/data/openresty';
+  const normalizeOpenRestyDir = (raw: string | undefined, installed: boolean): string => {
+    const cleaned = (raw || '').trim().replace(/\/+$/, '');
+    if (!cleaned) return DEFAULT_OPENRESTY_DIR;
+    if (cleaned.startsWith('/opt/netpulse/opt/netpulse/')) {
+      return cleaned.replace('/opt/netpulse/opt/netpulse/', '/opt/netpulse/');
+    }
+    if (!installed && (cleaned === '/data' || cleaned === '/data/openresty')) {
+      return DEFAULT_OPENRESTY_DIR;
+    }
+    return cleaned;
+  };
   const [initOpenRestyModal, setInitOpenRestyModal] = useState(false);
+  const [orDirPickerField, setOrDirPickerField] = useState<null | 'baseDir' | 'hostMountDir'>(null);
   const [initOrForm, setInitOrForm] = useState({
     httpPort: 80,
     httpsPort: 443,
-    baseDir: '/opt/netpulse/data/openresty',
-    hostMountDir: '',
+    baseDir: DEFAULT_OPENRESTY_DIR,
+    hostMountDir: DEFAULT_OPENRESTY_DIR,
     image: 'openresty/openresty:alpine',
   });
   const [deployModal, setDeployModal] = useState<{
@@ -282,12 +297,21 @@ export const PanelView: React.FC<PanelViewProps> = ({
       setOpenresty(orRes.status || null);
       setStreamSni(sniRes.config || null);
       if (orRes.status) {
+        const installed = Boolean(orRes.status.installed);
+        const resolvedBase = normalizeOpenRestyDir(
+          orRes.status.baseDir || orRes.status.suggestedBaseDir,
+          installed
+        );
+        const rawHost =
+          orRes.status.hostMountDir ||
+          (orRes.status.hostDataDir ? `${orRes.status.hostDataDir.replace(/\/$/, '')}/openresty` : '');
+        const resolvedHost = normalizeOpenRestyDir(rawHost || resolvedBase, installed);
         setInitOrForm((prev) => ({
           ...prev,
           httpPort: orRes.status.httpPort || prev.httpPort,
           httpsPort: orRes.status.httpsPort || prev.httpsPort,
-          baseDir: orRes.status.baseDir || orRes.status.suggestedBaseDir || '/opt/netpulse/data/openresty',
-          hostMountDir: orRes.status.hostMountDir || (orRes.status.hostDataDir ? `${orRes.status.hostDataDir.replace(/\/$/, '')}/openresty` : ''),
+          baseDir: resolvedBase,
+          hostMountDir: resolvedHost,
           image: orRes.status.image || prev.image,
         }));
       }
@@ -314,12 +338,17 @@ export const PanelView: React.FC<PanelViewProps> = ({
   // ==================== OpenResty & Websites ====================
 
   const openInitOpenRestyModal = () => {
-    const base = openresty?.baseDir || openresty?.suggestedBaseDir || '/opt/netpulse/data/openresty';
-    const guessedHost =
+    const installed = Boolean(openresty?.installed);
+    const base = normalizeOpenRestyDir(
+      openresty?.baseDir || openresty?.suggestedBaseDir,
+      installed
+    );
+    const rawHost =
       openresty?.hostMountDir ||
       (openresty?.hostDataDir && base.startsWith((openresty.dataDir || '/opt/netpulse/data').replace(/\/$/, '') + '/')
         ? `${openresty.hostDataDir.replace(/\/$/, '')}${base.slice((openresty.dataDir || '/opt/netpulse/data').replace(/\/$/, '').length)}`
-        : '');
+        : base);
+    const guessedHost = normalizeOpenRestyDir(rawHost, installed);
     setInitOrForm({
       httpPort: openresty?.httpPort || 80,
       httpsPort: openresty?.httpsPort || 443,
@@ -1428,10 +1457,11 @@ export const PanelView: React.FC<PanelViewProps> = ({
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-                {openresty?.installed ? '重建 / 调整 OpenResty（Host 网络）' : '安装 OpenResty（Host 网络模式）'}
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>{openresty?.installed ? '重建 / 调整 OpenResty（Host 网络）' : '安装 OpenResty（Host 网络模式）'}</span>
+                <HelpTip text="OpenResty 将以 Host 网络模式运行并自动生成 docker-compose.yml 与 nginx.conf，统一将配置、证书、网站与日志存放在 /opt/netpulse/data/openresty 目录下。" />
               </h3>
-              <button onClick={() => setInitOpenRestyModal(false)} className="text-slate-400">
+              <button onClick={() => setInitOpenRestyModal(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1473,7 +1503,10 @@ export const PanelView: React.FC<PanelViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-slate-500 mb-1">HTTP 端口</label>
+                <label className="flex items-center gap-1 text-slate-500 mb-1">
+                  <span>HTTP 端口</span>
+                  <HelpTip text="默认 80。Host 网络模式下直接监听宿主机该端口，请确保未被其他服务占用且防火墙已放行。" />
+                </label>
                 <input
                   type="number"
                   value={initOrForm.httpPort}
@@ -1482,7 +1515,10 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 mb-1">HTTPS 端口</label>
+                <label className="flex items-center gap-1 text-slate-500 mb-1">
+                  <span>HTTPS 端口</span>
+                  <HelpTip align="right" text="默认 443。若启用共用 443（SNI）分流，OpenResty 会在 443 统一接收并分发 TLS 流量。" />
+                </label>
                 <input
                   type="number"
                   value={initOrForm.httpsPort}
@@ -1492,30 +1528,90 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-slate-500 mb-1">OpenResty 统一目录（1:1 对齐宿主机 /opt/netpulse/data/openresty）</label>
-              <input
-                value={initOrForm.baseDir}
-                onChange={(e) => setInitOrForm({ ...initOrForm, baseDir: e.target.value })}
-                placeholder="/opt/netpulse/data/openresty"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-500 mb-1">
-                宿主机真实挂载路径（1:1 挂载时与上方相同，留空自动探测）
-              </label>
-              <input
-                value={initOrForm.hostMountDir}
-                onChange={(e) => setInitOrForm({ ...initOrForm, hostMountDir: e.target.value })}
-                placeholder={openresty?.hostDataDir ? `${openresty.hostDataDir}/openresty` : '例如 /opt/netpulse/data/openresty（留空自动探测）'}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-              />
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="flex items-center gap-1 text-slate-500">
+                  <span>OpenResty 统一目录</span>
+                  <HelpTip text="推荐统一使用 /opt/netpulse/data/openresty，内部会自动创建 conf、certs、sites、logs 子目录与 docker-compose.yml；通常无需修改。" />
+                </label>
+                {initOrForm.baseDir.trim() !== DEFAULT_OPENRESTY_DIR && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInitOrForm((prev) => ({
+                        ...prev,
+                        baseDir: DEFAULT_OPENRESTY_DIR,
+                        hostMountDir: DEFAULT_OPENRESTY_DIR,
+                      }))
+                    }
+                    className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                  >
+                    恢复默认
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={initOrForm.baseDir}
+                  onChange={(e) => setInitOrForm({ ...initOrForm, baseDir: e.target.value })}
+                  placeholder={DEFAULT_OPENRESTY_DIR}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setOrDirPickerField('baseDir')}
+                  className="h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 shrink-0"
+                  title="浏览并选择目录"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  选择
+                </button>
+              </div>
               <p className="text-[11px] text-slate-400 mt-1">
-                OpenResty 以 <span className="font-mono">network_mode: host</span> 启动时，Compose 将把该宿主机路径挂载到容器内 <span className="font-mono">/opt/netpulse/data/openresty</span>。
+                默认值：<span className="font-mono">{DEFAULT_OPENRESTY_DIR}</span>（存放 conf/、certs/、sites/、logs/ 与 docker-compose.yml）。
               </p>
             </div>
             <div>
-              <label className="block text-slate-500 mb-1">容器镜像</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="flex items-center gap-1 text-slate-500">
+                  <span>宿主机真实挂载路径</span>
+                  <HelpTip text="标准 1:1 挂载（如 - /opt/netpulse:/opt/netpulse）时与上方统一目录完全一致，保持默认 /opt/netpulse/data/openresty 即可；仅当 NetPulse 容器内路径与宿主机路径不同（非 1:1 挂载）时才需要改成宿主机上的真实路径。" />
+                </label>
+                {initOrForm.hostMountDir.trim() !== initOrForm.baseDir.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setInitOrForm((prev) => ({ ...prev, hostMountDir: prev.baseDir }))}
+                    className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                  >
+                    与上方一致
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={initOrForm.hostMountDir}
+                  onChange={(e) => setInitOrForm({ ...initOrForm, hostMountDir: e.target.value })}
+                  placeholder={DEFAULT_OPENRESTY_DIR}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setOrDirPickerField('hostMountDir')}
+                  className="h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 shrink-0"
+                  title="浏览并选择宿主机挂载目录"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  选择
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                默认与上方一致（<span className="font-mono">{DEFAULT_OPENRESTY_DIR}</span>）；仅非 1:1 目录挂载时需更改，Compose 会把该宿主机路径分卷挂载至容器内 <span className="font-mono">{DEFAULT_OPENRESTY_DIR}</span>（conf/certs 只读）。
+              </p>
+            </div>
+            <div>
+              <label className="flex items-center gap-1 text-slate-500 mb-1">
+                <span>容器镜像</span>
+                <HelpTip text="默认使用官方 openresty/openresty:alpine；如需国内镜像加速或固定版本，可在此填写完整镜像标签。" />
+              </label>
               <input
                 value={initOrForm.image}
                 onChange={(e) => setInitOrForm({ ...initOrForm, image: e.target.value })}
@@ -1540,6 +1636,30 @@ export const PanelView: React.FC<PanelViewProps> = ({
           </div>
         </div>
       )}
+
+      <DirPickerModal
+        open={orDirPickerField !== null}
+        nodeId={nodeId}
+        mode="dir"
+        title={orDirPickerField === 'hostMountDir' ? '选择宿主机真实挂载路径' : '选择 OpenResty 统一目录'}
+        initialPath={
+          orDirPickerField === 'hostMountDir'
+            ? initOrForm.hostMountDir || DEFAULT_OPENRESTY_DIR
+            : initOrForm.baseDir || DEFAULT_OPENRESTY_DIR
+        }
+        onClose={() => setOrDirPickerField(null)}
+        onSelectDir={(dirPath) => {
+          if (orDirPickerField === 'baseDir') {
+            setInitOrForm((prev) => ({
+              ...prev,
+              baseDir: dirPath,
+              hostMountDir: prev.hostMountDir === prev.baseDir || !prev.hostMountDir ? dirPath : prev.hostMountDir,
+            }));
+          } else if (orDirPickerField === 'hostMountDir') {
+            setInitOrForm((prev) => ({ ...prev, hostMountDir: dirPath }));
+          }
+        }}
+      />
 
       {/* ==================== MODAL: OPENRESTY DEPLOY PROGRESS / RESULT ==================== */}
       {deployModal.open && (

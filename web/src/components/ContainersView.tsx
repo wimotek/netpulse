@@ -30,6 +30,8 @@ import {
   Settings,
   Database,
   Clock,
+  AlertTriangle,
+  Hammer,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import {
@@ -43,6 +45,7 @@ import type {
   ComposeTemplateItem,
   ContainerAutoUpdateConfig,
   ContainerPrefs,
+  DetectedComposeStackItem,
   DockerContainerItem,
   DockerDaemonSettings,
   DockerExecRequest,
@@ -53,6 +56,8 @@ import type {
   PanelNode,
 } from '../types';
 import { FloatingNotice } from './FloatingNotice';
+import { HelpTip } from './HelpTip';
+import { DirPickerModal } from './DirPickerModal';
 
 type ContainerTab = 'containers' | 'compose' | 'images' | 'networks' | 'volumes' | 'repos' | 'templates' | 'settings';
 
@@ -202,14 +207,24 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
   const [pullImageRef, setPullImageRef] = useState('');
   const [pullOutput, setPullOutput] = useState('');
 
-  // Compose Editor
+  // Compose Editor, Auto-Detect & Picker
   const [editingStack, setEditingStack] = useState<{
     id: string;
     name: string;
     workDir: string;
+    composeFile: string;
     composeYaml: string;
   } | null>(null);
   const [stackOutput, setStackOutput] = useState('');
+  const [showDetectModal, setShowDetectModal] = useState(false);
+  const [detectingStacks, setDetectingStacks] = useState(false);
+  const [detectedStacks, setDetectedStacks] = useState<DetectedComposeStackItem[]>([]);
+  const [detectError, setDetectError] = useState('');
+  const [dirPickerMode, setDirPickerMode] = useState<null | 'stack-workdir' | 'import-file'>(null);
+  const [confirmStackAction, setConfirmStackAction] = useState<{
+    stack: ComposeStackItem;
+    action: 'rebuild' | 'down' | 'delete' | 'unregister';
+  } | null>(null);
 
   const loadAll = useCallback(async (targetNode: string) => {
     setLoading(true);
@@ -673,6 +688,66 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
     }
   };
 
+  const isSelfStack = (st: ComposeStackItem): boolean => {
+    const n = st.name.toLowerCase();
+    const w = st.workDir.toLowerCase();
+    return n === 'netpulse' || (n.includes('netpulse') && w.includes('netpulse'));
+  };
+
+  const handleDetectStacks = async () => {
+    setShowDetectModal(true);
+    setDetectingStacks(true);
+    setDetectError('');
+    try {
+      const res = await apiRequest<{ detected?: DetectedComposeStackItem[] }>(
+        `/api/panel/stacks/detect?nodeId=${encodeURIComponent(nodeId)}`
+      );
+      setDetectedStacks(res.detected || []);
+    } catch (err) {
+      setDetectedStacks([]);
+      setDetectError(err instanceof Error ? err.message : '自动检测 Compose 项目失败');
+    } finally {
+      setDetectingStacks(false);
+    }
+  };
+
+  const handleImportStack = async (payload: { name: string; workDir: string; composeFile?: string }) => {
+    setBusy(true);
+    setStackOutput(`正在导入编排 ${payload.name} (${payload.composeFile || payload.workDir})...`);
+    try {
+      const res = await apiRequest<{ stack?: ComposeStackItem; output?: string }>('/api/panel/stacks/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          nodeId,
+          name: payload.name,
+          workDir: payload.workDir,
+          composeFile: payload.composeFile || '',
+        }),
+      });
+      setStackOutput(res.output || `已导入编排 ${payload.name}`);
+      setFeedback(res.output || `已导入编排 ${payload.name}`);
+      await loadAll(nodeId);
+      if (showDetectModal) {
+        const refreshRes = await apiRequest<{ detected?: DetectedComposeStackItem[] }>(
+          `/api/panel/stacks/detect?nodeId=${encodeURIComponent(nodeId)}`
+        ).catch(() => null);
+        if (refreshRes?.detected) setDetectedStacks(refreshRes.detected);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导入 Compose 项目失败';
+      setStackOutput(msg);
+      setFeedback(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportPickedFile = (dirPath: string, filePath: string) => {
+    const base = dirPath.replace(/\/+$/, '').split('/').filter(Boolean).pop() || 'imported-stack';
+    const cleanName = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'imported-stack';
+    void handleImportStack({ name: cleanName, workDir: dirPath, composeFile: filePath });
+  };
+
   const saveComposeStack = async (deployNow: boolean) => {
     if (!editingStack || !editingStack.name.trim()) return;
     setBusy(true);
@@ -685,6 +760,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
           nodeId,
           name: editingStack.name.trim(),
           workDir: editingStack.workDir.trim(),
+          composeFile: editingStack.composeFile.trim(),
           composeYaml: editingStack.composeYaml,
           deployNow,
         }),
@@ -699,15 +775,31 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
     }
   };
 
-  const runStackAction = async (stack: ComposeStackItem, action: 'up' | 'down' | 'restart' | 'pull' | 'delete') => {
+  const runStackAction = async (
+    stack: ComposeStackItem,
+    action: 'up' | 'rebuild' | 'down' | 'restart' | 'pull' | 'unregister' | 'delete'
+  ) => {
     setBusy(true);
-    setStackOutput(`正在对编排 ${stack.name} 执行 ${action}...`);
+    const labelMap: Record<typeof action, string> = {
+      up: '启动 (up -d)',
+      rebuild: '重新构建 (up -d --build)',
+      down: '停止并移除容器 (down)',
+      restart: '重启 (restart)',
+      pull: '拉取镜像 (pull)',
+      unregister: '仅从面板移除记录',
+      delete: '停止并删除记录',
+    };
+    setStackOutput(
+      action === 'rebuild' && isSelfStack(stack)
+        ? `正在对当前面板 ${stack.name} 执行重新构建，过程中面板可能会短暂断开几秒，完成后请刷新页面...`
+        : `正在对编排 ${stack.name} 执行 ${labelMap[action]}...`
+    );
     try {
       const res = await apiRequest<{ output?: string }>(
         `/api/panel/stacks/${encodeURIComponent(stack.id)}/${action}`,
         { method: 'POST', body: '{}' }
       );
-      setStackOutput(res.output || `编排 ${stack.name} 已完成 ${action}`);
+      setStackOutput(res.output || `编排 ${stack.name} 已完成 ${labelMap[action]}`);
       await loadAll(nodeId);
     } catch (err) {
       setStackOutput(err instanceof Error ? err.message : '编排操作失败');
@@ -749,7 +841,10 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">容器与编排中心</h2>
+          <h2 className="text-lg font-semibold tracking-tight flex items-center gap-1.5">
+            <span>容器与编排中心</span>
+            <HelpTip text="统一管理本机或远程节点的 Docker 容器、Compose 编排、镜像、网络与存储卷。已通过命令行启动的 Compose 项目可在「Compose 编排」页自动检测并一键导入。" />
+          </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             全生命周期管理宿主机与远程节点 Docker 容器、Compose 编排、镜像、数据卷与网络
           </p>
@@ -1226,36 +1321,62 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
       {/* TAB 2: COMPOSE STACKS */}
       {tab === 'compose' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              通过标准 docker-compose.yml 声明式管理多容器应用，自动落盘至宿主机目录
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <span>通过标准 docker-compose.yml 声明式管理多容器应用，支持自动检测导入（包括 NetPulse 自身）与后台直接重新构建</span>
+              <HelpTip text="如果你原本是通过 SSH 用 docker compose up -d 启动的（例如 NetPulse 自身），点击右侧「自动检测并导入」即可自动读取容器的 Compose 标签并纳入管理，之后可直接在后台点击「重新构建」执行 up -d --build。注意：容器化部署的 NetPulse 需已将对应的 Compose 目录挂载到容器内。" />
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                setEditingStack({
-                  id: '',
-                  name: '',
-                  workDir: '',
-                  composeYaml: `services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8080:80"\n`,
-                })
-              }
-              className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              新建 Compose 编排
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleDetectStacks()}
+                className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Search className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                自动检测并导入
+              </button>
+              <button
+                type="button"
+                onClick={() => setDirPickerMode('import-file')}
+                className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-amber-500" />
+                导入已有文件
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingStack({
+                    id: '',
+                    name: '',
+                    workDir: '',
+                    composeFile: 'docker-compose.yml',
+                    composeYaml: `services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8080:80"\n`,
+                  })
+                }
+                className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新建 Compose 编排
+              </button>
+            </div>
           </div>
 
           {editingStack && (
             <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-white dark:bg-slate-900 p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <div className="text-sm font-semibold">{editingStack.id ? `编辑编排: ${editingStack.name}` : '新建 Docker Compose 编排'}</div>
+                <div className="text-sm font-semibold flex items-center gap-1.5">
+                  <span>{editingStack.id ? `编辑编排: ${editingStack.name}` : '新建 Docker Compose 编排'}</span>
+                  <HelpTip text="保存时会把 YAML 写入「工作目录」下的 Compose 文件；如果勾选启动或点击「保存并启动」，会执行 docker compose up -d --remove-orphans。" />
+                </div>
                 <button type="button" onClick={() => setEditingStack(null)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-500 mb-1">编排名称 (英文字母/数字/短横线)</label>
+                  <label className="flex items-center gap-1 text-xs text-slate-500 mb-1">
+                    <span>编排名称 (英文字母/数字/短横线)</span>
+                    <HelpTip text="对应 docker compose -p 的项目名（project name）。导入已有项目时请保持与原项目名一致，避免重复创建容器。" />
+                  </label>
                   <input
                     value={editingStack.name}
                     onChange={(e) => setEditingStack({ ...editingStack, name: e.target.value })}
@@ -1264,17 +1385,46 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-500 mb-1">工作目录 (可选，留空自动创建)</label>
+                  <label className="flex items-center gap-1 text-xs text-slate-500 mb-1">
+                    <span>工作目录 (默认即 compose 文件所在目录)</span>
+                    <HelpTip text="工作目录就是存放 docker-compose.yml 的文件夹，YAML 中的相对路径（如 ./data、./.env）和 build context 都会基于它解析。新建时留空会自动创建 /opt/netpulse/data/stacks/<编排名称>；只有需要放到其他目录或管理已有项目时才需要修改。" />
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={editingStack.workDir}
+                      onChange={(e) => setEditingStack({ ...editingStack, workDir: e.target.value })}
+                      placeholder="留空自动创建 /opt/netpulse/data/stacks/..."
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDirPickerMode('stack-workdir')}
+                      className="h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs inline-flex items-center gap-1 shrink-0"
+                      title="浏览并选择工作目录"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      选择
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="flex items-center gap-1 text-xs text-slate-500 mb-1">
+                    <span>Compose 文件名 (可选)</span>
+                    <HelpTip align="right" text="默认使用工作目录下的 docker-compose.yml。如果原项目使用 compose.yaml 或 docker-compose.prod.yml，可在此填写。" />
+                  </label>
                   <input
-                    value={editingStack.workDir}
-                    onChange={(e) => setEditingStack({ ...editingStack, workDir: e.target.value })}
-                    placeholder="/opt/netpulse/data/stacks/my-service-stack"
+                    value={editingStack.composeFile}
+                    onChange={(e) => setEditingStack({ ...editingStack, composeFile: e.target.value })}
+                    placeholder="docker-compose.yml"
                     className="w-full h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs text-slate-500 mb-1">docker-compose.yml</label>
+                <label className="flex items-center gap-1 text-xs text-slate-500 mb-1">
+                  <span>docker-compose.yml</span>
+                  <HelpTip text="支持标准 Docker Compose YAML 语法（services / volumes / networks / build 等）。修改后保存即可生效。" />
+                </label>
                 <textarea
                   rows={12}
                   value={editingStack.composeYaml}
@@ -1304,34 +1454,121 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
               <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                 <tr>
                   <th className="py-2.5 px-4 font-medium">编排名称</th>
-                  <th className="py-2.5 px-4 font-medium">工作目录</th>
+                  <th className="py-2.5 px-4 font-medium">
+                    <span className="inline-flex items-center gap-1">
+                      <span>工作目录</span>
+                      <HelpTip text="Compose 文件所在目录，所有相对挂载路径（./xxx）和 build 上下文均基于此目录解析。" />
+                    </span>
+                  </th>
                   <th className="py-2.5 px-4 font-medium">状态</th>
                   <th className="py-2.5 px-4 font-medium text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {stacks.map((st) => (
-                  <tr key={st.id}>
-                    <td className="py-2.5 px-4 font-mono font-semibold">{st.name}</td>
-                    <td className="py-2.5 px-4 font-mono text-slate-500">
-                      <button type="button" onClick={() => onOpenPathInFiles(st.workDir)} className="hover:text-blue-600 hover:underline inline-flex items-center gap-1">
-                        <FolderOpen className="w-3 h-3" />
-                        {st.workDir}
-                      </button>
-                    </td>
-                    <td className="py-2.5 px-4">{st.status || '已保存'}</td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
-                      <button type="button" onClick={() => setEditingStack({ id: st.id, name: st.name, workDir: st.workDir, composeYaml: st.composeYaml })} className="text-blue-600 dark:text-blue-400 hover:underline">编辑 YAML</button>
-                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'up')} className="text-emerald-600 hover:underline">Up</button>
-                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'restart')} className="text-blue-600 hover:underline">重启</button>
-                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'pull')} className="text-slate-600 dark:text-slate-300 hover:underline">拉取更新</button>
-                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'down')} className="text-amber-600 hover:underline">Down</button>
-                      <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'delete')} className="text-red-600 hover:underline">删除</button>
-                    </td>
-                  </tr>
-                ))}
+                {stacks.map((st) => {
+                  const self = isSelfStack(st);
+                  const fileLabel = st.composeFile && st.composeFile !== `${st.workDir}/docker-compose.yml`
+                    ? st.composeFile.split('/').pop()
+                    : '';
+                  return (
+                    <tr key={st.id}>
+                      <td className="py-2.5 px-4 font-mono font-semibold whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{st.name}</span>
+                          {self && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[10px] font-sans font-medium">
+                              当前面板
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">
+                        <div className="flex flex-col gap-0.5">
+                          <button type="button" onClick={() => onOpenPathInFiles(st.workDir)} className="hover:text-blue-600 hover:underline inline-flex items-center gap-1 w-fit">
+                            <FolderOpen className="w-3 h-3 shrink-0" />
+                            <span>{st.workDir}</span>
+                          </button>
+                          {fileLabel && <span className="text-[10px] text-slate-400">文件: {fileLabel}</span>}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">{st.status || st.lastStatus || '已保存'}</td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingStack({
+                              id: st.id,
+                              name: st.name,
+                              workDir: st.workDir,
+                              composeFile: st.composeFile || 'docker-compose.yml',
+                              composeYaml: st.composeYaml,
+                            })
+                          }
+                          className="text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          编辑 YAML
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'up')} className="text-emerald-600 hover:underline">
+                          Up
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            if (self) {
+                              setConfirmStackAction({ stack: st, action: 'rebuild' });
+                            } else {
+                              void runStackAction(st, 'rebuild');
+                            }
+                          }}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                          title="执行 docker compose up -d --build --remove-orphans"
+                        >
+                          重新构建
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'restart')} className="text-blue-600 hover:underline">
+                          重启
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => void runStackAction(st, 'pull')} className="text-slate-600 dark:text-slate-300 hover:underline">
+                          拉取更新
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            if (self) {
+                              setConfirmStackAction({ stack: st, action: 'down' });
+                            } else {
+                              void runStackAction(st, 'down');
+                            }
+                          }}
+                          className="text-amber-600 hover:underline"
+                        >
+                          Down
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmStackAction({ stack: st, action: 'unregister' })}
+                          className="text-slate-500 hover:underline"
+                          title="仅从面板列表移除，不停止运行中的容器，也不删除宿主机文件"
+                        >
+                          仅移除
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmStackAction({ stack: st, action: 'delete' })}
+                          className="text-red-600 hover:underline"
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {stacks.length === 0 && (
-                  <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无 Compose 编排项目</td></tr>
+                  <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无 Compose 编排项目，可点击「自动检测并导入」扫描宿主机已有项目</td></tr>
                 )}
               </tbody>
             </table>
@@ -1504,6 +1741,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
               id: '',
               name: name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'custom-stack',
               workDir: '',
+              composeFile: 'docker-compose.yml',
               composeYaml,
             });
             setTab('compose');
@@ -1980,6 +2218,225 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Auto-Detect Existing Compose Stacks Modal */}
+      {showDetectModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          onClick={() => setShowDetectModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <span>自动检测已有 Compose 项目</span>
+                <HelpTip text="通过读取当前节点 Docker 容器的 com.docker.compose.* 标签自动发现正在运行或已停止的 Compose 编排（包括 NetPulse 自身）。若显示“文件不可读”，说明 NetPulse 容器尚未挂载宿主机该目录，请检查 docker-compose.yml 的 volumes 挂载。" />
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={detectingStacks}
+                  onClick={() => void handleDetectStacks()}
+                  className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${detectingStacks ? 'animate-spin' : ''}`} />
+                  重新扫描
+                </button>
+                <button type="button" onClick={() => setShowDetectModal(false)} className="text-slate-400 hover:text-slate-700">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
+              {detectError && (
+                <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-red-700 dark:text-red-300">
+                  {detectError}
+                </div>
+              )}
+
+              {detectingStacks ? (
+                <div className="py-10 text-center text-slate-400">正在扫描容器 Compose 标签...</div>
+              ) : detectedStacks.length === 0 ? (
+                <div className="py-10 text-center text-slate-400">
+                  未检测到带 Compose 标签的容器，你也可以点击「导入已有文件」手动选择 docker-compose.yml。
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                  {detectedStacks.map((d) => (
+                    <div key={`${d.name}|${d.workDir}`} className="p-3.5 flex flex-wrap items-start justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{d.name}</span>
+                          {d.isSelf && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[10px] font-medium">
+                              当前面板 NetPulse
+                            </span>
+                          )}
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                            d.status === 'running'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                              : d.status === 'partial'
+                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                          }`}>
+                            {d.status === 'running' ? `运行中 ${d.running}/${d.total}` : d.status === 'partial' ? `部分运行 ${d.running}/${d.total}` : `已停止 0/${d.total}`}
+                          </span>
+                          {d.imported && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px]">
+                              已在列表中
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 break-all">
+                          目录：{d.workDir}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-400 break-all">
+                          文件：{d.composeFile}
+                          {!d.readable && (
+                            <span className="ml-2 text-amber-600 dark:text-amber-400 font-sans">
+                              （当前容器无法读取此路径，请确认宿主机目录已挂载）
+                            </span>
+                          )}
+                        </div>
+                        {d.services.length > 0 && (
+                          <div className="text-[11px] text-slate-400">
+                            服务：{d.services.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                      <div className="shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy || !d.readable}
+                          onClick={() => void handleImportStack({ name: d.name, workDir: d.workDir, composeFile: d.composeFile })}
+                          className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1 disabled:opacity-50 ${
+                            d.imported
+                              ? 'border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                              : 'bg-blue-600 hover:bg-blue-700 text-white'
+                          }`}
+                        >
+                          {d.imported ? '重新同步' : '一键导入'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>提示：导入只读取并登记配置文件，不会重启或改动正在运行的容器。</span>
+              <button
+                type="button"
+                onClick={() => setShowDetectModal(false)}
+                className="h-7 px-3 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Risky Compose Stack Action Modal */}
+      {confirmStackAction && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4"
+          onClick={() => setConfirmStackAction(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              <h4 className="font-semibold text-sm">
+                {confirmStackAction.action === 'rebuild' && '确认重新构建 Compose 编排'}
+                {confirmStackAction.action === 'down' && '确认停止 Compose 编排'}
+                {confirmStackAction.action === 'delete' && '确认停止并删除编排'}
+                {confirmStackAction.action === 'unregister' && '确认仅从面板移除记录'}
+              </h4>
+            </div>
+            <div className="p-4 space-y-2 text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p>
+                目标编排：<strong className="font-mono text-slate-900 dark:text-white">{confirmStackAction.stack.name}</strong>
+              </p>
+              {confirmStackAction.action === 'rebuild' && (
+                <p>
+                  将执行 <code className="font-mono">docker compose up -d --build --remove-orphans</code>。由于这是当前正在运行的 NetPulse 面板，重建过程中页面会短暂断开几秒，容器启动后刷新即可恢复。
+                </p>
+              )}
+              {confirmStackAction.action === 'down' && (
+                <p className="text-amber-700 dark:text-amber-300">
+                  警告：停止当前 NetPulse 面板后，你将无法通过浏览器访问后台，需要通过 SSH 手动执行 docker compose up -d 恢复。
+                </p>
+              )}
+              {confirmStackAction.action === 'delete' && (
+                <p className="text-red-600 dark:text-red-400">
+                  此操作会先执行 <code className="font-mono">docker compose down</code> 停止并移除容器，再删除面板记录。如果只想取消纳管而不停服务，请选择「仅移除」。
+                </p>
+              )}
+              {confirmStackAction.action === 'unregister' && (
+                <p>
+                  只会将此编排从 NetPulse 列表移除，<strong>不会</strong>停止运行中的容器，也<strong>不会</strong>删除宿主机上的 docker-compose.yml 文件。
+                </p>
+              )}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmStackAction(null)}
+                className="h-8 px-3 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const target = confirmStackAction;
+                  setConfirmStackAction(null);
+                  void runStackAction(target.stack, target.action);
+                }}
+                className={`h-8 px-3.5 rounded text-white font-medium inline-flex items-center gap-1 ${
+                  confirmStackAction.action === 'delete' || confirmStackAction.action === 'down'
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                {confirmStackAction.action === 'rebuild' && <Hammer className="w-3.5 h-3.5" />}
+                确认执行
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reusable Directory / Compose File Picker */}
+      <DirPickerModal
+        open={dirPickerMode !== null}
+        nodeId={nodeId}
+        mode={dirPickerMode === 'import-file' ? 'compose-file' : 'dir'}
+        initialPath={
+          dirPickerMode === 'stack-workdir'
+            ? editingStack?.workDir || '/opt/netpulse/data/stacks'
+            : '/opt/netpulse'
+        }
+        onClose={() => setDirPickerMode(null)}
+        onSelectDir={(dirPath) => {
+          if (dirPickerMode === 'stack-workdir') {
+            setEditingStack((prev) => (prev ? { ...prev, workDir: dirPath } : prev));
+          } else if (dirPickerMode === 'import-file') {
+            const base = dirPath.replace(/\/+$/, '').split('/').filter(Boolean).pop() || 'imported-stack';
+            const cleanName = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'imported-stack';
+            void handleImportStack({ name: cleanName, workDir: dirPath });
+          }
+        }}
+        onSelectFile={handleImportPickedFile}
+      />
     </div>
   );
 };

@@ -879,10 +879,26 @@ export interface ComposeStackItem {
   nodeId: string;
   name: string;
   workDir: string;
+  composeFile?: string;
   composeYaml: string;
   status?: string;
   lastStatus?: string;
   updatedAt?: string;
+}
+
+export interface DetectedComposeStackItem {
+  name: string;
+  workDir: string;
+  composeFile: string;
+  services: string[];
+  containers: string[];
+  running: number;
+  total: number;
+  status: 'running' | 'partial' | 'stopped' | string;
+  readable: boolean;
+  imported: boolean;
+  stackId?: string;
+  isSelf?: boolean;
 }
 
 export interface FileEntryItem {
