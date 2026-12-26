@@ -45,8 +45,6 @@ export function buildDefaultPermissions(role: UserRole): UserPermissionsMap {
       perms[mod.id] =
         mod.id === 'terminal' || mod.id === 'users' || mod.id === 'security' || mod.id === 'notifications'
           ? 'none'
-          : mod.id === 'mcp'
-          ? 'write'
           : 'read';
     } else {
       perms[mod.id] = mod.id === 'overview' || mod.id === 'mcp' ? 'read' : 'none';
@@ -57,7 +55,8 @@ export function buildDefaultPermissions(role: UserRole): UserPermissionsMap {
 
 export function canAccessSection(auth: AuthStatus | null, section: NavSection): boolean {
   if (!auth?.authenticated) return false;
-  if (!auth.role || auth.role === 'admin') return true;
+  if (auth.role === 'admin') return true;
+  if (!auth.role) return false;
   const level = auth.permissions?.[section];
   if (level === undefined) {
     return buildDefaultPermissions(auth.role)[section] !== 'none';
@@ -67,7 +66,8 @@ export function canAccessSection(auth: AuthStatus | null, section: NavSection): 
 
 export function canWriteSection(auth: AuthStatus | null, section: NavSection): boolean {
   if (!auth?.authenticated) return false;
-  if (!auth.role || auth.role === 'admin') return true;
+  if (auth.role === 'admin') return true;
+  if (!auth.role) return false;
   const level = auth.permissions?.[section];
   if (level === undefined) {
     return buildDefaultPermissions(auth.role)[section] === 'write';
@@ -91,14 +91,17 @@ export function roleLabel(role?: UserRole | string): string {
 }
 
 export function allowedMcpScopesForAuth(auth: AuthStatus | null): string[] {
-  if (!auth?.authenticated || !auth.role || auth.role === 'admin') {
+  if (!auth?.authenticated || !auth.role) {
+    return [];
+  }
+  if (auth.role === 'admin') {
     return ['read', 'ops', 'dns', 'database', 'backup', 'events'];
   }
   const scopes: string[] = ['read'];
-  if (canWriteSection(auth, 'containers') || canWriteSection(auth, 'websites') || canWriteSection(auth, 'ops')) {
+  if (canWriteSection(auth, 'containers') || canWriteSection(auth, 'websites') || canWriteSection(auth, 'services') || canWriteSection(auth, 'ops')) {
     scopes.push('ops');
   }
-  if (canWriteSection(auth, 'dns')) {
+  if (canAccessSection(auth, 'dns')) {
     scopes.push('dns');
   }
   if (canAccessSection(auth, 'databases')) {

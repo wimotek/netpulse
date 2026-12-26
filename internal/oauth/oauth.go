@@ -178,7 +178,7 @@ func NewService(st *store.Store, cm *appcrypto.Manager) *Service {
 	return &Service{
 		store:          st,
 		crypto:         cm,
-		httpClient:     &http.Client{Timeout: 12 * time.Second},
+		httpClient:     appcrypto.NewSafeHTTPClient(12*time.Second, false),
 		discoveryCache: make(map[string]discoveryCacheEntry),
 		jwksCache:      make(map[string]jwksCacheEntry),
 		txMem:          make(map[string]oauthTx),

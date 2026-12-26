@@ -619,8 +619,11 @@ func decryptBackupEnvelope(env EncryptedEnvelope, passphrase string) ([]byte, er
 	if iters < 10000 {
 		iters = pbkdf2Iterations
 	}
+	if iters > 1_000_000 {
+		return nil, errors.New("加密备份迭代次数超出安全上限")
+	}
 	salt, err := base64.StdEncoding.DecodeString(env.Salt)
-	if err != nil {
+	if err != nil || len(salt) < 8 || len(salt) > 64 {
 		return nil, errors.New("加密备份 salt 格式错误")
 	}
 	iv, err := base64.StdEncoding.DecodeString(env.IV)
@@ -643,6 +646,12 @@ func decryptBackupEnvelope(env EncryptedEnvelope, passphrase string) ([]byte, er
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(iv) != gcm.NonceSize() {
+		return nil, errors.New("加密备份 iv 长度无效")
+	}
+	if len(tag) != gcm.Overhead() {
+		return nil, errors.New("加密备份认证标签长度无效")
 	}
 	plain, err := gcm.Open(nil, iv, append(ct, tag...), nil)
 	if err != nil {
@@ -701,13 +710,28 @@ func stripSecretsFromJSON(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
+func isSensitiveBackupKey(lk string) bool {
+	if strings.HasPrefix(lk, "has") || strings.HasSuffix(lk, "preview") {
+		return false
+	}
+	if strings.HasPrefix(lk, "encrypted") || strings.HasSuffix(lk, "encrypted") {
+		return true
+	}
+	switch lk {
+	case "passwordhash", "tokenhash", "privatekey", "privatekeypem", "clientsecret",
+		"secret", "password", "passphrase", "keypem", "apikey", "sendkey":
+		return true
+	}
+	return strings.Contains(lk, "secretkey") || strings.Contains(lk, "accesskey") || strings.Contains(lk, "privatekey")
+}
+
 func redactValue(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
 		res := make(map[string]any, len(x))
 		for k, val := range x {
 			lk := strings.ToLower(k)
-			if strings.HasPrefix(lk, "encrypted") || lk == "passwordhash" || lk == "tokenhash" || lk == "privatekey" || lk == "clientsecret" {
+			if isSensitiveBackupKey(lk) {
 				continue
 			}
 			res[k] = redactValue(val)

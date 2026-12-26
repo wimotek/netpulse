@@ -56,21 +56,55 @@ func sessionFromCtx(r *http.Request) (userID, username, email, role string, perm
 	if p, ok := r.Context().Value(ctxPermsKey).(map[string]string); ok {
 		perms = p
 	}
-	if userID == "" {
-		userID = "admin"
-	}
-	if username == "" {
-		username = "admin"
-	}
-	if role == "" {
-		role = "admin"
-	}
 	return userID, username, email, role, perms
 }
 
 func isAdminCtx(r *http.Request) bool {
 	_, _, _, role, _ := sessionFromCtx(r)
 	return role == "admin"
+}
+
+func hasModulePerm(role string, perms map[string]string, module, required string) bool {
+	if role == "admin" {
+		return true
+	}
+	if role == "" {
+		return false
+	}
+	lvl := ""
+	if perms != nil {
+		lvl = perms[module]
+	}
+	if lvl == "" {
+		lvl = store.DefaultPermissionsForRole(role)[module]
+	}
+	if required == "write" {
+		return lvl == "write"
+	}
+	return lvl == "read" || lvl == "write"
+}
+
+func (s *Server) requireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminCtx(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "FORBIDDEN", "message": "仅管理员可执行此操作"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requirePerm(module, level string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, _, role, perms := sessionFromCtx(r)
+			if !hasModulePerm(role, perms, module, level) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "FORBIDDEN", "message": "当前账号缺少该模块的访问或操作权限"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // Server wires all HTTP API routes, middleware, and embedded SPA assets.
@@ -198,7 +232,6 @@ func (s *Server) Redis() *redisclient.Manager {
 // Handler returns the configured Chi router.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(s.securityHeaders)
 	r.Use(s.securityEntranceMiddleware)
@@ -224,27 +257,27 @@ func (s *Server) Handler() http.Handler {
 	r.Group(func(pr chi.Router) {
 		pr.Use(s.requireAuth)
 
-		pr.Get("/api/overview", s.handleOverview)
+		pr.With(s.requirePerm("overview", "read")).Get("/api/overview", s.handleOverview)
 
 		// Audit Logs
-		pr.Get("/api/audit/logs", s.handleAuditLogs)
-		pr.Post("/api/audit/enforce", s.handleAuditEnforce)
-		pr.Post("/api/audit/purge", s.handleAuditPurge)
+		pr.With(s.requirePerm("audit", "read")).Get("/api/audit/logs", s.handleAuditLogs)
+		pr.With(s.requireAdmin).Post("/api/audit/enforce", s.handleAuditEnforce)
+		pr.With(s.requireAdmin).Post("/api/audit/purge", s.handleAuditPurge)
 
 		// Security & Credentials
-		pr.Get("/api/security/config", s.handleGetSecurityConfig)
-		pr.Put("/api/security/config", s.handlePutSecurityConfig)
+		pr.With(s.requirePerm("security", "read")).Get("/api/security/config", s.handleGetSecurityConfig)
+		pr.With(s.requireAdmin).Put("/api/security/config", s.handlePutSecurityConfig)
 
 		// Multi-user & RBAC management
 		s.registerUserRoutes(pr)
 
 		// TLS & Single-Port Network Management (hot HTTPS toggle + runtime port switching)
-		pr.Get("/api/system/network", s.handleGetPanelNetwork)
-		pr.Put("/api/system/network", s.handlePutPanelNetwork)
-		pr.Get("/api/tls/status", s.handleTLSStatus)
-		pr.Post("/api/tls/reload", s.handleTLSReload)
-		pr.Post("/api/tls/self-signed", s.handleTLSSelfSigned)
-		pr.Post("/api/tls/generate", s.handleTLSSelfSigned)
+		pr.With(s.requirePerm("security", "read")).Get("/api/system/network", s.handleGetPanelNetwork)
+		pr.With(s.requireAdmin).Put("/api/system/network", s.handlePutPanelNetwork)
+		pr.With(s.requirePerm("security", "read")).Get("/api/tls/status", s.handleTLSStatus)
+		pr.With(s.requireAdmin).Post("/api/tls/reload", s.handleTLSReload)
+		pr.With(s.requireAdmin).Post("/api/tls/self-signed", s.handleTLSSelfSigned)
+		pr.With(s.requireAdmin).Post("/api/tls/generate", s.handleTLSSelfSigned)
 
 		// Multi-Cloud Accounts, Managed Hosts, OCI Profiles & ARM Sniper
 		s.registerCloudRoutes(pr)
@@ -276,6 +309,10 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isHTTPS(r) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -472,18 +509,32 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	if valid {
 		uid := sess.UserID
 		role := sess.Role
-		if uid == "" {
+		email := sess.Email
+		if uid == "" && role == "" {
+			// Legacy pre-RBAC admin session
 			uid = "admin"
-		}
-		if role == "" {
+			role = "admin"
+		} else if uid != "admin" {
+			lu, exists := s.store.GetLocalUser(uid)
+			if !exists || !lu.IsEnabled() {
+				s.store.DeleteSession(token)
+				valid = false
+				resp["authenticated"] = false
+			} else {
+				role = nonEmpty(lu.Role, "viewer")
+				email = nonEmpty(lu.Email, email)
+			}
+		} else if role == "" {
 			role = "admin"
 		}
-		resp["userId"] = uid
-		resp["username"] = sess.Username
-		resp["email"] = sess.Email
-		resp["role"] = role
-		resp["permissions"] = s.store.GetUserPermissions(uid, role)
-		resp["loginMethod"] = sess.LoginMethod
+		if valid {
+			resp["userId"] = uid
+			resp["username"] = sess.Username
+			resp["email"] = email
+			resp["role"] = role
+			resp["permissions"] = s.store.GetUserPermissions(uid, role)
+			resp["loginMethod"] = sess.LoginMethod
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -599,9 +650,29 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	acctKey := ""
+	if unameLower := strings.ToLower(strings.TrimSpace(body.Username)); unameLower != "" {
+		acctKey = "acct:" + unameLower
+		if acctLocked, acctRetry, _ := s.guard.CheckLockout(acctKey); acctLocked {
+			w.Header().Set("Retry-After", strconv.Itoa(acctRetry))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "ACCOUNT_LOCKED", "retryAfterSec": acctRetry})
+			return
+		}
+	}
+
 	canonicalUser, userID, role, validCreds := s.store.VerifyUserOrAdmin(body.Username, body.Password)
 	if !validCreds {
 		locked, left, retry := s.guard.RecordLoginFailure(ip, sec.MaxLoginAttempts, sec.LockoutMinutes)
+		if acctKey != "" {
+			if acctLocked, acctLeft, acctRetry := s.guard.RecordLoginFailure(acctKey, sec.MaxLoginAttempts, sec.LockoutMinutes); acctLocked {
+				locked = true
+				if acctRetry > retry {
+					retry = acctRetry
+				}
+			} else if acctLeft < left {
+				left = acctLeft
+			}
+		}
 		action := "LOGIN_INVALID_CREDENTIALS"
 		code := "INVALID_CREDENTIALS"
 		status := http.StatusUnauthorized
@@ -610,7 +681,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			code = "ACCOUNT_LOCKED"
 			status = http.StatusTooManyRequests
 			if s.notifier != nil {
-				go s.notifier.EmitEvent(r.Context(), notifier.EmitInput{
+				go s.notifier.EmitEvent(context.Background(), notifier.EmitInput{
 					Event:    "security_lockout",
 					Severity: "warning",
 					Title:    "Security Lockout Triggered",
@@ -638,6 +709,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.guard.ClearLoginFailures(ip)
+	if acctKey != "" {
+		s.guard.ClearLoginFailures(acctKey)
+	}
 	email := ""
 	if userID != "admin" {
 		if lu, found := s.store.GetLocalUser(userID); found {
@@ -1010,6 +1084,12 @@ func (s *Server) handlePutPanelNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.UpdatePanelNetwork(targetPort, targetHTTPS, targetRedirect); err != nil {
+		if s.netCtrl != nil {
+			if portChanged {
+				_ = s.netCtrl.SwitchPort(curPort)
+			}
+			_ = s.netCtrl.ApplyHTTPS(prevHTTPS, prevRedirect)
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1082,17 +1162,28 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 		uid := sess.UserID
 		role := sess.Role
-		if uid == "" {
+		email := sess.Email
+		if uid == "" && role == "" {
+			// Legacy pre-RBAC admin session compatibility
 			uid = "admin"
-		}
-		if role == "" {
+			role = "admin"
+		} else if uid != "admin" {
+			lu, exists := s.store.GetLocalUser(uid)
+			if !exists || !lu.IsEnabled() {
+				s.store.DeleteSession(token)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Account disabled or removed"})
+				return
+			}
+			role = nonEmpty(lu.Role, "viewer")
+			email = nonEmpty(lu.Email, email)
+		} else if role == "" {
 			role = "admin"
 		}
 		ctx := context.WithValue(r.Context(), ctxUserKey, sess.Username)
 		ctx = context.WithValue(ctx, ctxTokenKey, token)
 		ctx = context.WithValue(ctx, ctxUserIDKey, uid)
 		ctx = context.WithValue(ctx, ctxRoleKey, role)
-		ctx = context.WithValue(ctx, ctxEmailKey, sess.Email)
+		ctx = context.WithValue(ctx, ctxEmailKey, email)
 		ctx = context.WithValue(ctx, ctxPermsKey, s.store.GetUserPermissions(uid, role))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -1178,15 +1269,35 @@ func clearSessionCookie(r *http.Request, w http.ResponseWriter) {
 	w.Header().Add("Set-Cookie", strings.Join(parts, "; "))
 }
 
+func isTrustedProxyAddr(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil && h != "" {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || remoteHost == "" {
+		remoteHost = r.RemoteAddr
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	if isTrustedProxyAddr(r.RemoteAddr) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if net.ParseIP(first) != nil {
+				return first
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" && net.ParseIP(xri) != nil {
+			return xri
+		}
 	}
-	return r.RemoteAddr
+	return remoteHost
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {

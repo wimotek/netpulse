@@ -21,8 +21,12 @@ import {
   Layers,
   Bell,
   Clock,
+  Sparkles,
+  ScrollText,
+  Users,
 } from 'lucide-react';
-import type { NavSection, PanelNode } from '../types';
+import type { AuthStatus, NavSection, PanelNode } from '../types';
+import { canAccessSection, canWriteSection } from '../lib/permissions';
 
 export interface PaletteAction {
   id: string;
@@ -36,6 +40,7 @@ export interface PaletteAction {
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  authStatus?: AuthStatus | null;
   onNavigate: (section: NavSection) => void;
   onOpenPathInFiles: (path: string) => void;
   onToggleFloatingTerminal?: () => void;
@@ -51,6 +56,7 @@ interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
+  authStatus,
   onNavigate,
   onOpenPathInFiles,
   onToggleFloatingTerminal,
@@ -66,9 +72,34 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const actions: PaletteAction[] = useMemo(
-    () => [
-      ...(onToggleFloatingTerminal
+  const actions: PaletteAction[] = useMemo(() => {
+    const allow = (sec: NavSection) => !authStatus || canAccessSection(authStatus, sec);
+    const allowWrite = (sec: NavSection) => !authStatus || canWriteSection(authStatus, sec);
+
+    const navCandidates: Array<PaletteAction & { section: NavSection }> = [
+      { section: 'overview', id: 'nav-overview', group: '页面导航', label: '运行总览', hint: '仪表盘与快捷入口', icon: LayoutDashboard, onSelect: () => onNavigate('overview') },
+      { section: 'appstore', id: 'nav-appstore', group: '页面导航', label: '应用商店', hint: '1Panel 风格一键部署与服务编排', icon: Store, onSelect: () => onNavigate('appstore') },
+      { section: 'websites', id: 'nav-websites', group: '页面导航', label: '网站 · OpenResty 与共用443端口', hint: '站点反代、共用443端口与 nginx.conf 优化', icon: Server, onSelect: () => onNavigate('websites') },
+      { section: 'ssl', id: 'nav-ssl', group: '页面导航', label: '网站 · 证书 (SSL / ACME)', hint: 'ACME 自动签发、自签名与一键部署', icon: ShieldCheck, onSelect: () => onNavigate('ssl') },
+      { section: 'runtimes', id: 'nav-runtimes', group: '页面导航', label: '网站 · 运行环境', hint: 'PHP / Java / Node.js / Go / Python / .NET 环境管理', icon: Layers, onSelect: () => onNavigate('runtimes') },
+      { section: 'databases', id: 'nav-databases', group: '页面导航', label: '数据库管理', hint: 'MySQL / PostgreSQL / Redis 纳管与 SQL 查询', icon: Database, onSelect: () => onNavigate('databases') },
+      { section: 'containers', id: 'nav-containers', group: '页面导航', label: '容器管理 (Docker)', hint: '容器 / Compose / 镜像 / 卷', icon: Box, onSelect: () => onNavigate('containers') },
+      { section: 'files', id: 'nav-files', group: '页面导航', label: '文件管理', hint: '宿主机目录、书签与在线编辑器', icon: FolderOpen, onSelect: () => onNavigate('files') },
+      { section: 'services', id: 'nav-services', group: '页面导航', label: '系统服务与防火墙', hint: '主机指标、Systemd、监听端口、防火墙管理', icon: Cpu, onSelect: () => onNavigate('services') },
+      { section: 'monitors', id: 'nav-monitors', group: '页面导航', label: '监控', hint: 'HTTP / HTTPS / TCP / DNS 拨测与告警通知规则', icon: Activity, onSelect: () => onNavigate('monitors') },
+      { section: 'terminal', id: 'nav-terminal', group: '页面导航', label: '终端与快捷命令', hint: 'WebSSH、本机 Shell、容器 Exec、命令片段', icon: TerminalIcon, onSelect: () => onNavigate('terminal') },
+      { section: 'dns', id: 'nav-dns', group: '页面导航', label: 'DNS 解析同步', hint: '8 大服务商、域名、解析记录、DDNS 规则', icon: Globe, onSelect: () => onNavigate('dns') },
+      { section: 'cloud', id: 'nav-cloud', group: '页面导航', label: '多云与 OCI', hint: 'AWS / 阿里云 / GCP / Oracle ARM 抢机', icon: Cloud, onSelect: () => onNavigate('cloud') },
+      { section: 'ops', id: 'nav-ops', group: '页面导航', label: '自动化任务', hint: 'Cron 计划任务与系统事件中心', icon: Clock, onSelect: () => onNavigate('ops') },
+      { section: 'mcp', id: 'nav-mcp', group: '页面导航', label: 'MCP 接口与自动化', hint: 'AI / 自动化令牌、权限范围与工具列表', icon: Sparkles, onSelect: () => onNavigate('mcp') },
+      { section: 'notifications', id: 'nav-notifications', group: '页面导航', label: '通知渠道', hint: 'SMTP 邮件、wimotek/notify 与第三方消息推送', icon: Bell, onSelect: () => onNavigate('notifications') },
+      { section: 'audit', id: 'nav-audit', group: '页面导航', label: '操作审计日志', hint: '登录、安全变更与关键运维操作记录', icon: ScrollText, onSelect: () => onNavigate('audit') },
+      { section: 'users', id: 'nav-users', group: '页面导航', label: '用户与权限', hint: '角色模板、账号管理与模块细粒度授权', icon: Users, onSelect: () => onNavigate('users') },
+      { section: 'security', id: 'nav-security', group: '页面导航', label: '设置', hint: '基础设置、安全入口、Turnstile、SMTP、OAuth、备份与迁移、Redis', icon: Shield, onSelect: () => onNavigate('security') },
+    ];
+
+    return [
+      ...(onToggleFloatingTerminal && allow('terminal')
         ? [
             {
               id: 'win-terminal',
@@ -80,7 +111,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           ]
         : []),
-      ...(onToggleFloatingFiles
+      ...(onToggleFloatingFiles && allow('files')
         ? [
             {
               id: 'win-files',
@@ -101,39 +132,32 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onSelect: () => onChangeNode?.(n.id),
       })),
 
-      { id: 'nav-overview', group: '页面导航', label: '运行总览', hint: '仪表盘与快捷入口', icon: LayoutDashboard, onSelect: () => onNavigate('overview') },
-      { id: 'nav-appstore', group: '页面导航', label: '应用商店', hint: '1Panel 风格一键部署 / MCP API / AI 提示词自动管理', icon: Store, onSelect: () => onNavigate('appstore') },
-      { id: 'nav-websites', group: '页面导航', label: '网站 · OpenResty 与共用443端口', hint: '站点反代、共用443端口与 nginx.conf 优化', icon: Server, onSelect: () => onNavigate('websites') },
-      { id: 'nav-ssl', group: '页面导航', label: '网站 · 证书 (SSL / ACME)', hint: 'ACME 自动签发、自签名与一键部署', icon: ShieldCheck, onSelect: () => onNavigate('ssl') },
-      { id: 'nav-runtimes', group: '页面导航', label: '网站 · 运行环境', hint: 'PHP / Java / Node.js / Go / Python / .NET 环境管理', icon: Layers, onSelect: () => onNavigate('runtimes') },
-      { id: 'nav-databases', group: '页面导航', label: '数据库管理', hint: 'MySQL / PostgreSQL / Redis 纳管与 SQL 查询', icon: Database, onSelect: () => onNavigate('databases') },
-      { id: 'nav-containers', group: '页面导航', label: '容器管理 (Docker)', hint: '容器 / Compose / 镜像 / 卷', icon: Box, onSelect: () => onNavigate('containers') },
-      { id: 'nav-files', group: '页面导航', label: '文件管理', hint: '宿主机目录、书签与在线编辑器', icon: FolderOpen, onSelect: () => onNavigate('files') },
-      { id: 'nav-services', group: '页面导航', label: '系统服务与防火墙', hint: '主机指标、Systemd、监听端口、防火墙管理', icon: Cpu, onSelect: () => onNavigate('services') },
-      { id: 'nav-monitors', group: '页面导航', label: '监控', hint: 'HTTP / HTTPS / TCP / DNS 拨测与告警通知规则', icon: Activity, onSelect: () => onNavigate('monitors') },
-      { id: 'nav-terminal', group: '页面导航', label: '终端与快捷命令', hint: 'WebSSH、本机 Shell、容器 Exec、命令片段', icon: TerminalIcon, onSelect: () => onNavigate('terminal') },
-      { id: 'nav-dns', group: '页面导航', label: 'DNS 解析同步', hint: '8 大服务商、域名、解析记录、DDNS 规则', icon: Globe, onSelect: () => onNavigate('dns') },
-      { id: 'nav-cloud', group: '页面导航', label: '多云与 OCI', hint: 'AWS / 阿里云 / GCP / Oracle ARM 抢机', icon: Cloud, onSelect: () => onNavigate('cloud') },
-      { id: 'nav-ops', group: '页面导航', label: '自动化任务', hint: 'Cron 计划任务与系统事件中心', icon: Clock, onSelect: () => onNavigate('ops') },
-      { id: 'nav-notifications', group: '页面导航', label: '通知渠道', hint: 'SMTP 邮件、wimotek/notify 与第三方消息推送', icon: Bell, onSelect: () => onNavigate('notifications') },
-      { id: 'nav-security', group: '页面导航', label: '设置', hint: '基础设置、安全入口、Turnstile、SMTP、OAuth、备份与迁移、Redis', icon: Shield, onSelect: () => onNavigate('security') },
+      ...navCandidates
+        .filter((item) => allow(item.section))
+        .map(({ section: _section, ...rest }) => rest),
 
-      {
-        id: 'dir-openresty',
-        group: '快捷目录',
-        label: '悬浮打开 /opt/netpulse/data/openresty',
-        hint: 'OpenResty 统一目录（宿主机 1:1 对齐）',
-        icon: FolderOpen,
-        onSelect: () =>
-          onToggleFloatingFiles
-            ? onToggleFloatingFiles('/opt/netpulse/data/openresty')
-            : onOpenPathInFiles('/opt/netpulse/data/openresty'),
-      },
-      { id: 'dir-data', group: '快捷目录', label: '打开 /opt/netpulse/data', hint: 'NetPulse 持久化数据目录（宿主机 1:1 对齐）', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/opt/netpulse/data') },
-      { id: 'dir-etc', group: '快捷目录', label: '打开 /etc', hint: 'Linux 系统配置目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/etc') },
-      { id: 'dir-log', group: '快捷目录', label: '打开 /var/log', hint: '系统与服务日志目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/var/log') },
+      ...(allow('files')
+        ? [
+            {
+              id: 'dir-openresty',
+              group: '快捷目录',
+              label: '悬浮打开 /opt/netpulse/data/openresty',
+              hint: 'OpenResty 统一目录（宿主机 1:1 对齐）',
+              icon: FolderOpen,
+              onSelect: () =>
+                onToggleFloatingFiles
+                  ? onToggleFloatingFiles('/opt/netpulse/data/openresty')
+                  : onOpenPathInFiles('/opt/netpulse/data/openresty'),
+            },
+            { id: 'dir-data', group: '快捷目录', label: '打开 /opt/netpulse/data', hint: 'NetPulse 持久化数据目录（宿主机 1:1 对齐）', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/opt/netpulse/data') },
+            { id: 'dir-etc', group: '快捷目录', label: '打开 /etc', hint: 'Linux 系统配置目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/etc') },
+            { id: 'dir-log', group: '快捷目录', label: '打开 /var/log', hint: '系统与服务日志目录', icon: FolderOpen, onSelect: () => onOpenPathInFiles('/var/log') },
+          ]
+        : []),
 
-      { id: 'act-reload-or', group: '快捷操作', label: '热重载 OpenResty 配置', hint: '校验 nginx -t 并 reload', icon: RotateCw, onSelect: onReloadOpenResty },
+      ...(allowWrite('websites')
+        ? [{ id: 'act-reload-or', group: '快捷操作', label: '热重载 OpenResty 配置', hint: '校验 nginx -t 并 reload', icon: RotateCw, onSelect: onReloadOpenResty }]
+        : []),
       {
         id: 'act-theme',
         group: '快捷操作',
@@ -142,20 +166,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: isDark ? Sun : Moon,
         onSelect: onToggleTheme,
       },
-    ],
-    [
-      onNavigate,
-      onOpenPathInFiles,
-      onToggleFloatingTerminal,
-      onToggleFloatingFiles,
-      nodes,
-      nodeId,
-      onChangeNode,
-      onReloadOpenResty,
-      onToggleTheme,
-      isDark,
-    ]
-  );
+    ];
+  }, [
+    authStatus,
+    onNavigate,
+    onOpenPathInFiles,
+    onToggleFloatingTerminal,
+    onToggleFloatingFiles,
+    nodes,
+    nodeId,
+    onChangeNode,
+    onReloadOpenResty,
+    onToggleTheme,
+    isDark,
+  ]);
 
   const filtered = useMemo(() => {
     const kw = query.trim().toLowerCase();
@@ -178,7 +202,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [query]);
+  }, [query, filtered.length]);
 
   if (!open) return null;
 

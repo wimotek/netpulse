@@ -98,6 +98,19 @@ func (g *AntiBotGuard) gcLoop() {
 				delete(g.loginFailures, key)
 			}
 		}
+		for key, stamps := range g.rateBuckets {
+			kept := stamps[:0]
+			for _, ts := range stamps {
+				if now-ts < 3_600_000 {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(g.rateBuckets, key)
+			} else {
+				g.rateBuckets[key] = kept
+			}
+		}
 		g.mu.Unlock()
 	}
 }
@@ -221,6 +234,21 @@ func (g *AntiBotGuard) CreateChallenge(ip string, cfg store.SecurityConfig) Chal
 	expiresAt := now + captchaTTL.Milliseconds()
 
 	g.mu.Lock()
+	if len(g.challenges) >= 20000 {
+		for cid, ch := range g.challenges {
+			if now > ch.ExpiresAt {
+				delete(g.challenges, cid)
+			}
+		}
+		if len(g.challenges) >= 20000 {
+			for cid := range g.challenges {
+				delete(g.challenges, cid)
+				if len(g.challenges) < 15000 {
+					break
+				}
+			}
+		}
+	}
 	g.challenges[id] = storedChallenge{
 		ID:            id,
 		Answer:        answer,

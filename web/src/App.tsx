@@ -26,7 +26,7 @@ import {
   Bell,
   Clock,
 } from 'lucide-react';
-import { apiRequest, setStoredToken } from './lib/api';
+import { apiRequest, setStoredToken, subscribeAuthExpired } from './lib/api';
 import { canAccessSection, roleLabel } from './lib/permissions';
 import {
   applyThemePreference,
@@ -55,6 +55,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { FloatingWindow } from './components/FloatingWindow';
 import { ThemeMenu } from './components/ThemeMenu';
 import { FloatingNotice } from './components/FloatingNotice';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 interface NavItemDef {
   id: NavSection;
@@ -148,24 +149,30 @@ export const App: React.FC = () => {
     });
   }, [themePref]);
 
+  const canUseTerminal = canAccessSection(authStatus, 'terminal');
+  const canUseFiles = canAccessSection(authStatus, 'files');
+
   const handleToggleFloatingTerminal = useCallback(() => {
+    if (!canUseTerminal) return;
     setFloatingTerminalOpen((open) => {
       const next = !open;
       if (next) setTopWindow('terminal');
       return next;
     });
-  }, []);
+  }, [canUseTerminal]);
 
   const handleOpenFloatingFiles = useCallback((dirPath?: string, filePath?: string) => {
+    if (!canUseFiles) return;
     if (dirPath) setFloatingFilesDir(dirPath);
     if (filePath !== undefined) {
       setFloatingFilesFile(filePath);
     }
     setFloatingFilesOpen(true);
     setTopWindow('files');
-  }, []);
+  }, [canUseFiles]);
 
   const handleToggleFloatingFiles = useCallback((dirPath?: string, filePath?: string) => {
+    if (!canUseFiles) return;
     if (dirPath || filePath) {
       handleOpenFloatingFiles(dirPath, filePath);
       return;
@@ -175,29 +182,45 @@ export const App: React.FC = () => {
       if (next) setTopWindow('files');
       return next;
     });
-  }, [handleOpenFloatingFiles]);
+  }, [canUseFiles, handleOpenFloatingFiles]);
 
   // Global shortcuts: Ctrl/Cmd+K (Command Palette), Alt+T (Floating Terminal), Alt+F (Floating File Browser)
   useEffect(() => {
+    if (!authStatus?.authenticated) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyT') {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyT' && canUseTerminal) {
         e.preventDefault();
         handleToggleFloatingTerminal();
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyF') {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyF' && canUseFiles) {
         e.preventDefault();
         handleToggleFloatingFiles();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleFloatingTerminal, handleToggleFloatingFiles]);
+  }, [authStatus?.authenticated, canUseTerminal, canUseFiles, handleToggleFloatingTerminal, handleToggleFloatingFiles]);
+
+  // Network offline / online awareness
+  useEffect(() => {
+    const onOffline = () => setGlobalNotice('网络连接已断开，部分实时操作可能不可用');
+    const onOnline = () => {
+      setGlobalNotice('网络连接已恢复');
+      window.setTimeout(() => setGlobalNotice(''), 3000);
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
 
   const handleThemeChange = (next: ThemePreference) => {
     setThemePref(next);
@@ -226,6 +249,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void refreshAuth();
+  }, [refreshAuth]);
+
+  // Automatically recover to login screen when session expires or is revoked on another device
+  useEffect(() => {
+    return subscribeAuthExpired(() => {
+      setFloatingTerminalOpen(false);
+      setFloatingFilesOpen(false);
+      setPaletteOpen(false);
+      void refreshAuth();
+    });
   }, [refreshAuth]);
 
   useEffect(() => {
@@ -523,35 +556,39 @@ export const App: React.FC = () => {
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={handleToggleFloatingTerminal}
-              title="调出悬浮终端 (Alt+T)"
-              className={`h-8 px-2 rounded-md border text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                floatingTerminalOpen
-                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-slate-300 dark:hover:border-slate-700 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <TerminalIcon className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">终端</span>
-              <kbd className="hidden lg:inline font-mono text-[10px] border border-slate-200 dark:border-slate-700 rounded px-1">Alt+T</kbd>
-            </button>
+            {canUseTerminal && (
+              <button
+                type="button"
+                onClick={handleToggleFloatingTerminal}
+                title="调出悬浮终端 (Alt+T)"
+                className={`h-8 px-2 rounded-md border text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  floatingTerminalOpen
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-slate-300 dark:hover:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <TerminalIcon className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">终端</span>
+                <kbd className="hidden lg:inline font-mono text-[10px] border border-slate-200 dark:border-slate-700 rounded px-1">Alt+T</kbd>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => handleToggleFloatingFiles()}
-              title="调出悬浮文件浏览器 (Alt+F)"
-              className={`h-8 px-2 rounded-md border text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                floatingFilesOpen
-                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-slate-300 dark:hover:border-slate-700 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">文件</span>
-              <kbd className="hidden lg:inline font-mono text-[10px] border border-slate-200 dark:border-slate-700 rounded px-1">Alt+F</kbd>
-            </button>
+            {canUseFiles && (
+              <button
+                type="button"
+                onClick={() => handleToggleFloatingFiles()}
+                title="调出悬浮文件浏览器 (Alt+F)"
+                className={`h-8 px-2 rounded-md border text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  floatingFilesOpen
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-slate-300 dark:hover:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">文件</span>
+                <kbd className="hidden lg:inline font-mono text-[10px] border border-slate-200 dark:border-slate-700 rounded px-1">Alt+F</kbd>
+              </button>
+            )}
 
             <button
               type="button"
@@ -585,6 +622,7 @@ export const App: React.FC = () => {
         />
 
         <main className="flex-1 p-4 sm:p-6 w-full">
+          <ErrorBoundary resetKey={`${section}:${nodeId}`} onGoOverview={() => setSection('overview')}>
           {section === 'overview' && (
             <OverviewView
               nodeId={nodeId}
@@ -664,62 +702,68 @@ export const App: React.FC = () => {
               onSettingsChanged={() => void refreshAuth()}
             />
           )}
+          </ErrorBoundary>
         </main>
       </div>
 
       {/* Global Floating Terminal Window (Alt+T) */}
-      <FloatingWindow
-        open={floatingTerminalOpen}
-        title="悬浮终端"
-        subtitle={nodes.find((n) => n.id === nodeId)?.name || '本机宿主机 (local)'}
-        shortcut="Alt+T"
-        icon={<TerminalIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
-        zIndex={topWindow === 'terminal' ? 61 : 60}
-        initialPos={{ x: 96, y: 76 }}
-        initialWidth={980}
-        initialHeight={600}
-        onFocus={() => setTopWindow('terminal')}
-        onClose={() => setFloatingTerminalOpen(false)}
-      >
-        <TerminalView
-          compact
-          pendingDockerExec={pendingDockerExec}
-          onConsumeDockerExec={() => setPendingDockerExec(null)}
-        />
-      </FloatingWindow>
+      {canUseTerminal && (
+        <FloatingWindow
+          open={floatingTerminalOpen}
+          title="悬浮终端"
+          subtitle={nodes.find((n) => n.id === nodeId)?.name || '本机宿主机 (local)'}
+          shortcut="Alt+T"
+          icon={<TerminalIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
+          zIndex={topWindow === 'terminal' ? 61 : 60}
+          initialPos={{ x: 96, y: 76 }}
+          initialWidth={980}
+          initialHeight={600}
+          onFocus={() => setTopWindow('terminal')}
+          onClose={() => setFloatingTerminalOpen(false)}
+        >
+          <TerminalView
+            compact
+            pendingDockerExec={pendingDockerExec}
+            onConsumeDockerExec={() => setPendingDockerExec(null)}
+          />
+        </FloatingWindow>
+      )}
 
       {/* Global Floating File Browser & Nginx Config Editor Window (Alt+F) */}
-      <FloatingWindow
-        open={floatingFilesOpen}
-        title="悬浮文件浏览器与配置编辑"
-        subtitle={floatingFilesFile || floatingFilesDir}
-        shortcut="Alt+F"
-        icon={<FolderOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
-        zIndex={topWindow === 'files' ? 61 : 60}
-        initialPos={{ x: 140, y: 96 }}
-        initialWidth={1020}
-        initialHeight={640}
-        onFocus={() => setTopWindow('files')}
-        onClose={() => setFloatingFilesOpen(false)}
-      >
-        <FileManagerView
-          compact
-          nodeId={nodeId}
-          nodes={nodes}
-          onChangeNode={setNodeId}
-          initialPath={floatingFilesDir}
-          initialFilePath={floatingFilesFile}
-          onFilePathConsumed={() => setFloatingFilesFile(undefined)}
-        />
-      </FloatingWindow>
+      {canUseFiles && (
+        <FloatingWindow
+          open={floatingFilesOpen}
+          title="悬浮文件浏览器与配置编辑"
+          subtitle={floatingFilesFile || floatingFilesDir}
+          shortcut="Alt+F"
+          icon={<FolderOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
+          zIndex={topWindow === 'files' ? 61 : 60}
+          initialPos={{ x: 140, y: 96 }}
+          initialWidth={1020}
+          initialHeight={640}
+          onFocus={() => setTopWindow('files')}
+          onClose={() => setFloatingFilesOpen(false)}
+        >
+          <FileManagerView
+            compact
+            nodeId={nodeId}
+            nodes={nodes}
+            onChangeNode={setNodeId}
+            initialPath={floatingFilesDir}
+            initialFilePath={floatingFilesFile}
+            onFilePathConsumed={() => setFloatingFilesFile(undefined)}
+          />
+        </FloatingWindow>
+      )}
 
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
+        authStatus={authStatus}
         onNavigate={setSection}
         onOpenPathInFiles={handleOpenPathInFiles}
-        onToggleFloatingTerminal={handleToggleFloatingTerminal}
-        onToggleFloatingFiles={handleToggleFloatingFiles}
+        onToggleFloatingTerminal={canUseTerminal ? handleToggleFloatingTerminal : undefined}
+        onToggleFloatingFiles={canUseFiles ? handleToggleFloatingFiles : undefined}
         nodes={nodes}
         nodeId={nodeId}
         onChangeNode={setNodeId}

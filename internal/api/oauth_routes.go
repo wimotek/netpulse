@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -48,14 +49,14 @@ func (s *Server) registerPublicOAuthRoutes(r chi.Router) {
 }
 
 func (s *Server) registerProtectedOAuthRoutes(pr chi.Router) {
-	pr.Get("/api/security/oauth", s.handleSecurityOAuthList)
-	pr.Put("/api/security/oauth/{provider}", s.handleSecurityOAuthUpdate)
-	pr.Post("/api/security/oauth/{provider}/link", s.handleSecurityOAuthLink)
-	pr.Post("/api/security/oauth/bindings", s.handleSecurityOAuthBindManual)
-	pr.Delete("/api/security/oauth/bindings/{id}", s.handleSecurityOAuthUnbind)
+	pr.With(s.requirePerm("security", "read")).Get("/api/security/oauth", s.handleSecurityOAuthList)
+	pr.With(s.requireAdmin).Put("/api/security/oauth/{provider}", s.handleSecurityOAuthUpdate)
+	pr.With(s.requireAdmin).Post("/api/security/oauth/{provider}/link", s.handleSecurityOAuthLink)
+	pr.With(s.requireAdmin).Post("/api/security/oauth/bindings", s.handleSecurityOAuthBindManual)
+	pr.With(s.requireAdmin).Delete("/api/security/oauth/bindings/{id}", s.handleSecurityOAuthUnbind)
 
-	pr.Post("/api/auth/change-password", s.handleUpdateCredentials)
-	pr.Post("/api/auth/credentials", s.handleUpdateCredentials)
+	pr.With(s.requireAdmin).Post("/api/auth/change-password", s.handleUpdateCredentials)
+	pr.With(s.requireAdmin).Post("/api/auth/credentials", s.handleUpdateCredentials)
 }
 
 func setAuthNoCache(w http.ResponseWriter) {
@@ -577,16 +578,65 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request, for
 	}
 	_, _ = s.store.UpsertBoundOAuthAccount(matched)
 
-	resolvedUser := s.store.AdminUsername()
+	resolvedUserID := ""
+	resolvedUser := ""
+	resolvedEmail := matched.Email
+	resolvedRole := ""
+
 	if matched.UserID != "" && matched.UserID != "admin" {
-		if lu, ok := s.store.GetLocalUser(matched.UserID); ok {
-			resolvedUser = lu.Username
+		lu, ok := s.store.GetLocalUser(matched.UserID)
+		if !ok || !lu.IsEnabled() {
+			errMsg := "该关联账号已被停用或不存在，请联系管理员"
+			if res.Flow == "redirect" {
+				http.Redirect(w, r, "/?oauth_error="+url.QueryEscape(errMsg), http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(oauth.RenderPopupResultHTML(map[string]any{
+				"ok":       false,
+				"mode":     "login",
+				"provider": provider,
+				"error":    errMsg,
+			})))
+			return
 		}
+		resolvedUserID = lu.ID
+		resolvedUser = lu.Username
+		resolvedEmail = nonEmpty(lu.Email, matched.Email)
+		resolvedRole = nonEmpty(lu.Role, "viewer")
+	} else if matched.UserID == "admin" || matched.Role == "admin" || (matched.LinkedUsername != "" && strings.EqualFold(matched.LinkedUsername, s.store.AdminUsername())) {
+		resolvedUserID = "admin"
+		resolvedUser = s.store.AdminUsername()
+		resolvedRole = "admin"
 	} else if matched.LinkedUsername != "" {
-		resolvedUser = matched.LinkedUsername
+		lu, ok := s.store.FindLocalUserByIdentifier(matched.LinkedUsername)
+		if !ok || !lu.IsEnabled() {
+			errMsg := "该关联账号已被停用或不存在，请联系管理员"
+			if res.Flow == "redirect" {
+				http.Redirect(w, r, "/?oauth_error="+url.QueryEscape(errMsg), http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(oauth.RenderPopupResultHTML(map[string]any{
+				"ok":       false,
+				"mode":     "login",
+				"provider": provider,
+				"error":    errMsg,
+			})))
+			return
+		}
+		resolvedUserID = lu.ID
+		resolvedUser = lu.Username
+		resolvedEmail = nonEmpty(lu.Email, matched.Email)
+		resolvedRole = nonEmpty(lu.Role, "viewer")
+	} else {
+		resolvedUserID = "admin"
+		resolvedUser = s.store.AdminUsername()
+		resolvedRole = "admin"
 	}
 
-	sess := s.store.CreateSession(resolvedUser, ip, "oauth:"+provider)
+	sess := s.store.CreateSessionForUser(resolvedUserID, resolvedUser, resolvedEmail, resolvedRole, ip, "oauth:"+provider)
+	s.store.TouchLocalUserLogin(resolvedUserID)
 	setSessionCookie(r, w, sess.Token, sess.ExpiresAt)
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "auth",
@@ -595,7 +645,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request, for
 		Actor:    resolvedUser,
 		IP:       ip,
 		Target:   provider + ":" + nonEmpty(matched.Email, matched.Subject),
-		Details:  fmt.Sprintf("Signed in via bound %s account", strings.ToUpper(provider)),
+		Details:  fmt.Sprintf("Signed in via bound %s account (role=%s)", strings.ToUpper(provider), resolvedRole),
 	})
 
 	if res.Flow == "redirect" {
@@ -659,7 +709,7 @@ func (s *Server) handleOAuthCompleteBind(w http.ResponseWriter, r *http.Request)
 	if !valid {
 		locked, left, retry := s.guard.RecordLoginFailure(ip, sec.MaxLoginAttempts, sec.LockoutMinutes)
 		if locked && s.notifier != nil {
-			go s.notifier.EmitEvent(r.Context(), notifier.EmitInput{
+			go s.notifier.EmitEvent(context.Background(), notifier.EmitInput{
 				Event:    "security_lockout",
 				Severity: "warning",
 				Title:    "Security Lockout Triggered",
@@ -696,7 +746,14 @@ func (s *Server) handleOAuthCompleteBind(w http.ResponseWriter, r *http.Request)
 		LastLoginAt:    now,
 	})
 
-	sess := s.store.CreateSession(canonUser, ip, "oauth:"+pb.Provider)
+	sessEmail := pb.Email
+	if userID != "admin" {
+		if lu, ok := s.store.GetLocalUser(userID); ok && lu.Email != "" {
+			sessEmail = lu.Email
+		}
+	}
+	sess := s.store.CreateSessionForUser(userID, canonUser, sessEmail, role, ip, "oauth:"+pb.Provider)
+	s.store.TouchLocalUserLogin(userID)
 	setSessionCookie(r, w, sess.Token, sess.ExpiresAt)
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "security",
@@ -765,7 +822,7 @@ func (s *Server) handleOAuthRegisterNew(w http.ResponseWriter, r *http.Request) 
 	}
 	email := strings.ToLower(strings.TrimSpace(nonEmpty(body.Email, pb.Email)))
 
-	created, err := s.store.CreateLocalUser(uname, email, body.Password, "user")
+	created, err := s.store.CreateLocalUser(uname, email, body.Password, "viewer")
 	if err != nil {
 		if err.Error() == "USERNAME_ALREADY_EXISTS" || err.Error() == "EMAIL_ALREADY_EXISTS" {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
@@ -790,7 +847,8 @@ func (s *Server) handleOAuthRegisterNew(w http.ResponseWriter, r *http.Request) 
 		LastLoginAt:    now,
 	})
 
-	sess := s.store.CreateSession(created.Username, ip, "oauth:"+pb.Provider)
+	sess := s.store.CreateSessionForUser(created.ID, created.Username, email, created.Role, ip, "oauth:"+pb.Provider)
+	s.store.TouchLocalUserLogin(created.ID)
 	setSessionCookie(r, w, sess.Token, sess.ExpiresAt)
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "auth",
@@ -799,7 +857,7 @@ func (s *Server) handleOAuthRegisterNew(w http.ResponseWriter, r *http.Request) 
 		Actor:    created.Username,
 		IP:       ip,
 		Target:   pb.Provider + ":" + pb.Subject,
-		Details:  fmt.Sprintf("Registered new local user %q (role=user) via %s SSO", created.Username, strings.ToUpper(pb.Provider)),
+		Details:  fmt.Sprintf("Registered new local user %q (role=%s) via %s SSO", created.Username, created.Role, strings.ToUpper(pb.Provider)),
 	})
 
 	writeJSON(w, http.StatusCreated, map[string]any{

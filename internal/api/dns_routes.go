@@ -17,60 +17,60 @@ import (
 
 func (s *Server) registerDnsRoutes(r chi.Router) {
 	// DNS Providers
-	r.Get("/api/dns/providers", s.handleListDnsProviders)
-	r.Post("/api/dns/providers", s.handleCreateDnsProvider)
-	r.Put("/api/dns/providers/{id}", s.handleUpdateDnsProvider)
-	r.Get("/api/dns/providers/{id}/zones", s.handleListDnsProviderZones)
-	r.Get("/api/dns/providers/{id}/domains", s.handleListDnsProviderDomains)
-	r.Delete("/api/dns/providers/{id}", s.handleDeleteDnsProvider)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/providers", s.handleListDnsProviders)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/providers", s.handleCreateDnsProvider)
+	r.With(s.requirePerm("dns", "write")).Put("/api/dns/providers/{id}", s.handleUpdateDnsProvider)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/providers/{id}/zones", s.handleListDnsProviderZones)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/providers/{id}/domains", s.handleListDnsProviderDomains)
+	r.With(s.requirePerm("dns", "write")).Delete("/api/dns/providers/{id}", s.handleDeleteDnsProvider)
 
 	// DNS Sync Rules, Batch Sync & Detect IP
-	r.Get("/api/dns/rules", s.handleListDnsRules)
-	r.Post("/api/dns/rules", s.handleCreateDnsRule)
-	r.Put("/api/dns/rules/{id}", s.handleUpdateDnsRule)
-	r.Delete("/api/dns/rules/{id}", s.handleDeleteDnsRule)
-	r.Post("/api/dns/sync", s.handleDnsSync)
-	r.Get("/api/dns/detect-ip", s.handleDetectPublicIP)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/rules", s.handleListDnsRules)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/rules", s.handleCreateDnsRule)
+	r.With(s.requirePerm("dns", "write")).Put("/api/dns/rules/{id}", s.handleUpdateDnsRule)
+	r.With(s.requirePerm("dns", "write")).Delete("/api/dns/rules/{id}", s.handleDeleteDnsRule)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/sync", s.handleDnsSync)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/detect-ip", s.handleDetectPublicIP)
 
 	// Managed Domains & NS Verification
-	r.Get("/api/dns/domains", s.handleListManagedDomains)
-	r.Post("/api/dns/domains", s.handleCreateManagedDomain)
-	r.Post("/api/dns/domains/{id}/check-ns", s.handleCheckManagedDomainNS)
-	r.Delete("/api/dns/domains/{id}", s.handleDeleteManagedDomain)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/domains", s.handleListManagedDomains)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/domains", s.handleCreateManagedDomain)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/domains/{id}/check-ns", s.handleCheckManagedDomainNS)
+	r.With(s.requirePerm("dns", "write")).Delete("/api/dns/domains/{id}", s.handleDeleteManagedDomain)
 
 	// DNS Pull Policies & Snapshots
-	r.Get("/api/dns/pull-policy", s.handleGetDnsPullPolicy)
-	r.Put("/api/dns/pull-policy", s.handlePutDnsPullPolicy)
-	r.Get("/api/dns/pull-snapshots", s.handleListDnsPullSnapshots)
-	r.Post("/api/dns/pull-snapshots/{id}/restore", s.handleRestoreDnsPullSnapshot)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/pull-policy", s.handleGetDnsPullPolicy)
+	r.With(s.requirePerm("dns", "write")).Put("/api/dns/pull-policy", s.handlePutDnsPullPolicy)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/pull-snapshots", s.handleListDnsPullSnapshots)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/pull-snapshots/{id}/restore", s.handleRestoreDnsPullSnapshot)
 
 	// Managed DNS Records CRUD & Sync
-	r.Get("/api/dns/records", s.handleListDnsRecords)
-	r.Post("/api/dns/records/pull", s.handlePullDnsRecords)
-	r.Post("/api/dns/records/pull-all", s.handlePullAllDnsRecords)
-	r.Post("/api/dns/records/batch-group", s.handleBatchGroupDnsRecords)
-	r.Post("/api/dns/records", s.handleCreateDnsRecord)
-	r.Put("/api/dns/records/{id}", s.handleUpdateDnsRecord)
-	r.Post("/api/dns/records/{id}/push", s.handlePushDnsRecord)
-	r.Delete("/api/dns/records/{id}", s.handleDeleteDnsRecord)
+	r.With(s.requirePerm("dns", "read")).Get("/api/dns/records", s.handleListDnsRecords)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/records/pull", s.handlePullDnsRecords)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/records/pull-all", s.handlePullAllDnsRecords)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/records/batch-group", s.handleBatchGroupDnsRecords)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/records", s.handleCreateDnsRecord)
+	r.With(s.requirePerm("dns", "write")).Put("/api/dns/records/{id}", s.handleUpdateDnsRecord)
+	r.With(s.requirePerm("dns", "write")).Post("/api/dns/records/{id}/push", s.handlePushDnsRecord)
+	r.With(s.requirePerm("dns", "write")).Delete("/api/dns/records/{id}", s.handleDeleteDnsRecord)
 
 	// Managed IPs
-	r.Get("/api/ips", s.handleListManagedIPs)
-	r.Post("/api/ips", s.handleCreateManagedIP)
-	r.Post("/api/ips/{id}/replace", s.handleReplaceManagedIP)
-	r.Delete("/api/ips/{id}", s.handleDeleteManagedIP)
+	r.With(s.requirePerm("dns", "read")).Get("/api/ips", s.handleListManagedIPs)
+	r.With(s.requirePerm("dns", "write")).Post("/api/ips", s.handleCreateManagedIP)
+	r.With(s.requirePerm("dns", "write")).Post("/api/ips/{id}/replace", s.handleReplaceManagedIP)
+	r.With(s.requirePerm("dns", "write")).Delete("/api/ips/{id}", s.handleDeleteManagedIP)
 
 	// OCI Domain VNIC & Real IP Lifecycle
-	r.Post("/api/oci/domains/{ruleId}/bind-vnic", s.handleOciDomainBindVnic)
-	r.Post("/api/oci/domains/{ruleId}/sync-ips", s.handleOciDomainSyncIPs)
-	r.Post("/api/oci/domains/{ruleId}/swap-ipv4", s.handleOciDomainSwapIPv4)
-	r.Post("/api/oci/domains/{ruleId}/add-ipv6", s.handleOciDomainAddIPv6)
-	r.Post("/api/oci/domains/{ruleId}/swap-ipv6", s.handleOciDomainSwapIPv6)
-	r.Post("/api/oci/domains/{ruleId}/delete-ip", s.handleOciDomainDeleteIP)
+	r.With(s.requirePerm("dns", "write")).Post("/api/oci/domains/{ruleId}/bind-vnic", s.handleOciDomainBindVnic)
+	r.With(s.requirePerm("dns", "write")).Post("/api/oci/domains/{ruleId}/sync-ips", s.handleOciDomainSyncIPs)
+	r.With(s.requirePerm("dns", "write")).Post("/api/oci/domains/{ruleId}/swap-ipv4", s.handleOciDomainSwapIPv4)
+	r.With(s.requirePerm("dns", "write")).Post("/api/oci/domains/{ruleId}/add-ipv6", s.handleOciDomainAddIPv6)
+	r.With(s.requirePerm("dns", "write")).Post("/api/oci/domains/{ruleId}/swap-ipv6", s.handleOciDomainSwapIPv6)
+	r.With(s.requirePerm("dns", "write")).Post("/api/oci/domains/{ruleId}/delete-ip", s.handleOciDomainDeleteIP)
 
 	// Cloud Host <-> DNS Domain Binding & Push
-	r.Post("/api/clouds/hosts/{id}/bind-domain", s.handleCloudHostBindDomain)
-	r.Post("/api/clouds/hosts/{id}/push-dns", s.handleCloudHostPushDns)
+	r.With(s.requirePerm("cloud", "write")).Post("/api/clouds/hosts/{id}/bind-domain", s.handleCloudHostBindDomain)
+	r.With(s.requirePerm("cloud", "write")).Post("/api/clouds/hosts/{id}/push-dns", s.handleCloudHostPushDns)
 }
 
 func isValidDnsProviderType(t string) bool {

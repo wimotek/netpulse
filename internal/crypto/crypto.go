@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -12,12 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/scrypt"
 )
@@ -165,6 +168,12 @@ func (m *Manager) Decrypt(encoded string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(iv) != gcm.NonceSize() {
+		return "", errors.New("invalid ciphertext nonce length")
+	}
+	if len(tag) != gcm.Overhead() {
+		return "", errors.New("invalid ciphertext auth tag length")
+	}
 	combined := append(ciphertext, tag...)
 	plain, err := gcm.Open(nil, iv, combined, nil)
 	if err != nil {
@@ -304,4 +313,73 @@ func IsBlockedIP(ip net.IP) bool {
 		return true
 	}
 	return false
+}
+
+// IsMetadataOrUnsafeIP reports whether an IP must be blocked during outbound HTTP requests.
+// When allowPrivateLAN is true (e.g. self-hosted private container registries), RFC1918 LAN IPs
+// are permitted while cloud metadata, link-local, loopback, multicast, and unspecified IPs remain blocked.
+func IsMetadataOrUnsafeIP(ip net.IP, allowPrivateLAN bool) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	if !allowPrivateLAN {
+		return IsBlockedIP(ip)
+	}
+	return false
+}
+
+// NewSafeHTTPClient builds an HTTP client with DNS-rebinding-safe dialing and validated redirects.
+func NewSafeHTTPClient(timeout time.Duration, allowPrivateLAN bool) *http.Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			lowerHost := strings.ToLower(strings.TrimSpace(host))
+			if lowerHost == "metadata.google.internal" || lowerHost == "metadata" {
+				return nil, errors.New("outbound connection to cloud metadata host is blocked")
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("DNS lookup failed for %s", host)
+			}
+			var allowed net.IP
+			for _, ipAddr := range ips {
+				if IsMetadataOrUnsafeIP(ipAddr.IP, allowPrivateLAN) {
+					return nil, fmt.Errorf("outbound connection to restricted IP %s is blocked", ipAddr.IP.String())
+				}
+				if allowed == nil {
+					allowed = ipAddr.IP
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(allowed.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("redirect to non-HTTP(S) scheme blocked")
+			}
+			if !allowPrivateLAN {
+				if err := ValidateSafeExternalURL(req.URL.String()); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
 }

@@ -26,78 +26,79 @@ func (s *Server) registerPublicMcpRoutes(r chi.Router) {
 
 func (s *Server) registerOpsRoutes(pr chi.Router) {
 	// ---- Notification Channels ----
+	// GET is allowed for authenticated users so monitor/ops forms can populate channel selectors; mutations require notifications:write.
 	pr.Get("/api/notifications/channels", s.handleListNotificationChannels)
-	pr.Post("/api/notifications/channels", s.handleCreateNotificationChannel)
-	pr.Put("/api/notifications/channels/{id}", s.handleUpdateNotificationChannel)
-	pr.Delete("/api/notifications/channels/{id}", s.handleDeleteNotificationChannel)
-	pr.Post("/api/notifications/channels/{id}/test", s.handleTestNotificationChannel)
+	pr.With(s.requirePerm("notifications", "write")).Post("/api/notifications/channels", s.handleCreateNotificationChannel)
+	pr.With(s.requirePerm("notifications", "write")).Put("/api/notifications/channels/{id}", s.handleUpdateNotificationChannel)
+	pr.With(s.requirePerm("notifications", "write")).Delete("/api/notifications/channels/{id}", s.handleDeleteNotificationChannel)
+	pr.With(s.requirePerm("notifications", "write")).Post("/api/notifications/channels/{id}/test", s.handleTestNotificationChannel)
 
 	// ---- Event Notification Center ----
-	pr.Get("/api/events/meta", s.handleEventMeta)
-	pr.Get("/api/events/stats", s.handleEventStats)
-	pr.Get("/api/events/rules", s.handleListEventRules)
-	pr.Post("/api/events/rules", s.handleCreateEventRule)
-	pr.Put("/api/events/rules/{id}", s.handleUpdateEventRule)
-	pr.Delete("/api/events/rules/{id}", s.handleDeleteEventRule)
-	pr.Put("/api/events/routing", s.handleUpdateEventRouting)
-	pr.Get("/api/events/history", s.handleListEventHistory)
-	pr.Post("/api/events/history/{id}/ack", s.handleAckEvent)
-	pr.Post("/api/events/history/ack-all", s.handleAckAllEvents)
-	pr.Delete("/api/events/history", s.handleClearEventHistory)
-	pr.Post("/api/events/emit", s.handleManualEmitEvent)
+	pr.With(s.requirePerm("ops", "read")).Get("/api/events/meta", s.handleEventMeta)
+	pr.With(s.requirePerm("ops", "read")).Get("/api/events/stats", s.handleEventStats)
+	pr.With(s.requirePerm("ops", "read")).Get("/api/events/rules", s.handleListEventRules)
+	pr.With(s.requirePerm("ops", "write")).Post("/api/events/rules", s.handleCreateEventRule)
+	pr.With(s.requirePerm("ops", "write")).Put("/api/events/rules/{id}", s.handleUpdateEventRule)
+	pr.With(s.requirePerm("ops", "write")).Delete("/api/events/rules/{id}", s.handleDeleteEventRule)
+	pr.With(s.requirePerm("ops", "write")).Put("/api/events/routing", s.handleUpdateEventRouting)
+	pr.With(s.requirePerm("ops", "read")).Get("/api/events/history", s.handleListEventHistory)
+	pr.With(s.requirePerm("ops", "write")).Post("/api/events/history/{id}/ack", s.handleAckEvent)
+	pr.With(s.requirePerm("ops", "write")).Post("/api/events/history/ack-all", s.handleAckAllEvents)
+	pr.With(s.requirePerm("ops", "write")).Delete("/api/events/history", s.handleClearEventHistory)
+	pr.With(s.requirePerm("ops", "write")).Post("/api/events/emit", s.handleManualEmitEvent)
 
 	// ---- Service Availability Monitors ----
-	pr.Get("/api/monitors", s.handleListMonitors)
-	pr.Post("/api/monitors", s.handleCreateMonitor)
-	pr.Put("/api/monitors/{id}", s.handleUpdateMonitor)
-	pr.Delete("/api/monitors/{id}", s.handleDeleteMonitor)
-	pr.Post("/api/monitors/{id}/check", s.handleCheckMonitor)
-	pr.Post("/api/monitors/check-all", s.handleCheckAllMonitors)
+	pr.With(s.requirePerm("monitors", "read")).Get("/api/monitors", s.handleListMonitors)
+	pr.With(s.requirePerm("monitors", "write")).Post("/api/monitors", s.handleCreateMonitor)
+	pr.With(s.requirePerm("monitors", "write")).Put("/api/monitors/{id}", s.handleUpdateMonitor)
+	pr.With(s.requirePerm("monitors", "write")).Delete("/api/monitors/{id}", s.handleDeleteMonitor)
+	pr.With(s.requirePerm("monitors", "write")).Post("/api/monitors/{id}/check", s.handleCheckMonitor)
+	pr.With(s.requirePerm("monitors", "write")).Post("/api/monitors/check-all", s.handleCheckAllMonitors)
 
 	// ---- Cron Scheduler ----
-	pr.Get("/api/cron/jobs", s.handleListCronJobs)
-	pr.Post("/api/cron/jobs", s.handleCreateCronJob)
-	pr.Put("/api/cron/jobs/{id}", s.handleUpdateCronJob)
-	pr.Delete("/api/cron/jobs/{id}", s.handleDeleteCronJob)
-	pr.Post("/api/cron/jobs/{id}/run", s.handleRunCronJob)
+	pr.With(s.requirePerm("ops", "read")).Get("/api/cron/jobs", s.handleListCronJobs)
+	pr.With(s.requirePerm("ops", "write")).Post("/api/cron/jobs", s.handleCreateCronJob)
+	pr.With(s.requirePerm("ops", "write")).Put("/api/cron/jobs/{id}", s.handleUpdateCronJob)
+	pr.With(s.requirePerm("ops", "write")).Delete("/api/cron/jobs/{id}", s.handleDeleteCronJob)
+	pr.With(s.requirePerm("ops", "write")).Post("/api/cron/jobs/{id}/run", s.handleRunCronJob)
 
 	// ---- Optional Redis Backend ----
-	pr.Get("/api/system/redis/config", s.handleGetRedisConfig)
-	pr.Put("/api/system/redis/config", s.handleUpdateRedisConfig)
-	pr.Post("/api/system/redis/test", s.handleTestRedis)
-	pr.Post("/api/system/redis/flush-cache", s.handleFlushRedisCache)
+	pr.With(s.requirePerm("security", "read")).Get("/api/system/redis/config", s.handleGetRedisConfig)
+	pr.With(s.requireAdmin).Put("/api/system/redis/config", s.handleUpdateRedisConfig)
+	pr.With(s.requireAdmin).Post("/api/system/redis/test", s.handleTestRedis)
+	pr.With(s.requireAdmin).Post("/api/system/redis/flush-cache", s.handleFlushRedisCache)
 
 	// ---- System Global SMTP Configuration ----
-	pr.Get("/api/system/smtp/config", s.handleGetSMTPConfig)
-	pr.Put("/api/system/smtp/config", s.handleUpdateSMTPConfig)
-	pr.Post("/api/system/smtp/test", s.handleTestSMTPConfig)
+	pr.With(s.requirePerm("security", "read")).Get("/api/system/smtp/config", s.handleGetSMTPConfig)
+	pr.With(s.requireAdmin).Put("/api/system/smtp/config", s.handleUpdateSMTPConfig)
+	pr.With(s.requireAdmin).Post("/api/system/smtp/test", s.handleTestSMTPConfig)
 
 	// ---- Data Migration & Backup Manager ----
-	pr.Get("/api/backups/scopes", s.handleBackupScopes)
-	pr.Get("/api/backups/archives", s.handleListBackupArchives)
-	pr.Post("/api/backups/create", s.handleCreateBackup)
-	pr.Get("/api/backups/archives/{id}/download", s.handleDownloadBackup)
-	pr.Delete("/api/backups/archives/{id}", s.handleDeleteBackup)
-	pr.Post("/api/backups/inspect", s.handleInspectBackup)
-	pr.Post("/api/backups/restore", s.handleRestoreBackup)
-	pr.Get("/api/backups/settings", s.handleGetBackupSettings)
-	pr.Put("/api/backups/settings", s.handleUpdateBackupSettings)
-	pr.Post("/api/backups/settings/test-dir", s.handleTestBackupDir)
-	pr.Get("/api/backups/schedules", s.handleListBackupSchedules)
-	pr.Post("/api/backups/schedules", s.handleCreateBackupSchedule)
-	pr.Put("/api/backups/schedules/{id}", s.handleUpdateBackupSchedule)
-	pr.Delete("/api/backups/schedules/{id}", s.handleDeleteBackupSchedule)
-	pr.Post("/api/backups/schedules/{id}/run", s.handleRunBackupSchedule)
+	pr.With(s.requirePerm("security", "read")).Get("/api/backups/scopes", s.handleBackupScopes)
+	pr.With(s.requirePerm("security", "read")).Get("/api/backups/archives", s.handleListBackupArchives)
+	pr.With(s.requireAdmin).Post("/api/backups/create", s.handleCreateBackup)
+	pr.With(s.requireAdmin).Get("/api/backups/archives/{id}/download", s.handleDownloadBackup)
+	pr.With(s.requireAdmin).Delete("/api/backups/archives/{id}", s.handleDeleteBackup)
+	pr.With(s.requireAdmin).Post("/api/backups/inspect", s.handleInspectBackup)
+	pr.With(s.requireAdmin).Post("/api/backups/restore", s.handleRestoreBackup)
+	pr.With(s.requirePerm("security", "read")).Get("/api/backups/settings", s.handleGetBackupSettings)
+	pr.With(s.requireAdmin).Put("/api/backups/settings", s.handleUpdateBackupSettings)
+	pr.With(s.requireAdmin).Post("/api/backups/settings/test-dir", s.handleTestBackupDir)
+	pr.With(s.requirePerm("security", "read")).Get("/api/backups/schedules", s.handleListBackupSchedules)
+	pr.With(s.requireAdmin).Post("/api/backups/schedules", s.handleCreateBackupSchedule)
+	pr.With(s.requireAdmin).Put("/api/backups/schedules/{id}", s.handleUpdateBackupSchedule)
+	pr.With(s.requireAdmin).Delete("/api/backups/schedules/{id}", s.handleDeleteBackupSchedule)
+	pr.With(s.requireAdmin).Post("/api/backups/schedules/{id}/run", s.handleRunBackupSchedule)
 
 	// ---- MCP Admin & Playground ----
-	pr.Get("/api/mcp/info", s.handleMcpInfo)
-	pr.Post("/api/mcp/playground", s.handleMcpPlayground)
-	pr.Get("/api/mcp/tokens", s.handleListMcpTokens)
-	pr.Post("/api/mcp/tokens", s.handleCreateMcpToken)
-	pr.Put("/api/mcp/tokens/{id}", s.handleUpdateMcpToken)
-	pr.Delete("/api/mcp/tokens/{id}", s.handleDeleteMcpToken)
-	pr.Get("/api/mcp/logs", s.handleListMcpLogs)
-	pr.Delete("/api/mcp/logs", s.handleClearMcpLogs)
+	pr.With(s.requirePerm("mcp", "read")).Get("/api/mcp/info", s.handleMcpInfo)
+	pr.With(s.requirePerm("mcp", "write")).Post("/api/mcp/playground", s.handleMcpPlayground)
+	pr.With(s.requirePerm("mcp", "read")).Get("/api/mcp/tokens", s.handleListMcpTokens)
+	pr.With(s.requirePerm("mcp", "write")).Post("/api/mcp/tokens", s.handleCreateMcpToken)
+	pr.With(s.requirePerm("mcp", "write")).Put("/api/mcp/tokens/{id}", s.handleUpdateMcpToken)
+	pr.With(s.requirePerm("mcp", "write")).Delete("/api/mcp/tokens/{id}", s.handleDeleteMcpToken)
+	pr.With(s.requirePerm("mcp", "read")).Get("/api/mcp/logs", s.handleListMcpLogs)
+	pr.With(s.requirePerm("mcp", "write")).Delete("/api/mcp/logs", s.handleClearMcpLogs)
 }
 
 // ==================== Notification Channels ====================
@@ -878,8 +879,17 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
+	safeName := strings.Map(func(r rune) rune {
+		if r == '"' || r == '\\' || r == '/' || r == '\r' || r == '\n' || r < 0x20 {
+			return -1
+		}
+		return r
+	}, rec.Filename)
+	if safeName == "" {
+		safeName = "netpulse-backup.json"
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, rec.Filename))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -1204,6 +1214,16 @@ func (s *Server) handleMcpRPC(w http.ResponseWriter, r *http.Request) {
 			rawToken = strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
 		}
 	}
+	ip := clientIP(r)
+	if allowed, retry := s.guard.CheckRateLimit("mcp:"+ip, 60, 120); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		writeJSON(w, http.StatusTooManyRequests, mcp.RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &mcp.RPCError{Code: -32005, Message: "rate limit exceeded"},
+		})
+		return
+	}
+
 	tok, err := s.mcp.AuthenticateToken(rawToken)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, mcp.RPCResponse{
@@ -1222,15 +1242,21 @@ func (s *Server) handleMcpRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trimmed := strings.TrimSpace(string(rawBody))
-	ip := clientIP(r)
 
-	// Support JSON-RPC 2.0 batch requests as well as single requests
+	// Support JSON-RPC 2.0 batch requests (capped at 50 items) as well as single requests
 	if strings.HasPrefix(trimmed, "[") {
 		var batch []mcp.RPCRequest
 		if err := json.Unmarshal(rawBody, &batch); err != nil {
 			writeJSON(w, http.StatusBadRequest, mcp.RPCResponse{
 				JSONRPC: "2.0",
 				Error:   &mcp.RPCError{Code: -32700, Message: "parse error"},
+			})
+			return
+		}
+		if len(batch) == 0 || len(batch) > 50 {
+			writeJSON(w, http.StatusBadRequest, mcp.RPCResponse{
+				JSONRPC: "2.0",
+				Error:   &mcp.RPCError{Code: -32600, Message: "batch request must contain between 1 and 50 items"},
 			})
 			return
 		}

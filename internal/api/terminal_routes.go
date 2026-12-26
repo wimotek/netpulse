@@ -35,19 +35,19 @@ func isSameOriginWS(r *http.Request) bool {
 }
 
 func (s *Server) registerTerminalRoutes(r chi.Router) {
-	r.Get("/api/terminal/profiles", s.handleListSshProfiles)
-	r.Post("/api/terminal/profiles", s.handleCreateSshProfile)
-	r.Put("/api/terminal/profiles/{id}", s.handleUpdateSshProfile)
-	r.Delete("/api/terminal/profiles/{id}", s.handleDeleteSshProfile)
-	r.Post("/api/terminal/profiles/import-host/{hostId}", s.handleImportHostSshProfile)
-	r.Post("/api/terminal/profiles/{id}/test", s.handleTestSavedSshProfile)
-	r.Post("/api/terminal/test", s.handleTestAdhocSsh)
+	r.With(s.requirePerm("terminal", "read")).Get("/api/terminal/profiles", s.handleListSshProfiles)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/profiles", s.handleCreateSshProfile)
+	r.With(s.requirePerm("terminal", "write")).Put("/api/terminal/profiles/{id}", s.handleUpdateSshProfile)
+	r.With(s.requirePerm("terminal", "write")).Delete("/api/terminal/profiles/{id}", s.handleDeleteSshProfile)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/profiles/import-host/{hostId}", s.handleImportHostSshProfile)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/profiles/{id}/test", s.handleTestSavedSshProfile)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/test", s.handleTestAdhocSsh)
 
-	r.Get("/api/terminal/sessions", s.handleListTerminalSessions)
-	r.Post("/api/terminal/sessions", s.handleCreateTerminalSession)
-	r.Post("/api/terminal/sessions/{id}/reconnect", s.handleReconnectTerminalSession)
-	r.Delete("/api/terminal/sessions/{id}", s.handleDeleteTerminalSession)
-	r.Post("/api/terminal/ws-ticket", s.handleCreateTerminalWsTicket)
+	r.With(s.requirePerm("terminal", "read")).Get("/api/terminal/sessions", s.handleListTerminalSessions)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/sessions", s.handleCreateTerminalSession)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/sessions/{id}/reconnect", s.handleReconnectTerminalSession)
+	r.With(s.requirePerm("terminal", "write")).Delete("/api/terminal/sessions/{id}", s.handleDeleteTerminalSession)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/ws-ticket", s.handleCreateTerminalWsTicket)
 }
 
 // handleTerminalWS upgrades authenticated /ws/terminal connections over HTTP (ws://) or HTTPS (wss://).
@@ -61,10 +61,40 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	sessionID := strings.TrimSpace(q.Get("sessionId"))
 	ticket := strings.TrimSpace(q.Get("ticket"))
 
-	// Validate session cookie and burn single-use ticket if supplied
+	// Validate session cookie (with terminal write RBAC) and burn single-use ticket if supplied
 	cookieAuthed := false
+	cookieForbidden := false
 	if c, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-		_, cookieAuthed = s.store.ValidateSession(strings.TrimSpace(c.Value))
+		rawTok := strings.TrimSpace(c.Value)
+		if unescaped, uErr := url.QueryUnescape(rawTok); uErr == nil && strings.TrimSpace(unescaped) != "" {
+			rawTok = strings.TrimSpace(unescaped)
+		}
+		if sess, ok := s.store.ValidateSession(rawTok); ok {
+			uid := sess.UserID
+			role := sess.Role
+			active := true
+			if uid == "" && role == "" {
+				uid = "admin"
+				role = "admin"
+			} else if uid != "admin" {
+				lu, exists := s.store.GetLocalUser(uid)
+				if !exists || !lu.IsEnabled() {
+					active = false
+				} else {
+					role = nonEmpty(lu.Role, "viewer")
+				}
+			} else if role == "" {
+				role = "admin"
+			}
+			if active {
+				perms := s.store.GetUserPermissions(uid, role)
+				if hasModulePerm(role, perms, "terminal", "write") {
+					cookieAuthed = true
+				} else {
+					cookieForbidden = true
+				}
+			}
+		}
 	}
 	ticketAuthed := false
 	if ticket != "" {
@@ -72,6 +102,10 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !cookieAuthed && !ticketAuthed {
+		if cookieForbidden {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}

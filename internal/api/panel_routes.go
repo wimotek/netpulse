@@ -11,129 +11,130 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/wimotek/netpulse/internal/crypto"
 	"github.com/wimotek/netpulse/internal/panel"
 	"github.com/wimotek/netpulse/internal/scheduler"
 	"github.com/wimotek/netpulse/internal/store"
 )
 
 func (s *Server) registerPanelRoutes(r chi.Router) {
-	// Nodes & System Metrics
+	// Nodes & System Metrics (nodes list is needed by global header switcher for any authenticated user)
 	r.Get("/api/panel/nodes", s.handlePanelNodes)
-	r.Get("/api/panel/system", s.handlePanelSystem)
+	r.With(s.requirePerm("overview", "read")).Get("/api/panel/system", s.handlePanelSystem)
 
 	// Docker Containers, Prefs & Batch Operations
-	r.Get("/api/panel/docker/containers", s.handlePanelListContainers)
-	r.Post("/api/panel/docker/containers", s.handlePanelCreateContainer)
-	r.Get("/api/panel/docker/containers/prefs", s.handlePanelGetContainerPrefs)
-	r.Put("/api/panel/docker/containers/prefs", s.handlePanelPutContainerPrefs)
-	r.Get("/api/panel/docker/containers/auto-update-config", s.handlePanelGetAutoUpdateConfig)
-	r.Put("/api/panel/docker/containers/auto-update-config", s.handlePanelPutAutoUpdateConfig)
-	r.Post("/api/panel/docker/containers/check-updates", s.handlePanelCheckContainerUpdates)
-	r.Post("/api/panel/docker/containers/batch", s.handlePanelBatchContainers)
-	r.Post("/api/panel/docker/containers/{id}/{action}", s.handlePanelContainerAction)
-	r.Get("/api/panel/docker/containers/{id}/logs", s.handlePanelContainerLogs)
-	r.Get("/api/panel/docker/containers/{id}/inspect", s.handlePanelContainerInspect)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers", s.handlePanelListContainers)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers", s.handlePanelCreateContainer)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers/prefs", s.handlePanelGetContainerPrefs)
+	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/containers/prefs", s.handlePanelPutContainerPrefs)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers/auto-update-config", s.handlePanelGetAutoUpdateConfig)
+	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/containers/auto-update-config", s.handlePanelPutAutoUpdateConfig)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers/check-updates", s.handlePanelCheckContainerUpdates)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers/batch", s.handlePanelBatchContainers)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers/{id}/{action}", s.handlePanelContainerAction)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers/{id}/logs", s.handlePanelContainerLogs)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers/{id}/inspect", s.handlePanelContainerInspect)
 
 	// Docker Images, Volumes & Networks
-	r.Get("/api/panel/docker/images", s.handlePanelListImages)
-	r.Post("/api/panel/docker/images/pull", s.handlePanelPullImage)
-	r.Delete("/api/panel/docker/images/{id}", s.handlePanelRemoveImage)
-	r.Get("/api/panel/docker/volumes", s.handlePanelListVolumes)
-	r.Get("/api/panel/docker/networks", s.handlePanelListNetworks)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/images", s.handlePanelListImages)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/images/pull", s.handlePanelPullImage)
+	r.With(s.requirePerm("containers", "write")).Delete("/api/panel/docker/images/{id}", s.handlePanelRemoveImage)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/volumes", s.handlePanelListVolumes)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/networks", s.handlePanelListNetworks)
 
 	// Docker Repositories, Custom Compose Templates & Daemon Settings
-	r.Get("/api/panel/docker/repos", s.handlePanelListRepos)
-	r.Post("/api/panel/docker/repos", s.handlePanelSaveRepo)
-	r.Put("/api/panel/docker/repos/{id}", s.handlePanelSaveRepo)
-	r.Delete("/api/panel/docker/repos/{id}", s.handlePanelDeleteRepo)
-	r.Post("/api/panel/docker/repos/{id}/test", s.handlePanelTestRepo)
-	r.Get("/api/panel/docker/templates", s.handlePanelListTemplates)
-	r.Post("/api/panel/docker/templates", s.handlePanelSaveTemplate)
-	r.Put("/api/panel/docker/templates/{id}", s.handlePanelSaveTemplate)
-	r.Delete("/api/panel/docker/templates/{id}", s.handlePanelDeleteTemplate)
-	r.Get("/api/panel/docker/settings", s.handlePanelGetDockerSettings)
-	r.Put("/api/panel/docker/settings", s.handlePanelPutDockerSettings)
-	r.Post("/api/panel/docker/service/{action}", s.handlePanelDockerServiceAction)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/repos", s.handlePanelListRepos)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/repos", s.handlePanelSaveRepo)
+	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/repos/{id}", s.handlePanelSaveRepo)
+	r.With(s.requirePerm("containers", "write")).Delete("/api/panel/docker/repos/{id}", s.handlePanelDeleteRepo)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/repos/{id}/test", s.handlePanelTestRepo)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/templates", s.handlePanelListTemplates)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/templates", s.handlePanelSaveTemplate)
+	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/templates/{id}", s.handlePanelSaveTemplate)
+	r.With(s.requirePerm("containers", "write")).Delete("/api/panel/docker/templates/{id}", s.handlePanelDeleteTemplate)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/settings", s.handlePanelGetDockerSettings)
+	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/settings", s.handlePanelPutDockerSettings)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/service/{action}", s.handlePanelDockerServiceAction)
 
 	// Compose Stacks
-	r.Get("/api/panel/stacks", s.handlePanelListStacks)
-	r.Post("/api/panel/stacks", s.handlePanelSaveStack)
-	r.Post("/api/panel/stacks/{id}/{action}", s.handlePanelStackAction)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/stacks", s.handlePanelListStacks)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/stacks", s.handlePanelSaveStack)
+	r.With(s.requirePerm("containers", "write")).Post("/api/panel/stacks/{id}/{action}", s.handlePanelStackAction)
 
 	// File Manager
-	r.Get("/api/panel/files", s.handlePanelListFiles)
-	r.Get("/api/panel/files/content", s.handlePanelReadFile)
-	r.Put("/api/panel/files/content", s.handlePanelWriteFile)
-	r.Get("/api/panel/files/download", s.handlePanelDownloadFile)
-	r.Post("/api/panel/files/mkdir", s.handlePanelMkdir)
-	r.Post("/api/panel/files/rename", s.handlePanelRenameFile)
-	r.Post("/api/panel/files/upload", s.handlePanelUploadFile)
-	r.Delete("/api/panel/files", s.handlePanelDeleteFile)
+	r.With(s.requirePerm("files", "read")).Get("/api/panel/files", s.handlePanelListFiles)
+	r.With(s.requirePerm("files", "read")).Get("/api/panel/files/content", s.handlePanelReadFile)
+	r.With(s.requirePerm("files", "write")).Put("/api/panel/files/content", s.handlePanelWriteFile)
+	r.With(s.requirePerm("files", "read")).Get("/api/panel/files/download", s.handlePanelDownloadFile)
+	r.With(s.requirePerm("files", "write")).Post("/api/panel/files/mkdir", s.handlePanelMkdir)
+	r.With(s.requirePerm("files", "write")).Post("/api/panel/files/rename", s.handlePanelRenameFile)
+	r.With(s.requirePerm("files", "write")).Post("/api/panel/files/upload", s.handlePanelUploadFile)
+	r.With(s.requirePerm("files", "write")).Delete("/api/panel/files", s.handlePanelDeleteFile)
 
 	// Services, Listening Ports & Firewall
-	r.Get("/api/panel/services", s.handlePanelServices)
-	r.Post("/api/panel/services/{name}/{action}", s.handlePanelServiceAction)
-	r.Get("/api/panel/firewall", s.handlePanelFirewall)
-	r.Post("/api/panel/firewall/toggle", s.handlePanelFirewallToggle)
-	r.Post("/api/panel/firewall/rules", s.handlePanelFirewallAddRule)
-	r.Post("/api/panel/firewall/rules/delete", s.handlePanelFirewallDeleteRule)
-	r.Delete("/api/panel/firewall/rules", s.handlePanelFirewallDeleteRule)
-	r.Post("/api/panel/firewall/reload", s.handlePanelFirewallReload)
+	r.With(s.requirePerm("services", "read")).Get("/api/panel/services", s.handlePanelServices)
+	r.With(s.requirePerm("services", "write")).Post("/api/panel/services/{name}/{action}", s.handlePanelServiceAction)
+	r.With(s.requirePerm("services", "read")).Get("/api/panel/firewall", s.handlePanelFirewall)
+	r.With(s.requirePerm("services", "write")).Post("/api/panel/firewall/toggle", s.handlePanelFirewallToggle)
+	r.With(s.requirePerm("services", "write")).Post("/api/panel/firewall/rules", s.handlePanelFirewallAddRule)
+	r.With(s.requirePerm("services", "write")).Post("/api/panel/firewall/rules/delete", s.handlePanelFirewallDeleteRule)
+	r.With(s.requirePerm("services", "write")).Delete("/api/panel/firewall/rules", s.handlePanelFirewallDeleteRule)
+	r.With(s.requirePerm("services", "write")).Post("/api/panel/firewall/reload", s.handlePanelFirewallReload)
 
 	// Unified OpenResty, Websites & App Store
-	r.Get("/api/panel/openresty", s.handlePanelGetOpenResty)
-	r.Post("/api/panel/openresty/init", s.handlePanelInitOpenResty)
-	r.Post("/api/panel/openresty/reload", s.handlePanelReloadOpenResty)
-	r.Get("/api/panel/openresty/stream", s.handlePanelGetStreamSni)
-	r.Put("/api/panel/openresty/stream", s.handlePanelSaveStreamSni)
-	r.Get("/api/panel/websites", s.handlePanelListWebsites)
-	r.Get("/api/panel/websites/all", s.handlePanelListAllWebsites)
-	r.Post("/api/panel/websites", s.handlePanelSaveWebsite)
-	r.Post("/api/panel/websites/{id}/toggle", s.handlePanelToggleWebsite)
-	r.Delete("/api/panel/websites/{id}", s.handlePanelDeleteWebsite)
-	r.Get("/api/panel/appstore", s.handlePanelAppStore)
-	r.Get("/api/panel/appstore/settings", s.handlePanelGetAppStoreSettings)
-	r.Put("/api/panel/appstore/settings", s.handlePanelSaveAppStoreSettings)
-	r.Post("/api/panel/appstore/sync", s.handlePanelSyncAppStore)
-	r.Post("/api/panel/appstore/sync-local", s.handlePanelSyncLocalAppStore)
-	r.Post("/api/panel/appstore/install", s.handlePanelInstallApp)
-	r.Post("/api/panel/appstore/upgrade", s.handlePanelUpgradeApp)
-	r.Post("/api/panel/appstore/uninstall", s.handlePanelUninstallApp)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/openresty", s.handlePanelGetOpenResty)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/openresty/init", s.handlePanelInitOpenResty)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/openresty/reload", s.handlePanelReloadOpenResty)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/openresty/stream", s.handlePanelGetStreamSni)
+	r.With(s.requirePerm("websites", "write")).Put("/api/panel/openresty/stream", s.handlePanelSaveStreamSni)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites", s.handlePanelListWebsites)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/all", s.handlePanelListAllWebsites)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites", s.handlePanelSaveWebsite)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/toggle", s.handlePanelToggleWebsite)
+	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}", s.handlePanelDeleteWebsite)
+	r.With(s.requirePerm("appstore", "read")).Get("/api/panel/appstore", s.handlePanelAppStore)
+	r.With(s.requirePerm("appstore", "read")).Get("/api/panel/appstore/settings", s.handlePanelGetAppStoreSettings)
+	r.With(s.requirePerm("appstore", "write")).Put("/api/panel/appstore/settings", s.handlePanelSaveAppStoreSettings)
+	r.With(s.requirePerm("appstore", "write")).Post("/api/panel/appstore/sync", s.handlePanelSyncAppStore)
+	r.With(s.requirePerm("appstore", "write")).Post("/api/panel/appstore/sync-local", s.handlePanelSyncLocalAppStore)
+	r.With(s.requirePerm("appstore", "write")).Post("/api/panel/appstore/install", s.handlePanelInstallApp)
+	r.With(s.requirePerm("appstore", "write")).Post("/api/panel/appstore/upgrade", s.handlePanelUpgradeApp)
+	r.With(s.requirePerm("appstore", "write")).Post("/api/panel/appstore/uninstall", s.handlePanelUninstallApp)
 
 	// Multi-language Runtime Environments (PHP / Java / Node.js / Go / Python / .NET)
-	r.Get("/api/panel/runtimes", s.handlePanelListRuntimes)
-	r.Get("/api/panel/runtimes/extensions", s.handlePanelRuntimeExtensions)
-	r.Post("/api/panel/runtimes", s.handlePanelCreateRuntime)
-	r.Post("/api/panel/runtimes/clean-cache", s.handlePanelCleanRuntimeCache)
-	r.Post("/api/panel/runtimes/{id}/{action}", s.handlePanelRuntimeAction)
-	r.Delete("/api/panel/runtimes/{id}", s.handlePanelDeleteRuntime)
+	r.With(s.requirePerm("runtimes", "read")).Get("/api/panel/runtimes", s.handlePanelListRuntimes)
+	r.With(s.requirePerm("runtimes", "read")).Get("/api/panel/runtimes/extensions", s.handlePanelRuntimeExtensions)
+	r.With(s.requirePerm("runtimes", "write")).Post("/api/panel/runtimes", s.handlePanelCreateRuntime)
+	r.With(s.requirePerm("runtimes", "write")).Post("/api/panel/runtimes/clean-cache", s.handlePanelCleanRuntimeCache)
+	r.With(s.requirePerm("runtimes", "write")).Post("/api/panel/runtimes/{id}/{action}", s.handlePanelRuntimeAction)
+	r.With(s.requirePerm("runtimes", "write")).Delete("/api/panel/runtimes/{id}", s.handlePanelDeleteRuntime)
 
 	// Enterprise SSL & ACME Certificate Management
-	r.Get("/api/panel/ssl/accounts", s.handleSslListAccounts)
-	r.Post("/api/panel/ssl/accounts", s.handleSslCreateAccount)
-	r.Delete("/api/panel/ssl/accounts/{id}", s.handleSslDeleteAccount)
-	r.Get("/api/panel/ssl/certificates", s.handleSslListCertificates)
-	r.Get("/api/panel/ssl/certificates/{id}/pem", s.handleSslExportPem)
-	r.Post("/api/panel/ssl/certificates/acme", s.handleSslIssueAcme)
-	r.Post("/api/panel/ssl/certificates/upload", s.handleSslUploadCert)
-	r.Post("/api/panel/ssl/certificates/self-signed", s.handleSslSelfSigned)
-	r.Post("/api/panel/ssl/certificates/{id}/renew", s.handleSslRenewCert)
-	r.Post("/api/panel/ssl/certificates/{id}/deploy", s.handleSslDeployCert)
-	r.Patch("/api/panel/ssl/certificates/{id}", s.handleSslUpdateCert)
-	r.Delete("/api/panel/ssl/certificates/{id}", s.handleSslDeleteCert)
-	r.Post("/api/panel/ssl/scan", s.handleSslScanNode)
+	r.With(s.requirePerm("ssl", "read")).Get("/api/panel/ssl/accounts", s.handleSslListAccounts)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/accounts", s.handleSslCreateAccount)
+	r.With(s.requirePerm("ssl", "write")).Delete("/api/panel/ssl/accounts/{id}", s.handleSslDeleteAccount)
+	r.With(s.requirePerm("ssl", "read")).Get("/api/panel/ssl/certificates", s.handleSslListCertificates)
+	r.With(s.requirePerm("ssl", "write")).Get("/api/panel/ssl/certificates/{id}/pem", s.handleSslExportPem)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/acme", s.handleSslIssueAcme)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/upload", s.handleSslUploadCert)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/self-signed", s.handleSslSelfSigned)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/{id}/renew", s.handleSslRenewCert)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/{id}/deploy", s.handleSslDeployCert)
+	r.With(s.requirePerm("ssl", "write")).Patch("/api/panel/ssl/certificates/{id}", s.handleSslUpdateCert)
+	r.With(s.requirePerm("ssl", "write")).Delete("/api/panel/ssl/certificates/{id}", s.handleSslDeleteCert)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/scan", s.handleSslScanNode)
 
 	// Database Management (MySQL / MariaDB / PostgreSQL / Redis / SQLite / MongoDB)
-	r.Get("/api/panel/databases", s.handleDbList)
-	r.Get("/api/panel/databases/discover", s.handleDbDiscover)
-	r.Post("/api/panel/databases", s.handleDbCreate)
-	r.Put("/api/panel/databases/{id}", s.handleDbUpdate)
-	r.Delete("/api/panel/databases/{id}", s.handleDbDelete)
-	r.Post("/api/panel/databases/{id}/test", s.handleDbTest)
-	r.Get("/api/panel/databases/{id}/schemas", s.handleDbListSchemas)
-	r.Post("/api/panel/databases/{id}/schemas", s.handleDbCreateSchema)
-	r.Post("/api/panel/databases/{id}/query", s.handleDbQuery)
-	r.Post("/api/panel/databases/{id}/backup", s.handleDbBackup)
+	r.With(s.requirePerm("databases", "read")).Get("/api/panel/databases", s.handleDbList)
+	r.With(s.requirePerm("databases", "read")).Get("/api/panel/databases/discover", s.handleDbDiscover)
+	r.With(s.requirePerm("databases", "write")).Post("/api/panel/databases", s.handleDbCreate)
+	r.With(s.requirePerm("databases", "write")).Put("/api/panel/databases/{id}", s.handleDbUpdate)
+	r.With(s.requirePerm("databases", "write")).Delete("/api/panel/databases/{id}", s.handleDbDelete)
+	r.With(s.requirePerm("databases", "write")).Post("/api/panel/databases/{id}/test", s.handleDbTest)
+	r.With(s.requirePerm("databases", "read")).Get("/api/panel/databases/{id}/schemas", s.handleDbListSchemas)
+	r.With(s.requirePerm("databases", "write")).Post("/api/panel/databases/{id}/schemas", s.handleDbCreateSchema)
+	r.With(s.requirePerm("databases", "write")).Post("/api/panel/databases/{id}/query", s.handleDbQuery)
+	r.With(s.requirePerm("databases", "write")).Post("/api/panel/databases/{id}/backup", s.handleDbBackup)
 }
 
 func resolveNodeID(r *http.Request, bodyNodeID string) string {
@@ -507,9 +508,21 @@ func (s *Server) handlePanelTestRepo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "仓库不存在"})
 		return
 	}
-	client := &http.Client{Timeout: 6 * time.Second}
-	probeURL := strings.TrimRight(repo.URL, "/") + "/v2/"
-	resp, err := client.Get(probeURL)
+	probeURL := strings.TrimRight(strings.TrimSpace(repo.URL), "/") + "/v2/"
+	parsedProbe, parseErr := url.Parse(probeURL)
+	if parseErr != nil || (parsedProbe.Scheme != "http" && parsedProbe.Scheme != "https") || parsedProbe.Hostname() == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的镜像仓库地址，仅支持 http/https"})
+		return
+	}
+	client := crypto.NewSafeHTTPClient(6*time.Second, true)
+	req, reqErr := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
+	var resp *http.Response
+	var err error
+	if reqErr != nil {
+		err = reqErr
+	} else {
+		resp, err = client.Do(req)
+	}
 	status := "online"
 	message := "仓库端点可达"
 	if err != nil {

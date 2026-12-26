@@ -1073,7 +1073,11 @@ func (s *Store) CreateSessionForUser(userID, username, email, role, ip, method s
 	now := time.Now().UnixMilli()
 	timeoutMs := int64(max(10, s.state.Security.SessionTimeoutMinutes)) * 60_000
 	if role == "" {
-		role = "admin"
+		if userID == "admin" {
+			role = "admin"
+		} else {
+			role = "viewer"
+		}
 	}
 	rec := SessionRecord{
 		Token:       crypto.GenerateToken(36),

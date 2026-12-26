@@ -1,4 +1,28 @@
-const TOKEN_STORAGE_KEY = 'netpulse_session_token';
+const LEGACY_TOKEN_STORAGE_KEY = 'netpulse_session_token';
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+// Keep session bearer token in module memory only; page-reload persistence relies on HttpOnly session cookies.
+let memoryAuthToken = '';
+
+type AuthExpiredListener = (reason: string) => void;
+const authExpiredListeners = new Set<AuthExpiredListener>();
+
+export function subscribeAuthExpired(listener: AuthExpiredListener): () => void {
+  authExpiredListeners.add(listener);
+  return () => {
+    authExpiredListeners.delete(listener);
+  };
+}
+
+function notifyAuthExpired(reason: string): void {
+  for (const listener of authExpiredListeners) {
+    try {
+      listener(reason);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -14,32 +38,33 @@ export class ApiError extends Error {
 }
 
 export function getStoredToken(): string {
-  try {
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+  return memoryAuthToken;
 }
 
 export function setStoredToken(token: string | null): void {
+  memoryAuthToken = token ? token.trim() : '';
+  // Purge any legacy token previously saved in sessionStorage
   try {
-    if (token) {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
+    sessionStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
   } catch {
     // ignore storage failures
   }
 }
 
+export interface ApiRequestOptions extends RequestInit {
+  timeoutMs?: number;
+  skipAuthExpiredNotify?: boolean;
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
-  options: RequestInit = {}
+  options: ApiRequestOptions = {}
 ): Promise<T> {
-  const headers = new Headers(options.headers || {});
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, skipAuthExpiredNotify = false, signal: externalSignal, ...fetchOptions } = options;
+
+  const headers = new Headers(fetchOptions.headers || {});
   headers.set('X-Requested-With', 'NetPlus');
-  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+  if (fetchOptions.body && !(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   const token = getStoredToken();
@@ -47,11 +72,45 @@ export async function apiRequest<T = unknown>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  if (timeoutMs > 0) {
+    timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...fetchOptions,
+      headers,
+      credentials: 'include',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, '请求超时，请检查节点连通性或稍后重试', 'REQUEST_TIMEOUT');
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(0, '请求已取消', 'REQUEST_ABORTED');
+    }
+    throw new ApiError(0, '无法连接到控制面服务，请检查网络状态', 'NETWORK_ERROR');
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
 
   const text = await res.text();
   let data: Record<string, unknown> = {};
@@ -69,6 +128,12 @@ export async function apiRequest<T = unknown>(
       (typeof data.message === 'string' && data.message) ||
       (typeof data.error === 'string' && data.error) ||
       `请求失败 (${res.status})`;
+
+    if (res.status === 401 && !skipAuthExpiredNotify && !path.startsWith('/api/auth/')) {
+      setStoredToken(null);
+      notifyAuthExpired(msg);
+    }
+
     throw new ApiError(res.status, msg, code, data);
   }
 
