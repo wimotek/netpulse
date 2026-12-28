@@ -266,7 +266,7 @@ func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.
 			return
 		}
 		hasNewSecret := body.Secret != nil && strings.TrimSpace(*body.Secret) != ""
-		if !hasNewSecret && strings.TrimSpace(ch.SecretEncrypted) == "" {
+		if !hasNewSecret && strings.TrimSpace(ch.EncryptedSecret) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写 Push SendKey"})
 			return
 		}
