@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   Folder,
   FileText,
@@ -93,6 +94,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
   onFilePathConsumed,
   compact = false,
 }) => {
+  const { confirm, confirmDialog } = useConfirm();
   const [currentPath, setCurrentPath] = useState(
     initialPath || (initialFilePath ? parentPath(initialFilePath) : '/opt/netpulse/data/openresty')
   );
@@ -339,7 +341,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
   };
 
   const handleDelete = async (entry: FileEntryItem) => {
-    if (!window.confirm(`确认删除 ${entry.isDir ? '目录' : '文件'} ${entry.path}？此操作不可恢复。`)) return;
+    if (!(await confirm(`确认删除 ${entry.isDir ? '目录' : '文件'} ${entry.path}？此操作不可恢复。`))) return;
     try {
       await apiRequest(
         `/api/panel/files?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(entry.path)}`,
@@ -828,6 +830,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
           </form>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

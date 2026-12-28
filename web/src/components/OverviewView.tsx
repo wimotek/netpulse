@@ -107,7 +107,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="w-full space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">运行总览</h2>
@@ -144,7 +144,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       />
 
       {/* Host Live Resource Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <button
           type="button"
           onClick={() => onNavigate('services')}
@@ -210,7 +210,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <h3 className="text-sm font-semibold">快捷入口</h3>
           <span className="text-xs text-slate-400">高频运维功能一键直达</span>
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
           {shortcuts.map(({ title, desc, icon: Icon, action }) => (
             <button
               key={title}

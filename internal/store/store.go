@@ -2,6 +2,7 @@ package store
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -276,17 +277,21 @@ type AdminInitSummary struct {
 	GeneratedInitial string
 }
 
-// Store provides thread-safe atomic persistence for state.json, sessions.json, and size-capped audit.ndjson.
+// Store provides thread-safe atomic persistence backed by SQLite3 WAL, MySQL, or legacy atomic JSON files.
 type Store struct {
-	mu          sync.RWMutex
-	crypto      *crypto.Manager
-	dataDir     string
-	statePath   string
-	sessionPath string
-	auditPath   string
-	state       AppState
-	sessions    map[string]SessionRecord
-	adminInit   AdminInitSummary
+	mu               sync.RWMutex
+	crypto           *crypto.Manager
+	dataDir          string
+	statePath        string
+	sessionPath      string
+	auditPath        string
+	dbCfg            DBConfig
+	sql              *sqlBackend
+	lastSnapshotAt   string
+	lastSnapshotFile string
+	state            AppState
+	sessions         map[string]SessionRecord
+	adminInit        AdminInitSummary
 }
 
 func defaultSecurityConfig(maxAuditBytes int64) SecurityConfig {
@@ -308,11 +313,17 @@ func defaultSecurityConfig(maxAuditBytes int64) SecurityConfig {
 	}
 }
 
-// Open initializes the store from dataDir, seeding initial admin credentials if absent.
+// Open initializes the store from dataDir using DB_DRIVER/DB_DSN env vars (default sqlite WAL).
 func Open(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *crypto.Manager) (*Store, error) {
+	return OpenWithConfig(dataDir, envAdminUser, envAdminPass, maxAuditBytes, cm, DefaultDBConfigFromEnv(dataDir))
+}
+
+// OpenWithConfig initializes the store with explicit dual-mode DB configuration (sqlite | mysql | json).
+func OpenWithConfig(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *crypto.Manager, dbCfg DBConfig) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
+	dbCfg = normalizeDBConfig(dataDir, dbCfg)
 
 	s := &Store{
 		crypto:      cm,
@@ -320,6 +331,7 @@ func Open(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *c
 		statePath:   filepath.Join(dataDir, "state.json"),
 		sessionPath: filepath.Join(dataDir, "sessions.json"),
 		auditPath:   filepath.Join(dataDir, "audit.ndjson"),
+		dbCfg:       dbCfg,
 		state: AppState{
 			Security:        defaultSecurityConfig(maxAuditBytes),
 			DnsProviders:    []StoredDnsProvider{},
@@ -369,27 +381,208 @@ func Open(dataDir, envAdminUser, envAdminPass string, maxAuditBytes int64, cm *c
 		sessions: make(map[string]SessionRecord),
 	}
 
+	if dbCfg.Driver == DriverSQLite || dbCfg.Driver == DriverMySQL {
+		backend, err := openSQLBackend(dataDir, dbCfg)
+		if err != nil {
+			return nil, err
+		}
+		s.sql = backend
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_, _ = backend.migrateLegacyJSON(ctx, s.statePath, s.sessionPath, s.auditPath)
+		cancel()
+	}
+
 	if err := s.loadState(maxAuditBytes); err != nil {
+		if s.sql != nil {
+			_ = s.sql.Close()
+		}
 		return nil, err
 	}
 	s.loadSessions()
 	if err := s.ensureAdmin(envAdminUser, envAdminPass); err != nil {
+		if s.sql != nil {
+			_ = s.sql.Close()
+		}
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Store) loadState(maxAuditBytes int64) error {
-	raw, err := os.ReadFile(s.statePath)
+// Close releases underlying SQLite/MySQL connection pools cleanly.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	b := s.sql
+	s.mu.Unlock()
+	if b != nil {
+		return b.Close()
+	}
+	return nil
+}
+
+// DBDriver returns the active control-plane database driver (sqlite | mysql | json).
+func (s *Store) DBDriver() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.dbCfg.Driver == "" {
+		return DriverJSON
+	}
+	return s.dbCfg.Driver
+}
+
+// DBConfig returns a copy of the active database configuration.
+func (s *Store) DBConfig() DBConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dbCfg
+}
+
+// DatabaseStatus returns live control-plane database status and snapshot list without exposing credentials.
+func (s *Store) DatabaseStatus() DBStatus {
+	s.mu.RLock()
+	cfg := s.dbCfg
+	b := s.sql
+	lastSnapAt := s.lastSnapshotAt
+	lastSnapFile := s.lastSnapshotFile
+	s.mu.RUnlock()
+
+	snaps := listDatabaseSnapshots(cfg.BackupDir)
+	if lastSnapAt == "" && len(snaps) > 0 {
+		lastSnapAt = snaps[0].CreatedAt
+		lastSnapFile = snaps[0].Filename
+	}
+
+	st := DBStatus{
+		Driver:               cfg.Driver,
+		Mode:                 "dual-mode",
+		Connected:            true,
+		JournalMode:          "atomic-json",
+		SchemaVersion:        currentSchemaVersion,
+		BackupEnabled:        cfg.BackupEnabled,
+		BackupDir:            cfg.BackupDir,
+		BackupIntervalHours:  cfg.BackupIntervalHours,
+		BackupRetentionCount: cfg.BackupRetentionCount,
+		BackupRetentionDays:  cfg.BackupRetentionDays,
+		LastSnapshotAt:       lastSnapAt,
+		LastSnapshotFile:     lastSnapFile,
+		SnapshotCount:        len(snaps),
+		Snapshots:            snaps,
+	}
+	if b != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		st.Target = b.displayTarget
+		st.JournalMode = b.journalMode
+		st.WritePoolMax = b.writePoolMax
+		st.ReadPoolMax = b.readPoolMax
+		if b.driver == DriverSQLite {
+			st.BusyTimeoutMs = defaultBusyTimeoutMs
+		}
+		st.MigratedFromJSON = b.migratedJSON
+		st.StateKeys, st.AuditCount, st.SessionCount = b.counts(ctx)
+		st.SizeBytes = b.fileSizeBytes(ctx)
+	} else {
+		st.Target = s.statePath
+		st.WritePoolMax = 1
+		st.ReadPoolMax = 1
+		s.mu.RLock()
+		st.StateKeys = len(s.buildStateMapLocked())
+		st.SessionCount = len(s.sessions)
+		audits := s.readAuditEntriesLocked()
+		st.AuditCount = len(audits)
+		s.mu.RUnlock()
+		if info, err := os.Stat(s.statePath); err == nil {
+			st.SizeBytes = info.Size()
+		}
+	}
+	return st
+}
+
+// CreateDatabaseSnapshot creates an online consistent snapshot and enforces dual retention (count + days).
+func (s *Store) CreateDatabaseSnapshot(ctx context.Context, keepCount, keepDays int) (DatabaseSnapshotInfo, error) {
+	s.mu.RLock()
+	cfg := s.dbCfg
+	b := s.sql
+	s.mu.RUnlock()
+
+	if keepCount <= 0 {
+		keepCount = cfg.BackupRetentionCount
+	}
+	if keepDays < 0 {
+		keepDays = cfg.BackupRetentionDays
+	}
+
+	var (
+		info DatabaseSnapshotInfo
+		err  error
+	)
+	if b != nil {
+		info, err = b.createOnlineSnapshot(ctx, cfg.BackupDir, keepCount, keepDays)
+	} else {
+		if mkErr := os.MkdirAll(cfg.BackupDir, 0o700); mkErr != nil {
+			return DatabaseSnapshotInfo{}, mkErr
+		}
+		now := time.Now().UTC()
+		filename := fmt.Sprintf("netpulse-json-%s-%s.json", now.Format("20060102-150405"), crypto.RandomHex(3))
+		fullPath, _ := filepath.Abs(filepath.Join(cfg.BackupDir, filename))
+		s.mu.RLock()
+		out := s.buildStateMapLocked()
+		s.mu.RUnlock()
+		buf, mErr := json.MarshalIndent(map[string]any{
+			"format":    "netpulse-db-snapshot-v1",
+			"driver":    DriverJSON,
+			"createdAt": now.Format(time.RFC3339),
+			"documents": out,
+		}, "", "  ")
+		if mErr != nil {
+			return DatabaseSnapshotInfo{}, mErr
+		}
+		if wErr := atomicWriteFile(fullPath, buf, 0o600); wErr != nil {
+			return DatabaseSnapshotInfo{}, wErr
+		}
+		pruneDatabaseSnapshots(cfg.BackupDir, keepCount, keepDays)
+		info = DatabaseSnapshotInfo{
+			Filename:  filename,
+			Path:      fullPath,
+			Driver:    DriverJSON,
+			SizeBytes: int64(len(buf)),
+			CreatedAt: now.Format(time.RFC3339),
+			Method:    "json_file_snapshot",
+		}
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		return DatabaseSnapshotInfo{}, err
+	}
+	s.mu.Lock()
+	s.lastSnapshotAt = info.CreatedAt
+	s.lastSnapshotFile = info.Filename
+	s.mu.Unlock()
+	return info, nil
+}
+
+func (s *Store) loadState(maxAuditBytes int64) error {
+	var all map[string]json.RawMessage
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		loaded, err := s.sql.loadStateMap(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("load state from %s: %w", s.sql.driver, err)
+		}
+		if len(loaded) == 0 {
 			return nil
 		}
-		return err
-	}
-	var all map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &all); err != nil {
-		return fmt.Errorf("parse state.json: %w", err)
+		all = loaded
+	} else {
+		raw, err := os.ReadFile(s.statePath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if err := json.Unmarshal(raw, &all); err != nil {
+			return fmt.Errorf("parse state.json: %w", err)
+		}
 	}
 	if v, ok := all["admin"]; ok {
 		var adm AdminCredentials
@@ -789,11 +982,41 @@ func (s *Store) buildStateMapLocked() map[string]any {
 
 func (s *Store) saveStateLocked() error {
 	out := s.buildStateMapLocked()
+	if s.sql != nil {
+		rawMap := make(map[string]json.RawMessage, len(out))
+		for k, v := range out {
+			if raw, ok := v.(json.RawMessage); ok {
+				rawMap[k] = raw
+				continue
+			}
+			buf, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			rawMap[k] = json.RawMessage(buf)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return s.sql.saveStateDiff(ctx, rawMap)
+	}
 	buf, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return err
 	}
 	return atomicWriteFile(s.statePath, buf, 0o600)
+}
+
+func (s *Store) saveRawStateMapLocked(rawMap map[string]json.RawMessage) error {
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return s.sql.saveStateDiff(ctx, rawMap)
+	}
+	reBytes, err := json.MarshalIndent(rawMap, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.statePath, reBytes, 0o600)
 }
 
 // DataDir returns the configured persistent data directory.
@@ -1058,6 +1281,11 @@ func (s *Store) ClearAllSessions() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions = make(map[string]SessionRecord)
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return s.sql.clearAllSessions(ctx)
+	}
 	return s.saveSessionsLocked()
 }
 
@@ -1091,7 +1319,13 @@ func (s *Store) CreateSessionForUser(userID, username, email, role, ip, method s
 		LoginMethod: method,
 	}
 	s.sessions[rec.Token] = rec
-	_ = s.saveSessionsLocked()
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.sql.upsertSession(ctx, rec)
+		cancel()
+	} else {
+		_ = s.saveSessionsLocked()
+	}
 	return rec
 }
 
@@ -1108,6 +1342,12 @@ func (s *Store) DeleteSessionsForUser(userID string) {
 			delete(s.sessions, tok)
 			changed = true
 		}
+	}
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.sql.deleteSessionsByUser(ctx, userID)
+		cancel()
+		return
 	}
 	if changed {
 		_ = s.saveSessionsLocked()
@@ -1128,7 +1368,13 @@ func (s *Store) ValidateSession(token string) (SessionRecord, bool) {
 	now := time.Now().UnixMilli()
 	if now > rec.ExpiresAt {
 		delete(s.sessions, token)
-		_ = s.saveSessionsLocked()
+		if s.sql != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.sql.deleteSession(ctx, token)
+			cancel()
+		} else {
+			_ = s.saveSessionsLocked()
+		}
 		return SessionRecord{}, false
 	}
 	timeoutMs := int64(max(10, s.state.Security.SessionTimeoutMinutes)) * 60_000
@@ -1136,7 +1382,13 @@ func (s *Store) ValidateSession(token string) (SessionRecord, bool) {
 	rec.ExpiresAt = now + timeoutMs
 	s.sessions[token] = rec
 	if shouldPersist {
-		_ = s.saveSessionsLocked()
+		if s.sql != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.sql.upsertSession(ctx, rec)
+			cancel()
+		} else {
+			_ = s.saveSessionsLocked()
+		}
 	}
 	return rec, true
 }
@@ -1147,11 +1399,26 @@ func (s *Store) DeleteSession(token string) {
 	defer s.mu.Unlock()
 	if _, ok := s.sessions[token]; ok {
 		delete(s.sessions, token)
-		_ = s.saveSessionsLocked()
+		if s.sql != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.sql.deleteSession(ctx, token)
+			cancel()
+		} else {
+			_ = s.saveSessionsLocked()
+		}
 	}
 }
 
 func (s *Store) loadSessions() {
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		loaded, err := s.sql.loadSessions(ctx)
+		cancel()
+		if err == nil {
+			s.sessions = loaded
+		}
+		return
+	}
 	raw, err := os.ReadFile(s.sessionPath)
 	if err != nil {
 		return
@@ -1169,6 +1436,11 @@ func (s *Store) loadSessions() {
 }
 
 func (s *Store) saveSessionsLocked() error {
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return s.sql.replaceSessions(ctx, s.sessions)
+	}
 	now := time.Now().UnixMilli()
 	list := make([]SessionRecord, 0, len(s.sessions))
 	for tok, rec := range s.sessions {
@@ -1185,7 +1457,7 @@ func (s *Store) saveSessionsLocked() error {
 	return atomicWriteFile(s.sessionPath, buf, 0o600)
 }
 
-// AppendAudit appends an audit event to audit.ndjson and enforces the configured size cap.
+// AppendAudit appends an audit event to the active storage engine and enforces the configured size cap.
 func (s *Store) AppendAudit(entry AuditLogEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1195,6 +1467,17 @@ func (s *Store) AppendAudit(entry AuditLogEntry) {
 	}
 	if entry.Timestamp == "" {
 		entry.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = s.sql.appendAudit(ctx, entry)
+		if pruned, _, _ := s.sql.enforceAuditCap(ctx, s.state.Security.MaxAuditSizeBytes); pruned {
+			s.state.AuditPruneCount++
+			s.state.LastPrunedAt = time.Now().UTC().Format(time.RFC3339)
+			_ = s.saveStateLocked()
+		}
+		cancel()
+		return
 	}
 	line, err := json.Marshal(entry)
 	if err != nil {
@@ -1215,6 +1498,22 @@ func (s *Store) ListAudit(limit int, category, severity, query string) ([]AuditL
 
 	if limit <= 0 || limit > 500 {
 		limit = 100
+	}
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		entries, total, approxBytes, err := s.sql.listAudit(ctx, limit, category, severity, query)
+		cancel()
+		if err != nil {
+			entries = []AuditLogEntry{}
+		}
+		stats := AuditStats{
+			FileSizeBytes: approxBytes,
+			MaxSizeBytes:  s.state.Security.MaxAuditSizeBytes,
+			TotalEntries:  total,
+			PruneCount:    s.state.AuditPruneCount,
+			LastPrunedAt:  s.state.LastPrunedAt,
+		}
+		return entries, stats
 	}
 	all := s.readAuditEntriesLocked()
 	stats := s.auditStatsLocked(len(all))
@@ -1240,10 +1539,16 @@ func (s *Store) ListAudit(limit int, category, severity, query string) ([]AuditL
 	return filtered, stats
 }
 
-// PurgeAudit clears audit.ndjson and records a fresh purge event.
+// PurgeAudit clears audit history and records a fresh purge event.
 func (s *Store) PurgeAudit(actor, ip string) {
 	s.mu.Lock()
-	_ = atomicWriteFile(s.auditPath, []byte{}, 0o600)
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = s.sql.purgeAudit(ctx)
+		cancel()
+	} else {
+		_ = atomicWriteFile(s.auditPath, []byte{}, 0o600)
+	}
 	s.mu.Unlock()
 
 	s.AppendAudit(AuditLogEntry{
@@ -1256,10 +1561,27 @@ func (s *Store) PurgeAudit(actor, ip string) {
 	})
 }
 
-// EnforceAuditCap manually enforces the audit file size ceiling.
+// EnforceAuditCap manually enforces the audit storage ceiling.
 func (s *Store) EnforceAuditCap() AuditStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sql != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		pruned, total, approxBytes := s.sql.enforceAuditCap(ctx, s.state.Security.MaxAuditSizeBytes)
+		cancel()
+		if pruned {
+			s.state.AuditPruneCount++
+			s.state.LastPrunedAt = time.Now().UTC().Format(time.RFC3339)
+			_ = s.saveStateLocked()
+		}
+		return AuditStats{
+			FileSizeBytes: approxBytes,
+			MaxSizeBytes:  s.state.Security.MaxAuditSizeBytes,
+			TotalEntries:  total,
+			PruneCount:    s.state.AuditPruneCount,
+			LastPrunedAt:  s.state.LastPrunedAt,
+		}
+	}
 	s.enforceAuditCapLocked()
 	return s.auditStatsLocked(len(s.readAuditEntriesLocked()))
 }

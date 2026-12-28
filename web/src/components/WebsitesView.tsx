@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -155,6 +156,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
   onOpenSharedPort443,
   onReloadOpenResty,
 }) => {
+  const { confirm, confirmDialog } = useConfirm();
   const [categoryTab, setCategoryTab] = useState<CategoryTabId>('all');
   const [groupFilter, setGroupFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -346,7 +348,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
   };
 
   const handleDeleteWebsite = async (site: PanelWebsite) => {
-    if (!window.confirm(`确认删除站点「${site.primaryDomain}」及其 Nginx 配置文件？`)) return;
+    if (!(await confirm(`确认删除站点「${site.primaryDomain}」及其 Nginx 配置文件？`))) return;
     setBusy(`del-site-${site.id}`);
     try {
       await apiRequest(`/api/panel/websites/${encodeURIComponent(site.id)}`, { method: 'DELETE' });
@@ -365,7 +367,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
       onNotify('info', '请先勾选需要操作的站点');
       return;
     }
-    if (batchAction === 'delete' && !window.confirm(`确认批量删除选中的 ${selectedIds.length} 个站点及其配置文件？`)) {
+    if (batchAction === 'delete' && !(await confirm(`确认批量删除选中的 ${selectedIds.length} 个站点及其配置文件？`))) {
       return;
     }
     setBusy('batch-site');
@@ -407,7 +409,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
   };
 
   const handleDeleteGroup = async (g: WebsiteGroup) => {
-    if (!window.confirm(`确认删除分组「${g.name}」？组内站点将移至默认分组。`)) return;
+    if (!(await confirm(`确认删除分组「${g.name}」？组内站点将移至默认分组。`))) return;
     setBusy(`del-grp-${g.id}`);
     try {
       await apiRequest(`/api/panel/website-groups/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
@@ -1244,6 +1246,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
           </div>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

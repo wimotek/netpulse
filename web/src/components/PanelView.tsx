@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   Server,
   Globe,
@@ -15,7 +16,6 @@ import {
   Upload,
   Sparkles,
   Download,
-  Send,
   Search,
   Play,
   HardDrive,
@@ -79,6 +79,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   onOpenPathInFiles,
   onOpenFloatingFiles,
 }) => {
+  const { confirm, confirmDialog } = useConfirm();
   const [tab, setTab] = useState<WebsiteTab>(mode || 'openresty');
   const [nginxTunerModal, setNginxTunerModal] = useState(false);
   const [sharedPort443Modal, setSharedPort443Modal] = useState(false);
@@ -160,7 +161,15 @@ export const PanelView: React.FC<PanelViewProps> = ({
   });
 
   // SSL Modals
+  const [sslError, setSslError] = useState<string | null>(null);
+  const [sslRefreshing, setSslRefreshing] = useState(false);
   const [acmeAcctModal, setAcmeAcctModal] = useState(false);
+  const [acmeAcctNotice, setAcmeAcctNotice] = useState<{
+    type: 'success' | 'error';
+    msg: string;
+    account?: AcmeAccountItem;
+  } | null>(null);
+  const [showAcmeCreateForm, setShowAcmeCreateForm] = useState(true);
   const [acmeAcctForm, setAcmeAcctForm] = useState({
     name: '',
     email: '',
@@ -173,6 +182,9 @@ export const PanelView: React.FC<PanelViewProps> = ({
   });
 
   const [issueAcmeModal, setIssueAcmeModal] = useState(false);
+  const [issueAcmeError, setIssueAcmeError] = useState('');
+  const [uploadCertError, setUploadCertError] = useState('');
+  const [selfSignedError, setSelfSignedError] = useState('');
   const [issueAcmeForm, setIssueAcmeForm] = useState({
     name: '',
     domainsRaw: '',
@@ -182,10 +194,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
     webrootNodeId: nodeId,
     webrootPath: '/opt/netpulse/data/openresty/sites',
     keyAlgorithm: 'ec-256',
-    autoRenew: true,
     renewBeforeDays: 30,
-    autoPushOnRenew: true,
-    remark: '',
   });
 
   const [uploadCertModal, setUploadCertModal] = useState(false);
@@ -193,7 +202,6 @@ export const PanelView: React.FC<PanelViewProps> = ({
     name: '',
     certPem: '',
     keyPem: '',
-    remark: '',
   });
 
   const [selfSignedModal, setSelfSignedModal] = useState(false);
@@ -202,15 +210,6 @@ export const PanelView: React.FC<PanelViewProps> = ({
     domainsRaw: '',
     keyAlgorithm: 'ec-256',
     days: 365,
-    remark: '',
-  });
-
-  const [deployCertTarget, setDeployCertTarget] = useState<SslCertificateItem | null>(null);
-  const [deployForm, setDeployForm] = useState({
-    kind: 'website' as 'website' | 'panel_https' | 'custom_path',
-    nodeId,
-    websiteId: '',
-    targetDir: '/etc/ssl/netpulse',
   });
 
   const [exportPemModal, setExportPemModal] = useState<{
@@ -285,10 +284,22 @@ export const PanelView: React.FC<PanelViewProps> = ({
         apiRequest<{ templates: AppStoreTemplate[] }>('/api/panel/appstore').catch(() => ({
           templates: [],
         })),
-        apiRequest<{ certificates: SslCertificateItem[] }>('/api/panel/ssl/certificates').catch(() => ({
-          certificates: [],
+        apiRequest<{ certificates: SslCertificateItem[] }>('/api/panel/ssl/certificates').then((r) => ({
+          ok: true as const,
+          certificates: Array.isArray(r.certificates) ? r.certificates : [],
+        })).catch((err) => ({
+          ok: false as const,
+          error: err instanceof Error ? err.message : '加载 SSL 证书列表失败',
+          certificates: [] as SslCertificateItem[],
         })),
-        apiRequest<{ accounts: AcmeAccountItem[] }>('/api/panel/ssl/accounts').catch(() => ({ accounts: [] })),
+        apiRequest<{ accounts: AcmeAccountItem[] }>('/api/panel/ssl/accounts').then((r) => ({
+          ok: true as const,
+          accounts: Array.isArray(r.accounts) ? r.accounts : [],
+        })).catch((err) => ({
+          ok: false as const,
+          error: err instanceof Error ? err.message : '加载 ACME 账号失败',
+          accounts: [] as AcmeAccountItem[],
+        })),
         apiRequest<{ databases: PanelDatabaseItem[] }>(`/api/panel/databases?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
           databases: [],
         })),
@@ -320,8 +331,15 @@ export const PanelView: React.FC<PanelViewProps> = ({
       setWebsiteGroups(grpRes.groups?.length ? grpRes.groups : [{ id: 'grp-default', name: '默认分组', color: '#6366f1' }]);
       setRuntimes(rtRes.runtimes || []);
       setAppTemplates(appRes.templates || []);
-      setCerts(certRes.certificates || []);
-      setAcmeAccounts(acmeRes.accounts || []);
+      if (certRes.ok) {
+        setCerts(certRes.certificates);
+        setSslError(null);
+      } else {
+        setSslError(certRes.error);
+      }
+      if (acmeRes.ok) {
+        setAcmeAccounts(acmeRes.accounts);
+      }
       setDatabases(dbRes.databases || []);
       setDnsProviders(Array.isArray(dnsRes) ? dnsRes : []);
     } catch (e: any) {
@@ -331,9 +349,35 @@ export const PanelView: React.FC<PanelViewProps> = ({
     }
   }, [nodeId]);
 
+  const refreshSslData = useCallback(async (silent = false) => {
+    if (!silent) setSslRefreshing(true);
+    try {
+      const [certRes, acmeRes] = await Promise.all([
+        apiRequest<{ certificates: SslCertificateItem[] }>('/api/panel/ssl/certificates'),
+        apiRequest<{ accounts: AcmeAccountItem[] }>('/api/panel/ssl/accounts'),
+      ]);
+      setCerts(Array.isArray(certRes.certificates) ? certRes.certificates : []);
+      setAcmeAccounts(Array.isArray(acmeRes.accounts) ? acmeRes.accounts : []);
+      setSslError(null);
+    } catch (e: any) {
+      setSslError(e?.message || '刷新 SSL 证书与 ACME 账号列表失败');
+      if (!silent) {
+        notify('error', e?.message || '刷新 SSL 列表失败');
+      }
+    } finally {
+      if (!silent) setSslRefreshing(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (tab === 'ssl') {
+      void refreshSslData(true);
+    }
+  }, [tab, refreshSslData]);
 
   // ==================== OpenResty & Websites ====================
 
@@ -583,7 +627,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   };
 
   const handleDeleteWebsite = async (site: PanelWebsite) => {
-    if (!window.confirm(`确认删除站点「${site.primaryDomain}」及其 Nginx 配置文件？`)) return;
+    if (!(await confirm(`确认删除站点「${site.primaryDomain}」及其 Nginx 配置文件？`))) return;
     setBusy(`del-site-${site.id}`);
     try {
       await apiRequest(`/api/panel/websites/${encodeURIComponent(site.id)}`, { method: 'DELETE' });
@@ -598,14 +642,77 @@ export const PanelView: React.FC<PanelViewProps> = ({
 
   // ==================== SSL & ACME ====================
 
+  const upsertCertLocal = (cert?: SslCertificateItem | null) => {
+    if (!cert || !cert.id) return;
+    setCerts((prev) => {
+      const idx = prev.findIndex((c) => c.id === cert.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = cert;
+        return next;
+      }
+      return [cert, ...prev];
+    });
+    setSslError(null);
+  };
+
+  const closeAcmeAcctModal = () => {
+    setAcmeAcctModal(false);
+    setAcmeAcctNotice(null);
+    setShowAcmeCreateForm(true);
+  };
+
+  const openAcmeAcctModal = () => {
+    setAcmeAcctNotice(null);
+    setShowAcmeCreateForm(true);
+    setAcmeAcctModal(true);
+  };
+
   const handleCreateAcmeAccount = async () => {
+    const email = acmeAcctForm.email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const msg = '请输入有效的 ACME 联系邮箱';
+      setAcmeAcctNotice({ type: 'error', msg });
+      notify('error', msg);
+      return;
+    }
+    if (acmeAcctForm.provider === 'custom' && !acmeAcctForm.directoryUrl.trim().startsWith('https://')) {
+      const msg = '自定义 ACME CA 必须提供有效的 https:// Directory URL';
+      setAcmeAcctNotice({ type: 'error', msg });
+      notify('error', msg);
+      return;
+    }
+
     setBusy('create-acme-acct');
+    setAcmeAcctNotice(null);
     try {
-      await apiRequest('/api/panel/ssl/accounts', {
+      const res = await apiRequest<{ account?: AcmeAccountItem }>('/api/panel/ssl/accounts', {
         method: 'POST',
-        body: JSON.stringify(acmeAcctForm),
+        body: JSON.stringify({
+          ...acmeAcctForm,
+          email,
+          directoryUrl: acmeAcctForm.directoryUrl.trim(),
+          eabKid: acmeAcctForm.eabKid.trim(),
+          eabHmacKey: acmeAcctForm.eabHmacKey.trim(),
+        }),
       });
-      notify('success', 'ACME 账号已创建');
+      const created = res?.account;
+      if (created) {
+        setAcmeAccounts((prev) => {
+          const base = created.isDefault ? prev.map((a) => ({ ...a, isDefault: false })) : prev;
+          return [...base.filter((a) => a.id !== created.id), created];
+        });
+        setIssueAcmeForm((prev) => ({
+          ...prev,
+          acmeAccountId: created.isDefault || !prev.acmeAccountId ? created.id : prev.acmeAccountId,
+        }));
+      }
+      const successMsg = created?.lastError
+        ? `ACME 账号「${created.email}」已保存，但 acme.sh 注册提示异常：${created.lastError}`
+        : `ACME 账号「${created?.email || email}」注册成功，已可关闭窗口或立即申请 SSL 证书`;
+      notify('success', successMsg);
+      setAcmeAcctNotice({ type: 'success', msg: successMsg, account: created });
+      setShowAcmeCreateForm(false);
       setAcmeAcctForm({
         name: '',
         email: '',
@@ -616,23 +723,28 @@ export const PanelView: React.FC<PanelViewProps> = ({
         eabHmacKey: '',
         isDefault: false,
       });
-      await loadData();
+      await refreshSslData(true);
     } catch (e: any) {
-      notify('error', e?.message || '创建 ACME 账号失败');
+      const msg = e?.message || '创建 ACME 账号失败';
+      setAcmeAcctNotice({ type: 'error', msg });
+      notify('error', msg);
     } finally {
       setBusy(null);
     }
   };
 
   const handleDeleteAcmeAccount = async (acc: AcmeAccountItem) => {
-    if (!window.confirm(`确认删除 ACME 账号「${acc.email}」？`)) return;
+    if (!(await confirm(`确认删除 ACME 账号「${acc.email}」？`))) return;
     setBusy(`del-acme-${acc.id}`);
     try {
       await apiRequest(`/api/panel/ssl/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
+      setAcmeAccounts((prev) => prev.filter((a) => a.id !== acc.id));
       notify('success', '已删除 ACME 账号');
-      await loadData();
+      await refreshSslData(true);
     } catch (e: any) {
-      notify('error', e?.message || '删除失败');
+      const msg = e?.message || '删除失败';
+      setAcmeAcctNotice({ type: 'error', msg });
+      notify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -643,9 +755,14 @@ export const PanelView: React.FC<PanelViewProps> = ({
       .split(/[\n,\s;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    if (domains.length === 0) {
+      setIssueAcmeError('请填写至少一个有效域名（如 example.com）');
+      return;
+    }
     setBusy('issue-acme');
+    setIssueAcmeError('');
     try {
-      await apiRequest('/api/panel/ssl/certificates/acme', {
+      const res = await apiRequest<{ certificate?: SslCertificateItem }>('/api/panel/ssl/certificates/acme', {
         method: 'POST',
         body: JSON.stringify({
           name: issueAcmeForm.name.trim(),
@@ -656,36 +773,49 @@ export const PanelView: React.FC<PanelViewProps> = ({
           webrootNodeId: issueAcmeForm.challengeType === 'http' ? issueAcmeForm.webrootNodeId : '',
           webrootPath: issueAcmeForm.challengeType === 'http' ? issueAcmeForm.webrootPath : '',
           keyAlgorithm: issueAcmeForm.keyAlgorithm,
-          autoRenew: issueAcmeForm.autoRenew,
+          autoRenew: true,
           renewBeforeDays: Number(issueAcmeForm.renewBeforeDays) || 30,
-          autoPushOnRenew: issueAcmeForm.autoPushOnRenew,
-          remark: issueAcmeForm.remark.trim(),
+          autoPushOnRenew: true,
         }),
       });
-      notify('success', 'ACME 证书签发成功');
+      upsertCertLocal(res?.certificate);
+      notify('success', `ACME 证书 ${res?.certificate?.primaryDomain || domains[0]} 签发成功`);
       setIssueAcmeModal(false);
-      await loadData();
+      setIssueAcmeForm((prev) => ({ ...prev, name: '', domainsRaw: '' }));
+      await refreshSslData(true);
     } catch (e: any) {
-      notify('error', e?.message || 'ACME 签发失败');
-      await loadData();
+      const maybeCert = e?.payload?.certificate as SslCertificateItem | undefined;
+      if (maybeCert) upsertCertLocal(maybeCert);
+      const msg = e?.message || 'ACME 签发失败';
+      setIssueAcmeError(msg);
+      notify('error', msg);
+      await refreshSslData(true);
     } finally {
       setBusy(null);
     }
   };
 
   const handleUploadCert = async () => {
+    if (!uploadCertForm.certPem.trim() || !uploadCertForm.keyPem.trim()) {
+      setUploadCertError('请填写 Fullchain 证书 PEM 和私钥 PEM');
+      return;
+    }
     setBusy('upload-cert');
+    setUploadCertError('');
     try {
-      await apiRequest('/api/panel/ssl/certificates/upload', {
+      const res = await apiRequest<{ certificate?: SslCertificateItem }>('/api/panel/ssl/certificates/upload', {
         method: 'POST',
         body: JSON.stringify(uploadCertForm),
       });
+      upsertCertLocal(res?.certificate);
       notify('success', '自定义 PEM 证书已上传并加密存储');
       setUploadCertModal(false);
-      setUploadCertForm({ name: '', certPem: '', keyPem: '', remark: '' });
-      await loadData();
+      setUploadCertForm({ name: '', certPem: '', keyPem: '' });
+      await refreshSslData(true);
     } catch (e: any) {
-      notify('error', e?.message || '上传证书失败');
+      const msg = e?.message || '上传证书失败';
+      setUploadCertError(msg);
+      notify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -696,23 +826,31 @@ export const PanelView: React.FC<PanelViewProps> = ({
       .split(/[\n,\s;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    if (domains.length === 0) {
+      setSelfSignedError('请填写至少一个域名或 IP 地址');
+      return;
+    }
     setBusy('self-signed');
+    setSelfSignedError('');
     try {
-      await apiRequest('/api/panel/ssl/certificates/self-signed', {
+      const res = await apiRequest<{ certificate?: SslCertificateItem }>('/api/panel/ssl/certificates/self-signed', {
         method: 'POST',
         body: JSON.stringify({
           name: selfSignedForm.name.trim(),
           domains,
           keyAlgorithm: selfSignedForm.keyAlgorithm,
           days: Number(selfSignedForm.days) || 365,
-          remark: selfSignedForm.remark.trim(),
         }),
       });
+      upsertCertLocal(res?.certificate);
       notify('success', '自签名 X.509 证书生成成功');
       setSelfSignedModal(false);
-      await loadData();
+      setSelfSignedForm((prev) => ({ ...prev, name: '', domainsRaw: '' }));
+      await refreshSslData(true);
     } catch (e: any) {
-      notify('error', e?.message || '生成失败');
+      const msg = e?.message || '生成失败';
+      setSelfSignedError(msg);
+      notify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -721,51 +859,18 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const handleRenewCert = async (cert: SslCertificateItem) => {
     setBusy(`renew-${cert.id}`);
     try {
-      await apiRequest(`/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}/renew`, {
-        method: 'POST',
-        body: JSON.stringify({ force: true }),
-      });
-      notify('success', `证书 ${cert.primaryDomain} 续签成功`);
-      await loadData();
-    } catch (e: any) {
-      notify('error', e?.message || '续签失败');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleToggleAutoRenew = async (cert: SslCertificateItem) => {
-    setBusy(`patch-cert-${cert.id}`);
-    try {
-      await apiRequest(`/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ autoRenew: !cert.autoRenew }),
-      });
-      notify('success', `${cert.primaryDomain} 自动续签已${!cert.autoRenew ? '开启' : '关闭'}`);
-      await loadData();
-    } catch (e: any) {
-      notify('error', e?.message || '更新失败');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleDeployCert = async () => {
-    if (!deployCertTarget) return;
-    setBusy('deploy-cert');
-    try {
-      const res = await apiRequest<{ message?: string }>(
-        `/api/panel/ssl/certificates/${encodeURIComponent(deployCertTarget.id)}/deploy`,
+      const res = await apiRequest<{ certificate?: SslCertificateItem }>(
+        `/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}/renew`,
         {
           method: 'POST',
-          body: JSON.stringify(deployForm),
+          body: JSON.stringify({ force: true }),
         }
       );
-      notify('success', res.message || '证书部署成功');
-      setDeployCertTarget(null);
-      await loadData();
+      if (res?.certificate) upsertCertLocal(res.certificate);
+      notify('success', `证书 ${cert.primaryDomain} 续签成功`);
+      await refreshSslData(true);
     } catch (e: any) {
-      notify('error', e?.message || '证书部署失败');
+      notify('error', e?.message || '续签失败');
     } finally {
       setBusy(null);
     }
@@ -786,12 +891,13 @@ export const PanelView: React.FC<PanelViewProps> = ({
   };
 
   const handleDeleteCert = async (cert: SslCertificateItem) => {
-    if (!window.confirm(`确认删除托管证书「${cert.primaryDomain || cert.name}」？`)) return;
+    if (!(await confirm(`确认删除托管证书「${cert.primaryDomain || cert.name}」？`))) return;
     setBusy(`del-cert-${cert.id}`);
     try {
       await apiRequest(`/api/panel/ssl/certificates/${encodeURIComponent(cert.id)}`, { method: 'DELETE' });
+      setCerts((prev) => prev.filter((c) => c.id !== cert.id));
       notify('success', '证书已删除');
-      await loadData();
+      await refreshSslData(true);
     } catch (e: any) {
       notify('error', e?.message || '删除失败');
     } finally {
@@ -802,12 +908,13 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const handleScanNodeCerts = async () => {
     setBusy('scan-ssl');
     try {
-      const res = await apiRequest<{ found?: any[]; importedCount?: number }>('/api/panel/ssl/scan', {
+      const res = await apiRequest<{ found?: any[]; discovered?: any[]; importedCount?: number; message?: string }>('/api/panel/ssl/scan', {
         method: 'POST',
         body: JSON.stringify({ nodeId, autoImport: true }),
       });
-      notify('success', `节点扫描完成：发现 ${res.found?.length || 0} 张证书，自动纳管 ${res.importedCount || 0} 张`);
-      await loadData();
+      const count = res.found?.length ?? res.discovered?.length ?? 0;
+      notify('success', res.message || `节点扫描完成：发现 ${count} 张证书，自动纳管 ${res.importedCount || 0} 张`);
+      await refreshSslData(true);
     } catch (e: any) {
       notify('error', e?.message || '扫描节点证书失败');
     } finally {
@@ -930,7 +1037,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   };
 
   const handleDeleteDb = async (db: PanelDatabaseItem) => {
-    if (!window.confirm(`确认移除数据库纳管记录「${db.name}」？（不会删除实际数据）`)) return;
+    if (!(await confirm(`确认移除数据库纳管记录「${db.name}」？（不会删除实际数据）`))) return;
     setBusy(`del-db-${db.id}`);
     try {
       await apiRequest(`/api/panel/databases/${encodeURIComponent(db.id)}`, { method: 'DELETE' });
@@ -1174,11 +1281,19 @@ export const PanelView: React.FC<PanelViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => setAcmeAcctModal(true)}
+                onClick={openAcmeAcctModal}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <KeyRound className="w-3.5 h-3.5" />
                 ACME 账号 ({acmeAccounts.length})
+              </button>
+              <button
+                onClick={() => void refreshSslData(false)}
+                disabled={sslRefreshing || loading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${sslRefreshing || loading ? 'animate-spin' : ''}`} />
+                刷新列表
               </button>
               <button
                 onClick={handleScanNodeCerts}
@@ -1191,22 +1306,29 @@ export const PanelView: React.FC<PanelViewProps> = ({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => setSelfSignedModal(true)}
+                onClick={() => {
+                  setSelfSignedError('');
+                  setSelfSignedModal(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <Sparkles className="w-3.5 h-3.5" /> 自签名证书
               </button>
               <button
-                onClick={() => setUploadCertModal(true)}
+                onClick={() => {
+                  setUploadCertError('');
+                  setUploadCertModal(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <Upload className="w-3.5 h-3.5" /> 上传 PEM
               </button>
               <button
                 onClick={() => {
+                  setIssueAcmeError('');
                   setIssueAcmeForm((prev) => ({
                     ...prev,
-                    acmeAccountId: prev.acmeAccountId || acmeAccounts[0]?.id || '',
+                    acmeAccountId: prev.acmeAccountId || acmeAccounts.find((a) => a.isDefault)?.id || acmeAccounts[0]?.id || '',
                     dnsProviderId: prev.dnsProviderId || dnsProviders[0]?.id || '',
                     webrootNodeId: nodeId,
                   }));
@@ -1219,13 +1341,62 @@ export const PanelView: React.FC<PanelViewProps> = ({
             </div>
           </div>
 
+          {sslError && (
+            <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+              <span>{sslError}</span>
+              <button
+                onClick={() => void refreshSslData(false)}
+                className="px-2.5 py-1 rounded-md border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 font-medium"
+              >
+                重试刷新
+              </button>
+            </div>
+          )}
+
           {certs.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
-              <Shield className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">暂无托管 SSL 证书</p>
-              <p className="text-xs text-slate-500 mt-1">
-                支持复用 DNS 服务商凭据自动完成 ACME DNS-01 泛域名签发、纯 Go 自签名或上传 PEM，并一键部署到 OpenResty / 面板 HTTPS
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-10 sm:p-12 text-center space-y-3">
+              <Shield className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                {sslError ? '暂无法获取托管 SSL 证书列表' : '暂无托管 SSL 证书'}
               </p>
+              <p className="text-xs text-slate-500 max-w-xl mx-auto leading-relaxed">
+                {acmeAccounts.length > 0
+                  ? `已注册 ${acmeAccounts.length} 个 ACME 账号（账号本身不会自动生成证书）。请点击「申请 ACME 证书」开始签发，或通过自签名 / 上传 PEM 添加证书。`
+                  : '支持复用 DNS 服务商凭据自动完成 ACME DNS-01 泛域名签发、纯 Go 自签名或上传 PEM，并一键部署到 OpenResty / 面板 HTTPS'}
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                {acmeAccounts.length === 0 ? (
+                  <button
+                    onClick={openAcmeAcctModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" /> 先注册 ACME 账号
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setIssueAcmeError('');
+                      setIssueAcmeForm((prev) => ({
+                        ...prev,
+                        acmeAccountId: prev.acmeAccountId || acmeAccounts.find((a) => a.isDefault)?.id || acmeAccounts[0]?.id || '',
+                        dnsProviderId: prev.dnsProviderId || dnsProviders[0]?.id || '',
+                        webrootNodeId: nodeId,
+                      }));
+                      setIssueAcmeModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 立即申请 ACME 证书
+                  </button>
+                )}
+                <button
+                  onClick={() => void refreshSslData(false)}
+                  disabled={sslRefreshing}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${sslRefreshing ? 'animate-spin' : ''}`} /> 刷新列表
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3">
@@ -1264,32 +1435,12 @@ export const PanelView: React.FC<PanelViewProps> = ({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
-                        onClick={() => {
-                          setDeployCertTarget(cert);
-                          setDeployForm({
-                            kind: 'website',
-                            nodeId,
-                            websiteId: allWebsites[0]?.id || '',
-                            targetDir: '/etc/ssl/netpulse',
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-indigo-600 text-white hover:bg-indigo-500"
-                      >
-                        <Send className="w-3 h-3" /> 部署推送
-                      </button>
-                      <button
                         onClick={() => handleRenewCert(cert)}
                         disabled={busy === `renew-${cert.id}`}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
                       >
                         <RefreshCw className={`w-3 h-3 ${busy === `renew-${cert.id}` ? 'animate-spin' : ''}`} />
                         续签
-                      </button>
-                      <button
-                        onClick={() => handleToggleAutoRenew(cert)}
-                        className="px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
-                      >
-                        自动续签: {cert.autoRenew ? '开' : '关'}
                       </button>
                       <button
                         onClick={() => handleExportPem(cert)}
@@ -1305,23 +1456,19 @@ export const PanelView: React.FC<PanelViewProps> = ({
                       </button>
                     </div>
                   </div>
-                  {cert.deployments && cert.deployments.length > 0 && (
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-500">
-                      <span>已部署目标:</span>
-                      {cert.deployments.map((d) => (
-                        <span key={d.id} className="text-slate-700 dark:text-slate-300">
-                          {d.kind === 'website'
-                            ? `站点 ${d.websiteDomain || d.websiteId}`
-                            : d.kind === 'panel_https'
-                            ? '面板 HTTPS'
-                            : `${d.nodeId}:${d.targetDir}`}
-                        </span>
-                      ))}
-                    </div>
-                  )}
                   {cert.lastError && (
-                    <div className="text-xs font-mono text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 rounded px-2.5 py-1.5">
-                      {cert.lastError}
+                    <div className="text-xs font-mono text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 rounded px-2.5 py-1.5 space-y-1.5">
+                      <div>{cert.lastError}</div>
+                      {cert.status === 'failed' && cert.lastLog && (
+                        <details className="pt-1 border-t border-rose-200/70 dark:border-rose-900/60">
+                          <summary className="cursor-pointer select-none text-[11px] font-sans text-rose-700 dark:text-rose-300 hover:underline">
+                            查看失败日志
+                          </summary>
+                          <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed text-rose-800 dark:text-rose-200 bg-white/70 dark:bg-slate-950/50 rounded p-2">
+                            {cert.lastLog}
+                          </pre>
+                        </details>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1988,116 +2135,222 @@ export const PanelView: React.FC<PanelViewProps> = ({
 
       {/* ==================== MODAL: ACME ACCOUNTS ==================== */}
       {acmeAcctModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[85vh] flex flex-col text-xs">
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={closeAcmeAcctModal}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[85vh] flex flex-col text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">ACME CA 账号管理</h3>
-              <button onClick={() => setAcmeAcctModal(false)} className="text-slate-400">
+              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                ACME CA 账号管理 ({acmeAccounts.length})
+              </h3>
+              <button
+                onClick={closeAcmeAcctModal}
+                aria-label="关闭窗口"
+                className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="p-5 space-y-4 overflow-y-auto flex-1">
-              {acmeAccounts.length > 0 && (
-                <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
-                  {acmeAccounts.map((acc) => (
-                    <div key={acc.id} className="flex items-center justify-between px-3.5 py-2.5">
-                      <div>
-                        <div className="font-medium text-slate-900 dark:text-white">
-                          {acc.name} {acc.isDefault && <span className="text-indigo-600 dark:text-indigo-400">(默认)</span>}
-                        </div>
-                        <div className="font-mono text-slate-500">
-                          {acc.provider} · {acc.email} · {acc.keyAlgorithm}
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => handleDeleteAcmeAccount(acc)}
-                        className="text-rose-600 dark:text-rose-400 hover:underline"
-                      >
-                        删除
-                      </button>
+              {acmeAcctNotice && acmeAcctNotice.type === 'success' && (
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/30 p-4 space-y-3">
+                  <div className="flex items-start gap-2.5 text-emerald-800 dark:text-emerald-200">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-semibold text-xs">ACME 账号注册成功</div>
+                      <p className="text-xs leading-relaxed break-words">{acmeAcctNotice.msg}</p>
                     </div>
-                  ))}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      onClick={() => {
+                        setAcmeAcctNotice(null);
+                        setShowAcmeCreateForm(true);
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      继续新增账号
+                    </button>
+                    <button
+                      onClick={closeAcmeAcctModal}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 font-medium"
+                    >
+                      关闭窗口
+                    </button>
+                    <button
+                      onClick={() => {
+                        const targetId = acmeAcctNotice.account?.id || acmeAccounts.find((a) => a.isDefault)?.id || acmeAccounts[0]?.id || '';
+                        closeAcmeAcctModal();
+                        setIssueAcmeError('');
+                        setIssueAcmeForm((prev) => ({
+                          ...prev,
+                          acmeAccountId: targetId,
+                          dnsProviderId: prev.dnsProviderId || dnsProviders[0]?.id || '',
+                          webrootNodeId: nodeId,
+                        }));
+                        setIssueAcmeModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 font-medium"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> 立即申请 ACME 证书
+                    </button>
+                  </div>
                 </div>
               )}
 
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
-                <div className="font-semibold text-slate-900 dark:text-white">新增 ACME 账号</div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-500 mb-1">联系邮箱</label>
-                    <input
-                      value={acmeAcctForm.email}
-                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, email: e.target.value })}
-                      placeholder="admin@example.com"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
+              {acmeAcctNotice && acmeAcctNotice.type === 'error' && (
+                <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 flex items-start gap-2 text-rose-700 dark:text-rose-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{acmeAcctNotice.msg}</span>
+                </div>
+              )}
+
+              {acmeAccounts.length > 0 && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
+                  {acmeAccounts.map((acc) => {
+                    const legacyAcc = acc as AcmeAccountItem & { ca?: string; keyType?: string };
+                    return (
+                      <div key={acc.id} className="flex items-start justify-between gap-3 px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                            <span>{acc.name || `${acc.provider || legacyAcc.ca || 'acme'} (${acc.email})`}</span>
+                            {acc.isDefault && <span className="text-indigo-600 dark:text-indigo-400">(默认)</span>}
+                            <span
+                              className={`text-[11px] font-mono ${
+                                acc.status === 'pending' || acc.lastError
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              ● {acc.status || 'active'}
+                            </span>
+                          </div>
+                          <div className="font-mono text-slate-500 mt-0.5 break-all">
+                            {acc.provider || legacyAcc.ca || 'letsencrypt'} · {acc.email} · {acc.keyAlgorithm || legacyAcc.keyType || 'ec-256'}
+                          </div>
+                          {acc.lastError && (
+                            <div className="mt-1 text-[11px] font-mono text-amber-600 dark:text-amber-400 break-words">
+                              {acc.lastError}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => handleDeleteAcmeAccount(acc)}
+                          disabled={busy === `del-acme-${acc.id}`}
+                          className="text-rose-600 dark:text-rose-400 hover:underline shrink-0 disabled:opacity-50"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {showAcmeCreateForm ? (
+                <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
+                  <div className="font-semibold text-slate-900 dark:text-white">新增 ACME 账号</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-500 mb-1">联系邮箱</label>
+                      <input
+                        value={acmeAcctForm.email}
+                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, email: e.target.value })}
+                        placeholder="admin@example.com"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-500 mb-1">CA 服务商</label>
+                      <select
+                        value={acmeAcctForm.provider}
+                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, provider: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="letsencrypt">Let&apos;s Encrypt</option>
+                        <option value="zerossl">ZeroSSL (自动获取 EAB 或手动填写)</option>
+                        <option value="google">Google Trust Services (需 EAB)</option>
+                        <option value="buypass">Buypass</option>
+                        <option value="letsencrypt_staging">Let&apos;s Encrypt Staging</option>
+                        <option value="custom">自定义 ACME Directory</option>
+                      </select>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">CA 服务商</label>
-                    <select
-                      value={acmeAcctForm.provider}
-                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, provider: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  {acmeAcctForm.provider === 'zerossl' && (
+                    <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-[11px] text-blue-800 dark:text-blue-200 leading-relaxed">
+                      ZeroSSL 支持仅填邮箱自动获取免费 EAB 凭据（留空下方 EAB 字段即可）；如已在 ZeroSSL 控制台生成了专用 EAB，也可手动填入。
+                    </div>
+                  )}
+                  {acmeAcctForm.provider === 'custom' && (
+                    <div>
+                      <label className="block text-slate-500 mb-1">Directory URL</label>
+                      <input
+                        value={acmeAcctForm.directoryUrl}
+                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, directoryUrl: e.target.value })}
+                        placeholder="https://..."
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                      />
+                    </div>
+                  )}
+                  {(acmeAcctForm.provider === 'zerossl' || acmeAcctForm.provider === 'google') && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-500 mb-1">
+                          EAB KID {acmeAcctForm.provider === 'zerossl' ? '(选填，留空自动获取)' : ''}
+                        </label>
+                        <input
+                          value={acmeAcctForm.eabKid}
+                          onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, eabKid: e.target.value })}
+                          placeholder={acmeAcctForm.provider === 'zerossl' ? '留空自动申请 ZeroSSL EAB' : ''}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-500 mb-1">
+                          EAB HMAC Key {acmeAcctForm.provider === 'zerossl' ? '(选填，留空自动获取)' : ''}
+                        </label>
+                        <input
+                          type="password"
+                          value={acmeAcctForm.eabHmacKey}
+                          onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, eabHmacKey: e.target.value })}
+                          placeholder={acmeAcctForm.provider === 'zerossl' ? '留空自动申请 ZeroSSL EAB' : ''}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={acmeAcctForm.isDefault}
+                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, isDefault: e.target.checked })}
+                      />
+                      设为默认 ACME 账号
+                    </label>
+                    <button
+                      onClick={handleCreateAcmeAccount}
+                      disabled={busy === 'create-acme-acct'}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60"
                     >
-                      <option value="letsencrypt">Let&apos;s Encrypt</option>
-                      <option value="zerossl">ZeroSSL (需 EAB)</option>
-                      <option value="google">Google Trust Services (需 EAB)</option>
-                      <option value="buypass">Buypass</option>
-                      <option value="letsencrypt_staging">Let&apos;s Encrypt Staging</option>
-                      <option value="custom">自定义 ACME Directory</option>
-                    </select>
+                      {busy === 'create-acme-acct' && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                      {busy === 'create-acme-acct' ? '正在注册...' : '注册并保存'}
+                    </button>
                   </div>
                 </div>
-                {acmeAcctForm.provider === 'custom' && (
-                  <div>
-                    <label className="block text-slate-500 mb-1">Directory URL</label>
-                    <input
-                      value={acmeAcctForm.directoryUrl}
-                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, directoryUrl: e.target.value })}
-                      placeholder="https://..."
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                    />
-                  </div>
-                )}
-                {(acmeAcctForm.provider === 'zerossl' || acmeAcctForm.provider === 'google') && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-slate-500 mb-1">EAB KID</label>
-                      <input
-                        value={acmeAcctForm.eabKid}
-                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, eabKid: e.target.value })}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-500 mb-1">EAB HMAC Key</label>
-                      <input
-                        type="password"
-                        value={acmeAcctForm.eabHmacKey}
-                        onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, eabHmacKey: e.target.value })}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                      />
-                    </div>
-                  </div>
-                )}
-                <div className="flex items-center justify-between">
-                  <label className="inline-flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={acmeAcctForm.isDefault}
-                      onChange={(e) => setAcmeAcctForm({ ...acmeAcctForm, isDefault: e.target.checked })}
-                    />
-                    设为默认 ACME 账号
-                  </label>
-                  <button
-                    onClick={handleCreateAcmeAccount}
-                    disabled={busy === 'create-acme-acct'}
-                    className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
-                  >
-                    注册并保存
-                  </button>
-                </div>
-              </div>
+              ) : null}
+            </div>
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 rounded-b-xl">
+              <button
+                onClick={closeAcmeAcctModal}
+                className="px-4 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium"
+              >
+                关闭
+              </button>
             </div>
           </div>
         </div>
@@ -2109,9 +2362,17 @@ export const PanelView: React.FC<PanelViewProps> = ({
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-sm text-slate-900 dark:text-white">申请 ACME 免费证书</h3>
-              <button onClick={() => setIssueAcmeModal(false)} className="text-slate-400">
+              <button onClick={() => setIssueAcmeModal(false)} className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
+            </div>
+            {issueAcmeError && (
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-rose-700 dark:text-rose-300">
+                {issueAcmeError}
+              </div>
+            )}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              签发后的证书会统一保存在「证书夹」中，不绑定死单个网站。在网站 SSL 设置或 NetPulse HTTPS 设置中选择该证书时，将自动关联并同步，续签后也会自动更新。
             </div>
             <div>
               <label className="block text-slate-500 mb-1">域名列表（支持 *.example.com 泛域名，每行或逗号分隔）</label>
@@ -2123,9 +2384,22 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-slate-500 mb-1">ACME 账号</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-500">ACME 账号（CA 服务商）</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIssueAcmeModal(false);
+                      setAcmeAcctForm((prev) => ({ ...prev, provider: 'zerossl' }));
+                      openAcmeAcctModal();
+                    }}
+                    className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    + 添加 ZeroSSL
+                  </button>
+                </div>
                 <select
                   value={issueAcmeForm.acmeAccountId}
                   onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, acmeAccountId: e.target.value })}
@@ -2134,13 +2408,13 @@ export const PanelView: React.FC<PanelViewProps> = ({
                   <option value="">使用默认账号</option>
                   {acmeAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.provider})
+                      {a.name || a.email} ({a.provider || 'letsencrypt'})
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-slate-500 mb-1">验证方式</label>
+                <label className="block text-slate-500 mb-1">所有权验证方式</label>
                 <select
                   value={issueAcmeForm.challengeType}
                   onChange={(e) =>
@@ -2148,8 +2422,8 @@ export const PanelView: React.FC<PanelViewProps> = ({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
-                  <option value="dns">DNS-01 API 自动验证 (支持泛域名)</option>
-                  <option value="http">HTTP-01 Webroot 文件验证</option>
+                  <option value="dns">DNS-01 API 自动验证 (推荐，支持泛域名)</option>
+                  <option value="http">HTTP-01 文件验证 (需开放 80 端口)</option>
                 </select>
               </div>
             </div>
@@ -2170,16 +2444,63 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 </select>
               </div>
             ) : (
-              <div>
-                <label className="block text-slate-500 mb-1">Webroot 路径</label>
-                <input
-                  value={issueAcmeForm.webrootPath}
-                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, webrootPath: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                />
+              <div className="space-y-2 rounded-lg border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3">
+                <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                  <strong>什么是 HTTP-01 验证目录 (Webroot)？</strong> 仅用于在签发/续签时临时写入{' '}
+                  <code className="font-mono">/.well-known/acme-challenge/</code> 验证文件，<strong>不是证书存放路径</strong>。证书仍保存在「证书夹」中，可后续推送至任意网站或目录。
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-slate-500 mb-1">验证所在节点</label>
+                    <select
+                      value={issueAcmeForm.webrootNodeId}
+                      onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, webrootNodeId: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      {nodes.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 mb-1">快速填入网站目录（可选）</label>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const site = allWebsites.find((w) => w.id === e.target.value);
+                        if (site) {
+                          setIssueAcmeForm((prev) => ({
+                            ...prev,
+                            webrootNodeId: site.nodeId || prev.webrootNodeId,
+                            webrootPath: `/opt/netpulse/data/openresty/sites/${site.primaryDomain}`,
+                          }));
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="">不限网站，手动填写路径</option>
+                      {allWebsites.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.primaryDomain} ({w.nodeId})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">验证文件目录路径 (Webroot)</label>
+                  <input
+                    value={issueAcmeForm.webrootPath}
+                    onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, webrootPath: e.target.value })}
+                    placeholder="/opt/netpulse/data/openresty/sites"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-500 mb-1">密钥算法</label>
                 <select
@@ -2203,24 +2524,6 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 />
               </div>
             </div>
-            <div className="flex items-center gap-4">
-              <label className="inline-flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={issueAcmeForm.autoRenew}
-                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, autoRenew: e.target.checked })}
-                />
-                到期前自动续签
-              </label>
-              <label className="inline-flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={issueAcmeForm.autoPushOnRenew}
-                  onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, autoPushOnRenew: e.target.checked })}
-                />
-                续签后自动推送至部署目标
-              </label>
-            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 onClick={() => setIssueAcmeModal(false)}
@@ -2231,9 +2534,10 @@ export const PanelView: React.FC<PanelViewProps> = ({
               <button
                 onClick={handleIssueAcme}
                 disabled={busy === 'issue-acme'}
-                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60"
               >
-                立即签发
+                {busy === 'issue-acme' && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                {busy === 'issue-acme' ? '正在签发...' : '立即签发'}
               </button>
             </div>
           </div>
@@ -2246,12 +2550,17 @@ export const PanelView: React.FC<PanelViewProps> = ({
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-sm text-slate-900 dark:text-white">上传自定义 PEM 证书</h3>
-              <button onClick={() => setUploadCertModal(false)} className="text-slate-400">
+              <button onClick={() => setUploadCertModal(false)} className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {uploadCertError && (
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-rose-700 dark:text-rose-300">
+                {uploadCertError}
+              </div>
+            )}
             <div>
-              <label className="block text-slate-500 mb-1">备注名称 (可选)</label>
+              <label className="block text-slate-500 mb-1">显示名称 (可选)</label>
               <input
                 value={uploadCertForm.name}
                 onChange={(e) => setUploadCertForm({ ...uploadCertForm, name: e.target.value })}
@@ -2288,9 +2597,10 @@ export const PanelView: React.FC<PanelViewProps> = ({
               <button
                 onClick={handleUploadCert}
                 disabled={busy === 'upload-cert'}
-                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60"
               >
-                校验并保存
+                {busy === 'upload-cert' && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                {busy === 'upload-cert' ? '正在保存...' : '校验并保存'}
               </button>
             </div>
           </div>
@@ -2302,10 +2612,15 @@ export const PanelView: React.FC<PanelViewProps> = ({
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-sm text-slate-900 dark:text-white">生成纯 Go 自签名证书</h3>
-              <button onClick={() => setSelfSignedModal(false)} className="text-slate-400">
+              <button onClick={() => setSelfSignedModal(false)} className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {selfSignedError && (
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-rose-700 dark:text-rose-300">
+                {selfSignedError}
+              </div>
+            )}
             <div>
               <label className="block text-slate-500 mb-1">域名或 IP 列表 (逗号分隔)</label>
               <input
@@ -2351,93 +2666,6 @@ export const PanelView: React.FC<PanelViewProps> = ({
                 className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
               >
                 生成证书
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {deployCertTarget && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 space-y-3 text-xs">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-                部署证书 · {deployCertTarget.primaryDomain}
-              </h3>
-              <button onClick={() => setDeployCertTarget(null)} className="text-slate-400">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div>
-              <label className="block text-slate-500 mb-1">部署目标类型</label>
-              <select
-                value={deployForm.kind}
-                onChange={(e) =>
-                  setDeployForm({ ...deployForm, kind: e.target.value as 'website' | 'panel_https' | 'custom_path' })
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                <option value="website">OpenResty 网站（自动开启 HTTPS 并重载）</option>
-                <option value="panel_https">NetPulse 面板自身 HTTPS</option>
-                <option value="custom_path">推送至节点自定义目录 (fullchain.pem + privkey.pem)</option>
-              </select>
-            </div>
-            {deployForm.kind === 'website' && (
-              <div>
-                <label className="block text-slate-500 mb-1">选择目标站点</label>
-                <select
-                  value={deployForm.websiteId}
-                  onChange={(e) => setDeployForm({ ...deployForm, websiteId: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="">请选择...</option>
-                  {allWebsites.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.primaryDomain} ({w.nodeId})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            {deployForm.kind === 'custom_path' && (
-              <div className="space-y-2">
-                <div>
-                  <label className="block text-slate-500 mb-1">目标节点</label>
-                  <select
-                    value={deployForm.nodeId}
-                    onChange={(e) => setDeployForm({ ...deployForm, nodeId: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    {nodes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-500 mb-1">目标目录绝对路径</label>
-                  <input
-                    value={deployForm.targetDir}
-                    onChange={(e) => setDeployForm({ ...deployForm, targetDir: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                  />
-                </div>
-              </div>
-            )}
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setDeployCertTarget(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
-              >
-                取消
-              </button>
-              <button
-                onClick={handleDeployCert}
-                disabled={busy === 'deploy-cert'}
-                className="px-4 py-1.5 font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
-              >
-                确认推送
               </button>
             </div>
           </div>
@@ -2875,6 +3103,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
           </div>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

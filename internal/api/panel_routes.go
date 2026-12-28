@@ -92,6 +92,10 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites", s.handlePanelListWebsites)
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/all", s.handlePanelListAllWebsites)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites", s.handlePanelSaveWebsite)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/batch", s.handlePanelBatchWebsites)
+	r.With(s.requirePerm("websites", "write")).Put("/api/panel/websites/{id}", s.handlePanelUpdateWebsite)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/{id}/logs", s.handlePanelGetWebsiteLogs)
+	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}/logs", s.handlePanelClearWebsiteLogs)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/toggle", s.handlePanelToggleWebsite)
 	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}", s.handlePanelDeleteWebsite)
 	r.With(s.requirePerm("appstore", "read")).Get("/api/panel/appstore", s.handlePanelAppStore)
@@ -122,6 +126,9 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/self-signed", s.handleSslSelfSigned)
 	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/{id}/renew", s.handleSslRenewCert)
 	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/{id}/deploy", s.handleSslDeployCert)
+	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/certificates/{id}/deploy-all", s.handleSslDeployAll)
+	r.With(s.requirePerm("ssl", "write")).Patch("/api/panel/ssl/certificates/{id}/deployments/{depId}", s.handleSslUpdateDeployment)
+	r.With(s.requirePerm("ssl", "write")).Delete("/api/panel/ssl/certificates/{id}/deployments/{depId}", s.handleSslDeleteDeployment)
 	r.With(s.requirePerm("ssl", "write")).Patch("/api/panel/ssl/certificates/{id}", s.handleSslUpdateCert)
 	r.With(s.requirePerm("ssl", "write")).Delete("/api/panel/ssl/certificates/{id}", s.handleSslDeleteCert)
 	r.With(s.requirePerm("ssl", "write")).Post("/api/panel/ssl/scan", s.handleSslScanNode)
@@ -1357,6 +1364,11 @@ func (s *Server) handlePanelSaveWebsite(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if s.ssl != nil {
+		if bindErr := s.ssl.SyncWebsiteBinding(r.Context(), site); bindErr != nil {
+			out = strings.TrimSpace(out + "；证书自动同步提示: " + bindErr.Error())
+		}
+	}
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "panel",
 		Severity: "info",
@@ -1393,6 +1405,9 @@ func (s *Server) handlePanelDeleteWebsite(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if s.ssl != nil {
+		s.ssl.RemoveWebsiteDeployments(id)
+	}
 	s.store.AppendAudit(store.AuditLogEntry{
 		Category: "panel",
 		Severity: "warning",
@@ -1403,6 +1418,355 @@ func (s *Server) handlePanelDeleteWebsite(w http.ResponseWriter, r *http.Request
 		Details:  out,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	existing, ok := s.store.GetPanelWebsite(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	var patch struct {
+		Name              *string  `json:"name"`
+		PrimaryDomain     *string  `json:"primaryDomain"`
+		Aliases           []string `json:"aliases"`
+		Type              *string  `json:"type"`
+		GroupID           *string  `json:"groupId"`
+		GroupName         *string  `json:"groupName"`
+		Enabled           *bool    `json:"enabled"`
+		ListenIPv6        *bool    `json:"listenIpv6"`
+		HTTPPort          *int     `json:"httpPort"`
+		HTTPSEnabled      *bool    `json:"httpsEnabled"`
+		HTTPSPort         *int     `json:"httpsPort"`
+		ForceHTTPS        *bool    `json:"forceHttps"`
+		HTTP2             *bool    `json:"http2"`
+		Gzip              *bool    `json:"gzip"`
+		WebSocket         *bool    `json:"websocket"`
+		SslCertID         *string  `json:"sslCertId"`
+		ProxyPass         *string  `json:"proxyPass"`
+		RedirectURL       *string  `json:"redirectUrl"`
+		RedirectCode      *int     `json:"redirectCode"`
+		TcpProtocol       *string  `json:"tcpProtocol"`
+		TcpListenPort     *int     `json:"tcpListenPort"`
+		TcpTarget         *string  `json:"tcpTarget"`
+		RootDir           *string  `json:"rootDir"`
+		IndexFiles        *string  `json:"indexFiles"`
+		RewritePreset     *string  `json:"rewritePreset"`
+		RewriteConf       *string  `json:"rewriteConf"`
+		FastcgiPass       *string  `json:"fastcgiPass"`
+		RunCommand        *string  `json:"runCommand"`
+		RunDir            *string  `json:"runDir"`
+		HSTS              *bool    `json:"hsts"`
+		ClientMaxBodySize *string  `json:"clientMaxBodySize"`
+		Remark            *string  `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &patch, 128*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+
+	enabled := existing.Enabled
+	listenIPv6 := existing.ListenIPv6
+	http2 := existing.HTTP2
+	gzip := existing.Gzip
+	ws := existing.WebSocket
+	input := panel.SaveWebsiteInput{
+		ID:                existing.ID,
+		NodeID:            existing.NodeID,
+		Name:              existing.Name,
+		PrimaryDomain:     existing.PrimaryDomain,
+		Aliases:           existing.Aliases,
+		DomainEntries:     existing.DomainEntries,
+		Type:              existing.Type,
+		ProjectType:       existing.ProjectType,
+		RuntimeLanguage:   existing.RuntimeLanguage,
+		RuntimeMode:       existing.RuntimeMode,
+		RuntimeID:         existing.RuntimeID,
+		RuntimeName:       existing.RuntimeName,
+		AppID:             existing.AppID,
+		AppName:           existing.AppName,
+		AppSource:         existing.AppSource,
+		GroupID:           existing.GroupID,
+		GroupName:         existing.GroupName,
+		Alias:             existing.Alias,
+		Enabled:           &enabled,
+		ListenIPv6:        &listenIPv6,
+		AllowFirewall:     existing.AllowFirewall,
+		HTTPPort:          existing.HTTPPort,
+		HTTPSEnabled:      existing.HTTPSEnabled,
+		HTTPSPort:         existing.HTTPSPort,
+		ForceHTTPS:        existing.ForceHTTPS,
+		HTTP2:             &http2,
+		Gzip:              &gzip,
+		WebSocket:         &ws,
+		SslCertID:         existing.SslCertID,
+		ProxyPass:         existing.ProxyPass,
+		RedirectURL:       existing.RedirectURL,
+		RedirectCode:      existing.RedirectCode,
+		SubsitePath:       existing.SubsitePath,
+		ParentSiteID:      existing.ParentSiteID,
+		TcpProtocol:       existing.TcpProtocol,
+		TcpListenPort:     existing.TcpListenPort,
+		TcpTarget:         existing.TcpTarget,
+		RootDir:           existing.RootDir,
+		IndexFiles:        existing.IndexFiles,
+		RewritePreset:     existing.RewritePreset,
+		RewriteConf:       existing.RewriteConf,
+		FastcgiPass:       existing.FastcgiPass,
+		RunCommand:        existing.RunCommand,
+		RunDir:            existing.RunDir,
+		HSTS:              existing.HSTS,
+		ClientMaxBodySize: existing.ClientMaxBodySize,
+		DatabaseID:        existing.DatabaseID,
+		DatabaseName:      existing.DatabaseName,
+		FtpAccount:        existing.FtpAccount,
+		Remark:            existing.Remark,
+	}
+	if patch.Name != nil {
+		input.Name = *patch.Name
+	}
+	if patch.PrimaryDomain != nil {
+		input.PrimaryDomain = *patch.PrimaryDomain
+	}
+	if patch.Aliases != nil {
+		input.Aliases = patch.Aliases
+	}
+	if patch.Type != nil {
+		input.Type = *patch.Type
+	}
+	if patch.GroupID != nil {
+		input.GroupID = *patch.GroupID
+	}
+	if patch.GroupName != nil {
+		input.GroupName = *patch.GroupName
+	}
+	if patch.Enabled != nil {
+		input.Enabled = patch.Enabled
+	}
+	if patch.ListenIPv6 != nil {
+		input.ListenIPv6 = patch.ListenIPv6
+	}
+	if patch.HTTPPort != nil {
+		input.HTTPPort = *patch.HTTPPort
+	}
+	if patch.HTTPSEnabled != nil {
+		input.HTTPSEnabled = *patch.HTTPSEnabled
+	}
+	if patch.HTTPSPort != nil {
+		input.HTTPSPort = *patch.HTTPSPort
+	}
+	if patch.ForceHTTPS != nil {
+		input.ForceHTTPS = *patch.ForceHTTPS
+	}
+	if patch.HTTP2 != nil {
+		input.HTTP2 = patch.HTTP2
+	}
+	if patch.Gzip != nil {
+		input.Gzip = patch.Gzip
+	}
+	if patch.WebSocket != nil {
+		input.WebSocket = patch.WebSocket
+	}
+	if patch.SslCertID != nil {
+		input.SslCertID = *patch.SslCertID
+	}
+	if patch.ProxyPass != nil {
+		input.ProxyPass = *patch.ProxyPass
+	}
+	if patch.RedirectURL != nil {
+		input.RedirectURL = *patch.RedirectURL
+	}
+	if patch.RedirectCode != nil {
+		input.RedirectCode = *patch.RedirectCode
+	}
+	if patch.TcpProtocol != nil {
+		input.TcpProtocol = *patch.TcpProtocol
+	}
+	if patch.TcpListenPort != nil {
+		input.TcpListenPort = *patch.TcpListenPort
+	}
+	if patch.TcpTarget != nil {
+		input.TcpTarget = *patch.TcpTarget
+	}
+	if patch.RootDir != nil {
+		input.RootDir = *patch.RootDir
+	}
+	if patch.IndexFiles != nil {
+		input.IndexFiles = *patch.IndexFiles
+	}
+	if patch.RewritePreset != nil {
+		input.RewritePreset = *patch.RewritePreset
+	}
+	if patch.RewriteConf != nil {
+		input.RewriteConf = *patch.RewriteConf
+	}
+	if patch.FastcgiPass != nil {
+		input.FastcgiPass = *patch.FastcgiPass
+	}
+	if patch.RunCommand != nil {
+		input.RunCommand = *patch.RunCommand
+	}
+	if patch.RunDir != nil {
+		input.RunDir = *patch.RunDir
+	}
+	if patch.HSTS != nil {
+		input.HSTS = *patch.HSTS
+	}
+	if patch.ClientMaxBodySize != nil {
+		input.ClientMaxBodySize = *patch.ClientMaxBodySize
+	}
+	if patch.Remark != nil {
+		input.Remark = *patch.Remark
+	}
+
+	site, out, err := s.panel.SaveWebsite(r.Context(), input)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.ssl != nil {
+		if bindErr := s.ssl.SyncWebsiteBinding(r.Context(), site); bindErr != nil {
+			out = strings.TrimSpace(out + "；证书自动同步提示: " + bindErr.Error())
+		}
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "WEBSITE_UPDATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s/%s", site.NodeID, site.PrimaryDomain),
+		Details:  fmt.Sprintf("type=%s https=%v", site.Type, site.HTTPSEnabled),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"website": site, "output": out})
+}
+
+func (s *Server) handlePanelBatchWebsites(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs       []string `json:"ids"`
+		Action    string   `json:"action"`
+		GroupID   string   `json:"groupId"`
+		GroupName string   `json:"groupName"`
+	}
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先选择至少一个站点"})
+		return
+	}
+	affected := 0
+	switch strings.TrimSpace(body.Action) {
+	case "enable", "disable":
+		enabled := body.Action == "enable"
+		for _, id := range body.IDs {
+			if _, _, err := s.panel.ToggleWebsite(r.Context(), strings.TrimSpace(id), enabled); err == nil {
+				affected++
+			}
+		}
+		label := "停用"
+		if enabled {
+			label = "启用"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"affected": affected,
+			"message":  fmt.Sprintf("已批量%s %d 个站点并重载配置", label, affected),
+		})
+	case "group":
+		groupID := strings.TrimSpace(body.GroupID)
+		if groupID == "" {
+			groupID = "grp-default"
+		}
+		groupName := strings.TrimSpace(body.GroupName)
+		if groupName == "" {
+			groupName = groupID
+		}
+		for _, id := range body.IDs {
+			if site, ok := s.store.GetPanelWebsite(strings.TrimSpace(id)); ok {
+				site.GroupID = groupID
+				site.GroupName = groupName
+				if _, err := s.store.UpsertPanelWebsite(site); err == nil {
+					affected++
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"affected": affected,
+			"message":  fmt.Sprintf("已将 %d 个站点移动至分组「%s」", affected, groupName),
+		})
+	case "delete":
+		for _, id := range body.IDs {
+			cleanID := strings.TrimSpace(id)
+			if _, err := s.panel.DeleteWebsite(r.Context(), cleanID); err == nil {
+				if s.ssl != nil {
+					s.ssl.RemoveWebsiteDeployments(cleanID)
+				}
+				affected++
+			}
+		}
+		s.store.AppendAudit(store.AuditLogEntry{
+			Category: "panel",
+			Severity: "warning",
+			Action:   "WEBSITES_BATCH_DELETED",
+			Actor:    actorFromRequest(r),
+			IP:       clientIP(r),
+			Target:   strings.Join(body.IDs, ","),
+			Details:  fmt.Sprintf("deleted=%d", affected),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"affected": affected,
+			"message":  fmt.Sprintf("已批量删除 %d 个站点", affected),
+		})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不支持的批量操作"})
+	}
+}
+
+func (s *Server) handlePanelGetWebsiteLogs(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	site, ok := s.store.GetPanelWebsite(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	kind := "access"
+	if r.URL.Query().Get("kind") == "error" {
+		kind = "error"
+	}
+	logPath := s.panel.GetWebsiteLogPath(site, kind)
+	_, content, _, err := s.panel.ReadFile(r.Context(), site.NodeID, logPath)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"path": logPath, "content": ""})
+		return
+	}
+	if len(content) > 256*1024 {
+		content = content[len(content)-256*1024:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": logPath, "content": content})
+}
+
+func (s *Server) handlePanelClearWebsiteLogs(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	site, ok := s.store.GetPanelWebsite(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	kind := "access"
+	if r.URL.Query().Get("kind") == "error" {
+		kind = "error"
+	}
+	logPath := s.panel.GetWebsiteLogPath(site, kind)
+	if err := s.panel.WriteFile(r.Context(), site.NodeID, logPath, ""); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "清空日志失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": logPath, "message": fmt.Sprintf("已清空 %s.log", kind)})
 }
 
 func (s *Server) handlePanelAppStore(w http.ResponseWriter, r *http.Request) {
@@ -1933,6 +2297,69 @@ func (s *Server) handleSslDeployCert(w http.ResponseWriter, r *http.Request) {
 		Details:  msg,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"certificate": cert, "message": msg})
+}
+
+func (s *Server) handleSslDeployAll(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	cert, okCount, failCount, err := s.ssl.DeployAllTargets(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	msg := fmt.Sprintf("已同步推送至 %d 个位置（失败 %d 个）", okCount, failCount)
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "security",
+		Severity: "success",
+		Action:   "SSL_CERT_DEPLOY_ALL",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   cert.PrimaryDomain,
+		Details:  msg,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"certificate": cert,
+		"okCount":     okCount,
+		"failCount":   failCount,
+		"message":     msg,
+	})
+}
+
+func (s *Server) handleSslUpdateDeployment(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	depID := chi.URLParam(r, "depId")
+	var body struct {
+		Remark string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body, 16*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	cert, err := s.ssl.UpdateDeploymentRemark(id, depID, body.Remark)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"certificate": cert})
+}
+
+func (s *Server) handleSslDeleteDeployment(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	depID := chi.URLParam(r, "depId")
+	cert, err := s.ssl.RemoveDeployment(id, depID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "security",
+		Severity: "info",
+		Action:   "SSL_CERT_DEPLOYMENT_REMOVED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   cert.PrimaryDomain,
+		Details:  "Removed deployment target " + depID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"certificate": cert})
 }
 
 func (s *Server) handleSslUpdateCert(w http.ResponseWriter, r *http.Request) {

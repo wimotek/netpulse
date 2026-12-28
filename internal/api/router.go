@@ -194,6 +194,77 @@ func NewServer(cfg *config.Config, cm *crypto.Manager, st *store.Store, tm *tlsm
 			})
 		}
 	})
+	sched.SetSslRenewRunner(func(ctx context.Context) {
+		renewed, failed, msgs := sslMgr.RunAutoRenewSweep(ctx)
+		if renewed == 0 && failed == 0 {
+			return
+		}
+		summary := fmt.Sprintf("自动续签完成：成功 %d 张，失败 %d 张", renewed, failed)
+		if len(msgs) > 0 {
+			summary = summary + " | " + strings.Join(msgs, "；")
+		}
+		sev := "success"
+		if failed > 0 {
+			sev = "warning"
+		}
+		st.AppendAudit(store.AuditLogEntry{
+			Category: "panel",
+			Severity: sev,
+			Action:   "SSL_AUTO_RENEW_SWEEP",
+			Actor:    "scheduler",
+			IP:       "127.0.0.1",
+			Target:   "ssl_vault",
+			Details:  summary,
+		})
+		if notifSvc != nil {
+			go notifSvc.EmitEvent(context.Background(), notifier.EmitInput{
+				Event:    "ssl_expiring",
+				Severity: sev,
+				Title:    "SSL 证书自动续签巡检结果",
+				Message:  summary,
+				Source:   "scheduler:ssl_auto_renew",
+				Actor:    "scheduler",
+				IP:       "127.0.0.1",
+			})
+		}
+	})
+	dbCfg := st.DBConfig()
+	if dbCfg.BackupEnabled {
+		interval := time.Duration(dbCfg.BackupIntervalHours) * time.Hour
+		if interval < time.Hour {
+			interval = 24 * time.Hour
+		}
+		sched.SetDBBackupRunner(interval, func(ctx context.Context) {
+			cur := st.DatabaseStatus()
+			if cur.LastSnapshotAt != "" {
+				if lastT, err := time.Parse(time.RFC3339, cur.LastSnapshotAt); err == nil && time.Since(lastT) < interval-time.Minute {
+					return
+				}
+			}
+			snap, err := st.CreateDatabaseSnapshot(ctx, dbCfg.BackupRetentionCount, dbCfg.BackupRetentionDays)
+			if err != nil {
+				st.AppendAudit(store.AuditLogEntry{
+					Category: "system",
+					Severity: "warning",
+					Action:   "DB_AUTO_SNAPSHOT",
+					Actor:    "scheduler",
+					IP:       "127.0.0.1",
+					Target:   dbCfg.Driver,
+					Details:  "控制面数据库自动快照失败: " + err.Error(),
+				})
+				return
+			}
+			st.AppendAudit(store.AuditLogEntry{
+				Category: "system",
+				Severity: "info",
+				Action:   "DB_AUTO_SNAPSHOT",
+				Actor:    "scheduler",
+				IP:       "127.0.0.1",
+				Target:   snap.Filename,
+				Details:  fmt.Sprintf("已生成控制面数据库在线快照 (%s, %d bytes)", snap.Method, snap.SizeBytes),
+			})
+		})
+	}
 	mcpSrv := mcp.NewServer(st, panelMgr, dbMgr, monSvc, sched, backupMgr, notifSvc, version)
 
 	return &Server{
@@ -1029,6 +1100,8 @@ func (s *Server) handlePutPanelNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Optional certificate installation from managed SSL certificate or custom PEM upload
+	panelHTTPSCertChanged := false
+	panelHTTPSCertID := ""
 	if certID := strings.TrimSpace(body.SslCertID); certID != "" {
 		cert, ok := s.store.GetSslCertificate(certID)
 		if !ok {
@@ -1044,11 +1117,15 @@ func (s *Server) handlePutPanelNetwork(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": saveErr.Error()})
 			return
 		}
+		panelHTTPSCertChanged = true
+		panelHTTPSCertID = certID
 	} else if strings.TrimSpace(body.CertPEM) != "" || strings.TrimSpace(body.KeyPEM) != "" {
 		if _, saveErr := s.tls.SaveCustomPair(body.CertPEM, body.KeyPEM); saveErr != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": saveErr.Error()})
 			return
 		}
+		panelHTTPSCertChanged = true
+		panelHTTPSCertID = ""
 	}
 
 	prevHTTPS := prevSec.PanelHTTPSEnabled
@@ -1092,6 +1169,9 @@ func (s *Server) handlePutPanelNetwork(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if panelHTTPSCertChanged && s.ssl != nil {
+		s.ssl.SyncPanelHTTPSBinding(panelHTTPSCertID)
 	}
 
 	user, _ := r.Context().Value(ctxUserKey).(string)

@@ -90,6 +90,10 @@ func (s *Server) registerOpsRoutes(pr chi.Router) {
 	pr.With(s.requireAdmin).Delete("/api/backups/schedules/{id}", s.handleDeleteBackupSchedule)
 	pr.With(s.requireAdmin).Post("/api/backups/schedules/{id}/run", s.handleRunBackupSchedule)
 
+	// ---- Control-Plane Dual-Mode Database (SQLite3 / MySQL / JSON) ----
+	pr.With(s.requirePerm("security", "read")).Get("/api/system/database/status", s.handleGetDatabaseStatus)
+	pr.With(s.requireAdmin).Post("/api/system/database/backup", s.handleCreateDatabaseSnapshot)
+
 	// ---- MCP Admin & Playground ----
 	pr.With(s.requirePerm("mcp", "read")).Get("/api/mcp/info", s.handleMcpInfo)
 	pr.With(s.requirePerm("mcp", "write")).Post("/api/mcp/playground", s.handleMcpPlayground)
@@ -1063,6 +1067,7 @@ func (s *Server) handleCreateBackupSchedule(w http.ResponseWriter, r *http.Reque
 		Encrypt        bool     `json:"encrypt"`
 		Passphrase     string   `json:"passphrase"`
 		RetentionCount int      `json:"retentionCount"`
+		RetentionDays  int      `json:"retentionDays"`
 	}
 	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -1100,6 +1105,7 @@ func (s *Server) handleCreateBackupSchedule(w http.ResponseWriter, r *http.Reque
 		Encrypt:        body.Encrypt,
 		EncryptedPass:  encPass,
 		RetentionCount: max(1, body.RetentionCount),
+		RetentionDays:  max(0, body.RetentionDays),
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -1151,6 +1157,7 @@ func (s *Server) handleUpdateBackupSchedule(w http.ResponseWriter, r *http.Reque
 		Encrypt        *bool    `json:"encrypt"`
 		Passphrase     *string  `json:"passphrase"`
 		RetentionCount *int     `json:"retentionCount"`
+		RetentionDays  *int     `json:"retentionDays"`
 	}
 	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -1185,6 +1192,9 @@ func (s *Server) handleUpdateBackupSchedule(w http.ResponseWriter, r *http.Reque
 	}
 	if body.RetentionCount != nil && *body.RetentionCount > 0 {
 		sc.RetentionCount = *body.RetentionCount
+	}
+	if body.RetentionDays != nil && *body.RetentionDays >= 0 {
+		sc.RetentionDays = *body.RetentionDays
 	}
 	sc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := s.store.SaveBackupSchedule(sc); err != nil {
@@ -1505,4 +1515,38 @@ func (s *Server) handleClearMcpLogs(w http.ResponseWriter, r *http.Request) {
 	clearAll := role == "admin" && r.URL.Query().Get("scope") == "all"
 	n := s.store.ClearMcpAccessLogsByOwner(userID, clearAll)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
+}
+
+// ==================== Control-Plane Dual-Mode Database ====================
+
+func (s *Server) handleGetDatabaseStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"database": s.store.DatabaseStatus()})
+}
+
+func (s *Server) handleCreateDatabaseSnapshot(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RetentionCount int `json:"retentionCount"`
+		RetentionDays  int `json:"retentionDays"`
+	}
+	_ = decodeJSON(w, r, &body, 8*1024)
+	snap, err := s.store.CreateDatabaseSnapshot(r.Context(), body.RetentionCount, body.RetentionDays)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	user, _ := r.Context().Value(ctxUserKey).(string)
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "system",
+		Severity: "success",
+		Action:   "DB_MANUAL_SNAPSHOT",
+		Actor:    nonEmpty(user, "admin"),
+		IP:       clientIP(r),
+		Target:   snap.Filename,
+		Details:  fmt.Sprintf("手动创建控制面数据库在线快照 (%s, %d bytes)", snap.Method, snap.SizeBytes),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"snapshot": snap,
+		"database": s.store.DatabaseStatus(),
+	})
 }

@@ -95,6 +95,7 @@ export async function apiRequest<T = unknown>(
   try {
     res = await fetch(path, {
       ...fetchOptions,
+      cache: fetchOptions.cache ?? 'no-store',
       headers,
       credentials: 'include',
       signal: controller.signal,

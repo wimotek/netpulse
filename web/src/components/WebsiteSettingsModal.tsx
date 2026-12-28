@@ -297,7 +297,6 @@ export const WebsiteSettingsModal: React.FC<WebsiteSettingsModalProps> = ({
         method: 'PUT',
         body: JSON.stringify(patch),
       });
-      await apiRequest('/api/panel/openresty/reload', { method: 'POST' }).catch(() => undefined);
       onNotify('success', res.output || '站点配置已保存并重载 OpenResty');
       await onUpdated();
     } catch (e: any) {

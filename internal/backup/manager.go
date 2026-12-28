@@ -550,12 +550,12 @@ func (m *Manager) RunSchedule(ctx context.Context, scheduleID string) {
 	sc.LastMessage = fmt.Sprintf("Created %s (%d bytes)", rec.Filename, rec.SizeBytes)
 	_ = m.store.SaveBackupSchedule(sc)
 
-	if sc.RetentionCount > 0 {
-		m.pruneScheduledRetention(sc.Name, sc.RetentionCount)
+	if sc.RetentionCount > 0 || sc.RetentionDays > 0 {
+		m.pruneScheduledRetention(sc.Name, sc.RetentionCount, sc.RetentionDays)
 	}
 }
 
-func (m *Manager) pruneScheduledRetention(label string, keep int) {
+func (m *Manager) pruneScheduledRetention(label string, keepCount, keepDays int) {
 	all := m.store.ListBackupArchives()
 	var matching []store.BackupArchiveRecord
 	for _, a := range all {
@@ -563,14 +563,27 @@ func (m *Manager) pruneScheduledRetention(label string, keep int) {
 			matching = append(matching, a)
 		}
 	}
-	if len(matching) <= keep {
-		return
-	}
 	sort.Slice(matching, func(i, j int) bool {
 		return matching[i].CreatedAt > matching[j].CreatedAt
 	})
-	for _, old := range matching[keep:] {
-		_ = m.DeleteArchive(old.ID)
+	deleted := make(map[string]bool)
+	if keepCount > 0 && len(matching) > keepCount {
+		for _, old := range matching[keepCount:] {
+			deleted[old.ID] = true
+			_ = m.DeleteArchive(old.ID)
+		}
+	}
+	if keepDays > 0 {
+		cutoff := time.Now().UTC().Add(-time.Duration(keepDays) * 24 * time.Hour)
+		for idx, a := range matching {
+			// Always keep at least the single newest archive to avoid leaving zero backups
+			if idx == 0 || deleted[a.ID] {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, a.CreatedAt); err == nil && t.Before(cutoff) {
+				_ = m.DeleteArchive(a.ID)
+			}
+		}
 	}
 }
 

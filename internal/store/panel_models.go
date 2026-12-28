@@ -357,6 +357,7 @@ type SslCertDeployment struct {
 	WebsiteID     string `json:"websiteId,omitempty"`
 	WebsiteDomain string `json:"websiteDomain,omitempty"`
 	TargetDir     string `json:"targetDir,omitempty"`
+	Remark        string `json:"remark,omitempty"`
 	DeployedAt    string `json:"deployedAt"`
 	Status        string `json:"status"` // synced | error
 	Message       string `json:"message,omitempty"`

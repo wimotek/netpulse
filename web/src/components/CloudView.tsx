@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   Cloud,
   Cpu,
@@ -119,6 +120,7 @@ const OS_PRESETS = [
 ];
 
 export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
+  const { confirm, confirmDialog } = useConfirm();
   const [tab, setTab] = useState<CloudTab>('hosts');
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -515,7 +517,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
   };
 
   const handleDeleteHost = async (host: CloudHost) => {
-    if (!window.confirm(`确认从资产清单中移除「${host.name}」？（不会销毁云端实例）`)) return;
+    if (!(await confirm(`确认从资产清单中移除「${host.name}」？（不会销毁云端实例）`))) return;
     setBusyKey(`del-host-${host.id}`);
     try {
       await apiRequest(`/api/clouds/hosts/${encodeURIComponent(host.id)}`, { method: 'DELETE' });
@@ -575,7 +577,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
       STOP: '强制关机',
       RESET: '强制重启',
     };
-    if (!window.confirm(`确认对 ${host.name} (${host.provider.toUpperCase()}) 执行「${labels[action]}」操作？`)) return;
+    if (!(await confirm(`确认对 ${host.name} (${host.provider.toUpperCase()}) 执行「${labels[action]}」操作？`))) return;
     setBusyKey(`power-${host.id}`);
     try {
       const res = await apiRequest<{ lifecycleState?: string }>(
@@ -630,7 +632,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
   };
 
   const handleHostIPSwap = async (host: CloudHost, version: 'ipv4' | 'ipv6', address?: string) => {
-    if (!window.confirm(`确认更换 ${host.name} 的 ${version.toUpperCase()}${address ? ` (${address})` : ''}？关联 DNS 规则将自动级联同步。`)) return;
+    if (!(await confirm(`确认更换 ${host.name} 的 ${version.toUpperCase()}${address ? ` (${address})` : ''}？关联 DNS 规则将自动级联同步。`))) return;
     setBusyKey(`ip-swap-${host.id}-${address || version}`);
     try {
       const res = await apiRequest<{ oldAddress?: string; newAddress?: string }>(
@@ -650,7 +652,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
   };
 
   const handleHostIPDelete = async (host: CloudHost, version: 'ipv4' | 'ipv6', address: string) => {
-    if (!window.confirm(`确认释放/删除 ${host.name} 的 ${version.toUpperCase()} (${address})？`)) return;
+    if (!(await confirm(`确认释放/删除 ${host.name} 的 ${version.toUpperCase()} (${address})？`))) return;
     setBusyKey(`ip-del-${host.id}-${address}`);
     try {
       await apiRequest(`/api/clouds/hosts/${encodeURIComponent(host.id)}/ips/delete`, {
@@ -996,7 +998,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
   };
 
   const handleDeleteSniper = async (task: SniperTask) => {
-    if (!window.confirm(`确认删除抢机任务「${task.name}」？`)) return;
+    if (!(await confirm(`确认删除抢机任务「${task.name}」？`))) return;
     setBusyKey(`del-sniper-${task.id}`);
     try {
       await apiRequest(`/api/oci/sniper/${encodeURIComponent(task.id)}`, { method: 'DELETE' });
@@ -1175,7 +1177,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
   };
 
   const handleDeleteOciProfile = async (prof: OciProfile) => {
-    if (!window.confirm(`确认删除 OCI 凭据「${prof.name}」？`)) return;
+    if (!(await confirm(`确认删除 OCI 凭据「${prof.name}」？`))) return;
     setBusyKey(`del-oci-${prof.id}`);
     try {
       await apiRequest(`/api/oci/profiles/${encodeURIComponent(prof.id)}`, { method: 'DELETE' });
@@ -1307,7 +1309,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
   };
 
   const handleDeleteAcct = async (acct: CloudAccount) => {
-    if (!window.confirm(`确认删除云账号「${acct.name}」？`)) return;
+    if (!(await confirm(`确认删除云账号「${acct.name}」？`))) return;
     setBusyKey(`del-acct-${acct.id}`);
     try {
       await apiRequest(`/api/clouds/accounts/${encodeURIComponent(acct.id)}`, { method: 'DELETE' });
@@ -3301,6 +3303,7 @@ export const CloudView: React.FC<Props> = ({ onToast: externalToast }) => {
           </div>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

@@ -49,8 +49,18 @@ func runHealthcheck() int {
 	}
 	port := cfg.HTTPPort
 	if cm := crypto.NewManager(cfg.DataDir, cfg.AppEncryptionKey); cm != nil {
-		if st, sErr := store.Open(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cm); sErr == nil {
+		dbCfg := store.DBConfig{
+			Driver:               cfg.DBDriver,
+			DSN:                  cfg.DBDSN,
+			BackupDir:            cfg.DBBackupDir,
+			BackupEnabled:        cfg.DBBackupEnabled,
+			BackupIntervalHours:  cfg.DBBackupIntervalHours,
+			BackupRetentionCount: cfg.DBBackupRetentionCount,
+			BackupRetentionDays:  cfg.DBBackupRetentionDays,
+		}
+		if st, sErr := store.OpenWithConfig(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cm, dbCfg); sErr == nil {
 			port = resolvePanelPort(cfg, st)
+			_ = st.Close()
 		}
 	}
 	if port <= 0 {
@@ -121,11 +131,21 @@ func handleCLI(args []string) bool {
 			os.Exit(1)
 		}
 		cm := crypto.NewManager(cfg.DataDir, cfg.AppEncryptionKey)
-		st, err := store.Open(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cm)
+		dbCfg := store.DBConfig{
+			Driver:               cfg.DBDriver,
+			DSN:                  cfg.DBDSN,
+			BackupDir:            cfg.DBBackupDir,
+			BackupEnabled:        cfg.DBBackupEnabled,
+			BackupIntervalHours:  cfg.DBBackupIntervalHours,
+			BackupRetentionCount: cfg.DBBackupRetentionCount,
+			BackupRetentionDays:  cfg.DBBackupRetentionDays,
+		}
+		st, err := store.OpenWithConfig(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cm, dbCfg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error opening store (%s): %v\n", cfg.DataDir, err)
 			os.Exit(1)
 		}
+		defer func() { _ = st.Close() }()
 		switch cmd {
 		case "user-info":
 			sec := st.Security()
@@ -258,11 +278,21 @@ func main() {
 	}
 
 	cryptoMgr := crypto.NewManager(cfg.DataDir, cfg.AppEncryptionKey)
-	st, err := store.Open(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cryptoMgr)
+	dbCfg := store.DBConfig{
+		Driver:               cfg.DBDriver,
+		DSN:                  cfg.DBDSN,
+		BackupDir:            cfg.DBBackupDir,
+		BackupEnabled:        cfg.DBBackupEnabled,
+		BackupIntervalHours:  cfg.DBBackupIntervalHours,
+		BackupRetentionCount: cfg.DBBackupRetentionCount,
+		BackupRetentionDays:  cfg.DBBackupRetentionDays,
+	}
+	st, err := store.OpenWithConfig(cfg.DataDir, cfg.AdminUsername, cfg.AdminPassword, cfg.AuditMaxSizeBytes, cryptoMgr, dbCfg)
 	if err != nil {
-		logger.Error("failed to initialize data store", "dataDir", cfg.DataDir, "error", err)
+		logger.Error("failed to initialize data store", "dataDir", cfg.DataDir, "dbDriver", cfg.DBDriver, "error", err)
 		os.Exit(1)
 	}
+	defer func() { _ = st.Close() }()
 
 	// If SECURITY_ENTRANCE env var is explicitly set, apply it on boot (supports initial setup or recovery via SECURITY_ENTRANCE=off)
 	if cfg.SecurityEntranceSet {
@@ -303,12 +333,16 @@ func main() {
 	adminInit := st.ConsumeAdminInit()
 	keyInfo := cryptoMgr.Info()
 	activeEntrance := st.Security().SecurityEntrance
+	dbStatus := st.DatabaseStatus()
 	logger.Info(
 		"NetPulse Go runtime initialized",
 		"version", version,
 		"uid", os.Getuid(),
 		"gid", os.Getgid(),
 		"dataDir", cfg.DataDir,
+		"dbDriver", dbStatus.Driver,
+		"dbJournalMode", dbStatus.JournalMode,
+		"dbMigratedFromJson", dbStatus.MigratedFromJSON,
 		"panelPort", activePort,
 		"panelHttpsEnabled", panelHTTPSEnabled,
 		"legacyExtraHttpsPort", cfg.HTTPSPort,

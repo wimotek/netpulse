@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
   Clock,
+  Database,
   Download,
   ExternalLink,
   FolderCog,
@@ -32,6 +33,38 @@ interface BackupArchiveItem {
   createdAt?: string;
 }
 
+interface ControlPlaneDBSnapshot {
+  filename: string;
+  driver: string;
+  sizeBytes: number;
+  createdAt: string;
+  method: string;
+}
+
+interface ControlPlaneDBStatus {
+  driver: string;
+  journalMode: string;
+  target: string;
+  writePoolMax: number;
+  readPoolMax: number;
+  busyTimeoutMs?: number;
+  schemaVersion: number;
+  stateKeys: number;
+  auditCount: number;
+  sessionCount: number;
+  sizeBytes: number;
+  migratedFromJson?: boolean;
+  backupEnabled: boolean;
+  backupDir: string;
+  backupIntervalHours: number;
+  backupRetentionCount: number;
+  backupRetentionDays: number;
+  lastSnapshotAt?: string;
+  lastSnapshotFile?: string;
+  snapshotCount: number;
+  snapshots?: ControlPlaneDBSnapshot[];
+}
+
 interface BackupMigrationPanelProps {
   onNotify: (text: string, type?: 'info' | 'success' | 'error') => void;
   onNavigate?: (section: NavSection) => void;
@@ -56,6 +89,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
   const [effectiveDir, setEffectiveDir] = useState('/opt/netpulse/data/backups');
   const [defaultDir, setDefaultDir] = useState('/opt/netpulse/data/backups');
   const [customDir, setCustomDir] = useState('');
+  const [dbStatus, setDbStatus] = useState<ControlPlaneDBStatus | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState({
@@ -84,16 +118,18 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
     encrypt: false,
     passphrase: '',
     retentionCount: 7,
+    retentionDays: 30,
   });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [scopeRes, archRes, setRes, schedRes] = await Promise.all([
+      const [scopeRes, archRes, setRes, schedRes, dbRes] = await Promise.all([
         apiRequest<{ scopes?: Array<string | BackupScopeItem> }>('/api/backups/scopes').catch(() => ({ scopes: [] as Array<string | BackupScopeItem> })),
         apiRequest<{ archives?: BackupArchiveItem[]; effectiveDir?: string; defaultDir?: string }>('/api/backups/archives').catch(() => ({ archives: [] as BackupArchiveItem[], effectiveDir: undefined as string | undefined, defaultDir: undefined as string | undefined })),
         apiRequest<{ customDir?: string; defaultDir?: string; effectiveDir?: string; settings?: { customDir?: string } }>('/api/backups/settings').catch(() => ({ customDir: undefined as string | undefined, defaultDir: undefined as string | undefined, effectiveDir: undefined as string | undefined, settings: undefined as { customDir?: string } | undefined })),
         apiRequest<{ schedules?: BackupScheduleItem[] }>('/api/backups/schedules').catch(() => ({ schedules: [] as BackupScheduleItem[] })),
+        apiRequest<{ database?: ControlPlaneDBStatus }>('/api/system/database/status').catch(() => ({ database: undefined as ControlPlaneDBStatus | undefined })),
       ]);
       const normalized = (scopeRes.scopes || []).map((s) =>
         typeof s === 'string' ? { id: s, label: s } : s
@@ -101,6 +137,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
       setScopes(normalized);
       setArchives(archRes.archives || []);
       setSchedules(schedRes.schedules || []);
+      setDbStatus(dbRes.database || null);
       setDefaultDir(setRes.defaultDir || archRes.defaultDir || '/opt/netpulse/data/backups');
       setEffectiveDir(setRes.effectiveDir || archRes.effectiveDir || '/opt/netpulse/data/backups');
       setCustomDir(setRes.customDir ?? setRes.settings?.customDir ?? '');
@@ -214,6 +251,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
         encrypt: schedForm.encrypt,
         passphrase: schedForm.encrypt ? schedForm.passphrase : '',
         retentionCount: Number(schedForm.retentionCount) || 7,
+        retentionDays: Math.max(0, Number(schedForm.retentionDays) || 0),
       };
       if (schedForm.id) {
         await apiRequest(`/api/backups/schedules/${encodeURIComponent(schedForm.id)}`, {
@@ -278,8 +316,67 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
     }
   };
 
+  const handleCreateDbSnapshot = async () => {
+    setBusy('db-snap');
+    try {
+      const res = await apiRequest<{ snapshot?: ControlPlaneDBSnapshot; database?: ControlPlaneDBStatus }>('/api/system/database/backup', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.database) setDbStatus(res.database);
+      onNotify(`已生成控制面数据库在线快照 ${res.snapshot?.filename || ''}`.trim(), 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '创建数据库快照失败', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
   return (
     <div className="space-y-4">
+      {dbStatus && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Database className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                控制面双模数据库（{dbStatus.driver.toUpperCase()}）
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                模式: <span className="font-mono text-slate-700 dark:text-slate-300">{dbStatus.journalMode}</span>
+                {' · '}连接池: <span className="font-mono text-slate-700 dark:text-slate-300">W:{dbStatus.writePoolMax} / R:{dbStatus.readPoolMax}</span>
+                {dbStatus.busyTimeoutMs ? <> · 锁等待: <span className="font-mono text-slate-700 dark:text-slate-300">{dbStatus.busyTimeoutMs}ms</span></> : null}
+                {' · '}数据体积: <span className="font-mono text-slate-700 dark:text-slate-300">{formatBytes(dbStatus.sizeBytes)}</span>
+              </p>
+              <p className="text-[11px] font-mono text-slate-400 mt-1">
+                自动快照: {dbStatus.backupEnabled ? `每 ${dbStatus.backupIntervalHours}h · 保留 ${dbStatus.backupRetentionCount} 份${dbStatus.backupRetentionDays > 0 ? ` / ${dbStatus.backupRetentionDays} 天` : ''}` : '已关闭'}
+                {' · '}已有快照 {dbStatus.snapshotCount} 份
+                {dbStatus.lastSnapshotAt ? ` · 最近: ${new Date(dbStatus.lastSnapshotAt).toLocaleString()}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy === 'db-snap'}
+              onClick={() => void handleCreateDbSnapshot()}
+              className="h-8 px-3 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Database className="w-3.5 h-3.5" /> {busy === 'db-snap' ? '快照中...' : '立即创建在线快照'}
+            </button>
+          </div>
+          {dbStatus.snapshots && dbStatus.snapshots.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px] font-mono text-slate-500">
+              {dbStatus.snapshots.slice(0, 3).map((snap) => (
+                <div key={snap.filename} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-700 dark:text-slate-300 truncate">{snap.filename}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {snap.method} · {formatBytes(snap.sizeBytes)} · {new Date(snap.createdAt).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -461,6 +558,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
                 encrypt: false,
                 passphrase: '',
                 retentionCount: 7,
+                retentionDays: 30,
               });
               setSchedOpen(true);
             }}
@@ -487,7 +585,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
                     </span>
                   </div>
                   <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                    保留 {sc.retentionCount} 份 · 模块: {(sc.scopes || []).join(', ') || 'all'} · 上次:{' '}
+                    保留 {sc.retentionCount} 份{sc.retentionDays ? ` / ${sc.retentionDays} 天` : ''} · 模块: {(sc.scopes || []).join(', ') || 'all'} · 上次:{' '}
                     {sc.lastRunAt ? new Date(sc.lastRunAt).toLocaleString() : '未执行'} {sc.lastStatus || ''}
                   </div>
                 </div>
@@ -521,6 +619,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
                         encrypt: Boolean(sc.encrypt),
                         passphrase: '',
                         retentionCount: sc.retentionCount || 7,
+                        retentionDays: sc.retentionDays ?? 30,
                       });
                       setSchedOpen(true);
                     }}
@@ -693,7 +792,7 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
               placeholder="计划名称"
               className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-slate-500 mb-1">Cron 表达式</label>
                 <input
@@ -711,6 +810,16 @@ export const BackupMigrationPanel: React.FC<BackupMigrationPanelProps> = ({
                   min={1}
                   value={schedForm.retentionCount}
                   onChange={(e) => setSchedForm({ ...schedForm, retentionCount: Number(e.target.value) })}
+                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">保留天数 (0=不限)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={schedForm.retentionDays}
+                  onChange={(e) => setSchedForm({ ...schedForm, retentionDays: Number(e.target.value) })}
                   className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                 />
               </div>

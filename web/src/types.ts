@@ -973,6 +973,7 @@ export interface SslDeploymentItem {
   websiteId?: string;
   websiteDomain?: string;
   targetDir?: string;
+  remark?: string;
   deployedAt: string;
   status: string;
   message?: string;
@@ -1003,6 +1004,7 @@ export interface SslCertificateItem {
   autoPushOnRenew?: boolean;
   deployments?: SslDeploymentItem[];
   lastError?: string;
+  lastLog?: string;
   remark?: string;
 }
 
@@ -1296,6 +1298,7 @@ export interface BackupScheduleItem {
   includeSecrets: boolean;
   encrypt: boolean;
   retentionCount: number;
+  retentionDays?: number;
   lastRunAt?: string;
   lastStatus?: string;
   lastMessage?: string;

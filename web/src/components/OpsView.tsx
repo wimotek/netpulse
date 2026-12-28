@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   Activity,
   Bell,
@@ -72,6 +73,7 @@ const CHANNEL_TYPES = [
 ];
 
 export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) => {
+  const { confirm, confirmDialog } = useConfirm();
   const [tab, setTab] = useState<OpsTab>(
     mode === 'monitors' ? 'monitors' : mode === 'notifications' ? 'channels' : 'cron'
   );
@@ -411,7 +413,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
   };
 
   const handleDeleteMonitor = async (m: ServiceMonitor) => {
-    if (!window.confirm(`确认删除监控项「${m.name}」？`)) return;
+    if (!(await confirm(`确认删除监控项「${m.name}」？`))) return;
     setBusy(`del-mon-${m.id}`);
     try {
       await apiRequest(`/api/monitors/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
@@ -536,7 +538,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
   };
 
   const handleDeleteCron = async (job: CronJobItem) => {
-    if (!window.confirm(`确认删除定时任务「${job.name}」？`)) return;
+    if (!(await confirm(`确认删除定时任务「${job.name}」？`))) return;
     setBusy(`del-cron-${job.id}`);
     try {
       await apiRequest(`/api/cron/jobs/${encodeURIComponent(job.id)}`, { method: 'DELETE' });
@@ -640,7 +642,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
   };
 
   const handleDeleteChannel = async (ch: NotificationChannel) => {
-    if (!window.confirm(`确认删除通知渠道「${ch.name}」？`)) return;
+    if (!(await confirm(`确认删除通知渠道「${ch.name}」？`))) return;
     setBusy(`del-ch-${ch.id}`);
     try {
       await apiRequest(`/api/notifications/channels/${encodeURIComponent(ch.id)}`, { method: 'DELETE' });
@@ -733,7 +735,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
   };
 
   const handleClearEventHistory = async () => {
-    if (!window.confirm('确认清空全部历史事件记录？')) return;
+    if (!(await confirm('确认清空全部历史事件记录？'))) return;
     await apiRequest('/api/events/history', { method: 'DELETE' });
     notify('success', '已清空事件历史');
     await loadAll();
@@ -2367,6 +2369,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
         </div>
       )}
 
+      {confirmDialog}
     </div>
   );
 };

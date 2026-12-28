@@ -460,6 +460,7 @@ type BackupSchedule struct {
 	Encrypt        bool     `json:"encrypt"`
 	EncryptedPass  string   `json:"encryptedPassphrase,omitempty"`
 	RetentionCount int      `json:"retentionCount"`
+	RetentionDays  int      `json:"retentionDays,omitempty"`
 	LastRunAt      string   `json:"lastRunAt,omitempty"`
 	LastStatus     string   `json:"lastStatus,omitempty"`
 	LastMessage    string   `json:"lastMessage,omitempty"`
@@ -2122,14 +2123,10 @@ func (s *Store) ImportRawStateKeys(updates map[string]json.RawMessage, mode stri
 		}
 	}
 
-	reBytes, err := json.MarshalIndent(merged, "", "  ")
-	if err != nil {
+	if err := s.saveRawStateMapLocked(merged); err != nil {
 		return nil, err
 	}
-	if err := atomicWriteFile(s.statePath, reBytes, 0o600); err != nil {
-		return nil, err
-	}
-	// Reload in-memory state cleanly from the updated state file
+	// Reload in-memory state cleanly from the active storage engine
 	maxAudit := s.state.Security.MaxAuditSizeBytes
 	if err := s.loadState(maxAudit); err != nil {
 		return nil, err

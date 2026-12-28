@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   Store,
   RefreshCw,
@@ -217,6 +218,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
   const [tab, setTab] = useState<StoreTab>('all');
   const [apps, setApps] = useState<AppStoreTemplate[]>([]);
   const [openrestyStatus, setOpenrestyStatus] = useState<OpenRestyStatus | null>(null);
+  const { confirm, confirmDialog } = useConfirm();
   const [streamSni, setStreamSni] = useState<StreamSniConfig | null>(null);
   const [settings, setSettings] = useState<AppStoreSettings>({
     repoUrl: 'https://apps-assets.fit2cloud.com/stable/1panel.json.zip',
@@ -450,7 +452,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
   };
 
   const handleUninstall = async (app: AppStoreTemplate) => {
-    if (!window.confirm(`确认卸载已安装应用「${app.name}」？（将停止容器并移除纳管记录）`)) return;
+    if (!(await confirm(`确认卸载已安装应用「${app.name}」？（将停止容器并移除纳管记录）`))) return;
     setBusy(`uninstall-${app.id}`);
     try {
       await apiRequest('/api/panel/appstore/uninstall', {
@@ -1281,6 +1283,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
           </div>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

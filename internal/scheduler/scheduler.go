@@ -44,11 +44,18 @@ type Scheduler struct {
 	notifier               *notifier.Service
 	backupRunner           func(ctx context.Context, scheduleID string)
 	containerUpdateRunner  func(ctx context.Context, nodeID string)
+	sslRenewRunner         func(ctx context.Context)
+	dbBackupRunner         func(ctx context.Context)
+	dbBackupInterval       time.Duration
 	mu                     sync.Mutex
 	runningJobs            map[string]bool
 	runningMon             map[string]bool
+	runningSslRenew        bool
+	runningDBBackup        bool
 	lastBackupMin          map[string]string
 	lastContainerUpdateMin map[string]string
+	lastSslRenewCheck      time.Time
+	lastDBBackupCheck      time.Time
 }
 
 func NewScheduler(st *store.Store, mon *MonitorService, notif *notifier.Service) *Scheduler {
@@ -77,6 +84,24 @@ func (s *Scheduler) SetContainerUpdateRunner(fn func(ctx context.Context, nodeID
 	s.containerUpdateRunner = fn
 }
 
+// SetSslRenewRunner registers the periodic SSL auto-renewal callback.
+func (s *Scheduler) SetSslRenewRunner(fn func(ctx context.Context)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sslRenewRunner = fn
+}
+
+// SetDBBackupRunner registers the periodic online control-plane database snapshot callback.
+func (s *Scheduler) SetDBBackupRunner(interval time.Duration, fn func(ctx context.Context)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if interval < time.Minute {
+		interval = 24 * time.Hour
+	}
+	s.dbBackupInterval = interval
+	s.dbBackupRunner = fn
+}
+
 // Start runs the background scheduler loop until ctx is canceled.
 func (s *Scheduler) Start(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
@@ -91,6 +116,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.tickMonitors(ctx, now.UTC())
 			s.tickBackupSchedules(ctx, now.UTC())
 			s.tickContainerAutoUpdates(ctx, now.UTC())
+			s.tickSslAutoRenew(ctx, now.UTC())
+			s.tickDBAutoBackup(ctx, now.UTC())
 		}
 	}
 }
@@ -241,6 +268,60 @@ func (s *Scheduler) tickContainerAutoUpdates(ctx context.Context, now time.Time)
 		targetNode := nodeID
 		go runner(ctx, targetNode)
 	}
+}
+
+func (s *Scheduler) tickSslAutoRenew(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	runner := s.sslRenewRunner
+	if runner == nil || s.runningSslRenew {
+		s.mu.Unlock()
+		return
+	}
+	if !s.lastSslRenewCheck.IsZero() && now.Sub(s.lastSslRenewCheck) < 6*time.Hour {
+		s.mu.Unlock()
+		return
+	}
+	s.runningSslRenew = true
+	s.lastSslRenewCheck = now
+	s.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.runningSslRenew = false
+			s.mu.Unlock()
+		}()
+		runner(ctx)
+	}()
+}
+
+func (s *Scheduler) tickDBAutoBackup(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	runner := s.dbBackupRunner
+	interval := s.dbBackupInterval
+	if runner == nil || s.runningDBBackup {
+		s.mu.Unlock()
+		return
+	}
+	if interval < time.Minute {
+		interval = 24 * time.Hour
+	}
+	if !s.lastDBBackupCheck.IsZero() && now.Sub(s.lastDBBackupCheck) < interval {
+		s.mu.Unlock()
+		return
+	}
+	s.runningDBBackup = true
+	s.lastDBBackupCheck = now
+	s.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.runningDBBackup = false
+			s.mu.Unlock()
+		}()
+		runner(ctx)
+	}()
 }
 
 // RunCronJobNow executes a cron job immediately and updates its run metadata & nextRunAt.

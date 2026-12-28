@@ -12,11 +12,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -185,13 +189,25 @@ func (sm *SslManager) CreateAccount(ctx context.Context, input CreateAcmeAccount
 		name = fmt.Sprintf("%s (%s)", provider, email)
 	}
 
+	eabKid := strings.TrimSpace(input.EabKid)
+	eabHmac := strings.TrimSpace(input.EabHmacKey)
+	var zeroSSLEabNote string
+	if provider == "zerossl" && (eabKid == "" || eabHmac == "") {
+		if fetchedKid, fetchedHmac, err := fetchZeroSSLEab(ctx, email); err == nil {
+			eabKid = fetchedKid
+			eabHmac = fetchedHmac
+		} else {
+			zeroSSLEabNote = err.Error()
+		}
+	}
+
 	acc := store.StoredAcmeAccount{
 		Name:         name,
 		Email:        email,
 		Provider:     provider,
 		DirectoryURL: strings.TrimSpace(input.DirectoryURL),
 		KeyAlgorithm: keyAlgo,
-		EabKid:       strings.TrimSpace(input.EabKid),
+		EabKid:       eabKid,
 		IsDefault:    input.IsDefault,
 		Status:       "active",
 	}
@@ -201,21 +217,60 @@ func (sm *SslManager) CreateAccount(ctx context.Context, input CreateAcmeAccount
 		homeDir := sm.acmeHomeDir()
 		_ = os.MkdirAll(homeDir, 0o700)
 		args := []string{"--home", homeDir, "--register-account", "-m", email, "--server", resolveAcmeServer(provider, acc.DirectoryURL)}
-		if acc.EabKid != "" && strings.TrimSpace(input.EabHmacKey) != "" {
-			args = append(args, "--eab-kid", acc.EabKid, "--eab-hmac-key", strings.TrimSpace(input.EabHmacKey))
+		if acc.EabKid != "" && eabHmac != "" {
+			args = append(args, "--eab-kid", acc.EabKid, "--eab-hmac-key", eabHmac)
 		}
 		res := sm.panel.RunLocalBin(ctx, bin, args, "", nil, 45*time.Second)
 		if res.ExitCode != 0 {
 			acc.Status = "pending"
 			acc.LastError = strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout))
 		}
+	} else if zeroSSLEabNote != "" {
+		acc.LastError = fmt.Sprintf("ZeroSSL 自动获取 EAB 暂未成功（可稍后补充手动 EAB 或安装 acme.sh 后自动重试）：%s", zeroSSLEabNote)
 	}
 
-	created, err := sm.store.CreateAcmeAccount(acc, input.EabHmacKey)
+	created, err := sm.store.CreateAcmeAccount(acc, eabHmac)
 	if err != nil {
 		return store.PublicAcmeAccount{}, err
 	}
 	return created.ToPublic(), nil
+}
+
+func fetchZeroSSLEab(ctx context.Context, email string) (string, string, error) {
+	form := url.Values{}
+	form.Set("email", email)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.zerossl.com/acme/eab-credentials-email", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if err != nil {
+		return "", "", err
+	}
+	var parsed struct {
+		Success    bool   `json:"success"`
+		EabKid     string `json:"eab_kid"`
+		EabHmacKey string `json:"eab_hmac_key"`
+		Error      struct {
+			Info string `json:"info"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", fmt.Errorf("ZeroSSL EAB 响应解析失败 (HTTP %d)", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 || !parsed.Success || parsed.EabKid == "" || parsed.EabHmacKey == "" {
+		msg := firstNonEmpty(parsed.Error.Info, parsed.Error.Type, fmt.Sprintf("HTTP %d", resp.StatusCode))
+		return "", "", fmt.Errorf("ZeroSSL 返回: %s", msg)
+	}
+	return parsed.EabKid, parsed.EabHmacKey, nil
 }
 
 // DeleteAccount removes an ACME account by ID.
@@ -545,7 +600,58 @@ func (sm *SslManager) RenewCertificate(ctx context.Context, certID string, force
 	return pub, nil
 }
 
+// RunAutoRenewSweep inspects all ACME certificates with auto-renew enabled and renews those within renewBeforeDays.
+func (sm *SslManager) RunAutoRenewSweep(ctx context.Context) (int, int, []string) {
+	now := time.Now().UTC()
+	renewed := 0
+	failed := 0
+	var messages []string
+	for _, cert := range sm.store.ListSslCertificates() {
+		if cert.Source != "acme_dns" && cert.Source != "acme_http" {
+			continue
+		}
+		if !cert.AutoRenew {
+			continue
+		}
+		renewBefore := cert.RenewBeforeDays
+		if renewBefore <= 0 {
+			renewBefore = 30
+		}
+		due := cert.Status == "expiring" || cert.Status == "expired"
+		if cert.ValidTo != "" {
+			if t, err := time.Parse(time.RFC3339, cert.ValidTo); err == nil {
+				remDays := int(t.Sub(now).Hours() / 24)
+				if remDays <= renewBefore {
+					due = true
+				}
+			}
+		} else if cert.DaysRemaining != nil && *cert.DaysRemaining <= renewBefore {
+			due = true
+		}
+		if !due {
+			continue
+		}
+		if _, err := sm.RenewCertificate(ctx, cert.ID, false); err != nil {
+			failed++
+			messages = append(messages, fmt.Sprintf("%s 续签失败: %s", firstNonEmpty(cert.PrimaryDomain, cert.Name), err.Error()))
+		} else {
+			renewed++
+			messages = append(messages, fmt.Sprintf("%s 已自动续签并同步", firstNonEmpty(cert.PrimaryDomain, cert.Name)))
+		}
+	}
+	return renewed, failed, messages
+}
+
 func (sm *SslManager) runAcmeIssueOrRenew(ctx context.Context, cert store.StoredSslCertificate, acc store.StoredAcmeAccount, force bool) (store.PublicSslCertificate, error) {
+	if cert.Source != "acme_dns" {
+		if nodeID := strings.TrimSpace(cert.WebrootNodeID); nodeID != "" && nodeID != "local" {
+			cert.Status = "failed"
+			cert.LastError = "HTTP-01 Webroot 校验仅支持控制面本机节点 (local)；远程节点或泛域名证书请改用 DNS-01 自动校验"
+			saved, _ := sm.store.UpsertSslCertificate(cert, "")
+			return saved.ToPublic(), errors.New(cert.LastError)
+		}
+	}
+
 	bin := sm.findAcmeShBin()
 	if bin == "" {
 		cert.Status = "failed"
@@ -672,6 +778,7 @@ type DeployCertInput struct {
 	NodeID    string `json:"nodeId"`
 	WebsiteID string `json:"websiteId"`
 	TargetDir string `json:"targetDir"`
+	Remark    string `json:"remark"`
 }
 
 // DeployCertificate pushes cert/key PEM to an OpenResty website, NetPulse Panel HTTPS, or custom path.
@@ -701,6 +808,7 @@ func (sm *SslManager) DeployCertificate(ctx context.Context, certID string, inpu
 		ID:         "dep-" + ncrypto.RandomHex(4),
 		Kind:       kind,
 		NodeID:     nodeID,
+		Remark:     strings.TrimSpace(input.Remark),
 		DeployedAt: time.Now().UTC().Format(time.RFC3339),
 		Status:     "synced",
 	}
@@ -786,6 +894,10 @@ func (sm *SslManager) DeployCertificate(ctx context.Context, certID string, inpu
 	for i := range cert.Deployments {
 		d := cert.Deployments[i]
 		if d.Kind == dep.Kind && d.NodeID == dep.NodeID && d.WebsiteID == dep.WebsiteID && d.TargetDir == dep.TargetDir {
+			dep.ID = d.ID
+			if dep.Remark == "" {
+				dep.Remark = d.Remark
+			}
 			cert.Deployments[i] = dep
 			replaced = true
 			break
@@ -799,6 +911,245 @@ func (sm *SslManager) DeployCertificate(ctx context.Context, certID string, inpu
 		return store.PublicSslCertificate{}, msg, err
 	}
 	return saved.ToPublic(), msg, nil
+}
+
+// RemoveDeployment removes a tracked push destination from a managed certificate.
+func (sm *SslManager) RemoveDeployment(certID, depID string) (store.PublicSslCertificate, error) {
+	cert, ok := sm.store.GetSslCertificate(certID)
+	if !ok {
+		return store.PublicSslCertificate{}, errors.New("证书不存在")
+	}
+	next := make([]store.SslCertDeployment, 0, len(cert.Deployments))
+	found := false
+	for _, d := range cert.Deployments {
+		if d.ID == depID {
+			found = true
+			continue
+		}
+		next = append(next, d)
+	}
+	if !found {
+		return store.PublicSslCertificate{}, errors.New("推送位置不存在")
+	}
+	cert.Deployments = next
+	saved, err := sm.store.UpsertSslCertificate(cert, "")
+	if err != nil {
+		return store.PublicSslCertificate{}, err
+	}
+	return saved.ToPublic(), nil
+}
+
+// UpdateDeploymentRemark updates the user remark/label for a tracked push destination.
+func (sm *SslManager) UpdateDeploymentRemark(certID, depID, remark string) (store.PublicSslCertificate, error) {
+	cert, ok := sm.store.GetSslCertificate(certID)
+	if !ok {
+		return store.PublicSslCertificate{}, errors.New("证书不存在")
+	}
+	found := false
+	for i := range cert.Deployments {
+		if cert.Deployments[i].ID == depID {
+			cert.Deployments[i].Remark = strings.TrimSpace(remark)
+			found = true
+			break
+		}
+	}
+	if !found {
+		return store.PublicSslCertificate{}, errors.New("推送位置不存在")
+	}
+	saved, err := sm.store.UpsertSslCertificate(cert, "")
+	if err != nil {
+		return store.PublicSslCertificate{}, err
+	}
+	return saved.ToPublic(), nil
+}
+
+// SyncWebsiteBinding keeps a certificate's internal deployment list in sync when a website binds, changes, or unbinds sslCertId.
+func (sm *SslManager) SyncWebsiteBinding(ctx context.Context, site store.PanelWebsite) error {
+	targetCertID := strings.TrimSpace(site.SslCertID)
+	for _, c := range sm.store.ListSslCertificates() {
+		if c.ID == targetCertID {
+			continue
+		}
+		next := make([]store.SslCertDeployment, 0, len(c.Deployments))
+		changed := false
+		for _, d := range c.Deployments {
+			if d.Kind == "website" && d.WebsiteID == site.ID {
+				changed = true
+				continue
+			}
+			next = append(next, d)
+		}
+		if changed {
+			c.Deployments = next
+			_, _ = sm.store.UpsertSslCertificate(c, "")
+		}
+	}
+	if targetCertID == "" {
+		return nil
+	}
+	cert, ok := sm.store.GetSslCertificate(targetCertID)
+	if !ok {
+		return errors.New("绑定的证书不存在")
+	}
+	if cert.CertPem == "" {
+		return errors.New("绑定的证书尚未签发或无 PEM 内容")
+	}
+	keyPem, err := sm.store.DecryptSslPrivateKey(cert)
+	if err != nil {
+		return err
+	}
+	if err := sm.panel.MakeDirectory(ctx, site.NodeID, site.CertDir); err != nil {
+		return err
+	}
+	if err := sm.panel.WriteBytes(ctx, site.NodeID, path.Join(site.CertDir, "fullchain.pem"), []byte(cert.CertPem), 0o644); err != nil {
+		return err
+	}
+	if err := sm.panel.WriteBytes(ctx, site.NodeID, path.Join(site.CertDir, "privkey.pem"), []byte(keyPem), 0o600); err != nil {
+		return err
+	}
+	_, _ = sm.panel.ReloadOpenResty(ctx, site.NodeID)
+
+	dep := store.SslCertDeployment{
+		ID:            "dep-" + ncrypto.RandomHex(4),
+		Kind:          "website",
+		NodeID:        site.NodeID,
+		WebsiteID:     site.ID,
+		WebsiteDomain: site.PrimaryDomain,
+		TargetDir:     site.CertDir,
+		DeployedAt:    time.Now().UTC().Format(time.RFC3339),
+		Status:        "synced",
+		Message:       "已随站点自动绑定并同步",
+	}
+	replaced := false
+	for i := range cert.Deployments {
+		d := cert.Deployments[i]
+		if d.Kind == "website" && d.WebsiteID == site.ID {
+			dep.ID = d.ID
+			dep.Remark = d.Remark
+			cert.Deployments[i] = dep
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		cert.Deployments = append(cert.Deployments, dep)
+	}
+	_, err = sm.store.UpsertSslCertificate(cert, "")
+	return err
+}
+
+// RemoveWebsiteDeployments removes stale website deployment bindings when a website is deleted.
+func (sm *SslManager) RemoveWebsiteDeployments(websiteID string) {
+	id := strings.TrimSpace(websiteID)
+	if id == "" {
+		return
+	}
+	for _, c := range sm.store.ListSslCertificates() {
+		next := make([]store.SslCertDeployment, 0, len(c.Deployments))
+		changed := false
+		for _, d := range c.Deployments {
+			if d.Kind == "website" && d.WebsiteID == id {
+				changed = true
+				continue
+			}
+			next = append(next, d)
+		}
+		if changed {
+			c.Deployments = next
+			_, _ = sm.store.UpsertSslCertificate(c, "")
+		}
+	}
+}
+
+// SyncPanelHTTPSBinding tracks the vault certificate selected for NetPulse panel HTTPS so renewals auto-sync.
+func (sm *SslManager) SyncPanelHTTPSBinding(certID string) {
+	targetCertID := strings.TrimSpace(certID)
+	for _, c := range sm.store.ListSslCertificates() {
+		if c.ID == targetCertID {
+			continue
+		}
+		next := make([]store.SslCertDeployment, 0, len(c.Deployments))
+		changed := false
+		for _, d := range c.Deployments {
+			if d.Kind == "panel_https" {
+				changed = true
+				continue
+			}
+			next = append(next, d)
+		}
+		if changed {
+			c.Deployments = next
+			_, _ = sm.store.UpsertSslCertificate(c, "")
+		}
+	}
+	if targetCertID == "" {
+		return
+	}
+	cert, ok := sm.store.GetSslCertificate(targetCertID)
+	if !ok {
+		return
+	}
+	customDir := ""
+	if sm.tls != nil {
+		customDir = sm.tls.CustomCertDir()
+	}
+	dep := store.SslCertDeployment{
+		ID:         "dep-" + ncrypto.RandomHex(4),
+		Kind:       "panel_https",
+		NodeID:     "local",
+		TargetDir:  customDir,
+		DeployedAt: time.Now().UTC().Format(time.RFC3339),
+		Status:     "synced",
+		Message:    "已随 NetPulse HTTPS 设置自动绑定并同步",
+	}
+	replaced := false
+	for i := range cert.Deployments {
+		if cert.Deployments[i].Kind == "panel_https" {
+			dep.ID = cert.Deployments[i].ID
+			dep.Remark = cert.Deployments[i].Remark
+			cert.Deployments[i] = dep
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		cert.Deployments = append(cert.Deployments, dep)
+	}
+	_, _ = sm.store.UpsertSslCertificate(cert, "")
+}
+
+// DeployAllTargets re-pushes the certificate to all configured deployment destinations.
+func (sm *SslManager) DeployAllTargets(ctx context.Context, certID string) (store.PublicSslCertificate, int, int, error) {
+	cert, ok := sm.store.GetSslCertificate(certID)
+	if !ok {
+		return store.PublicSslCertificate{}, 0, 0, errors.New("证书不存在")
+	}
+	if len(cert.Deployments) == 0 {
+		return cert.ToPublic(), 0, 0, errors.New("当前证书尚未添加任何推送位置")
+	}
+	snapshot := make([]store.SslCertDeployment, len(cert.Deployments))
+	copy(snapshot, cert.Deployments)
+	okCount := 0
+	failCount := 0
+	for _, d := range snapshot {
+		_, _, err := sm.DeployCertificate(ctx, certID, DeployCertInput{
+			Kind:      d.Kind,
+			NodeID:    d.NodeID,
+			WebsiteID: d.WebsiteID,
+			TargetDir: d.TargetDir,
+			Remark:    d.Remark,
+		})
+		if err != nil {
+			failCount++
+		} else {
+			okCount++
+		}
+	}
+	updated, ok := sm.store.GetSslCertificate(certID)
+	if !ok {
+		return store.PublicSslCertificate{}, okCount, failCount, errors.New("证书不存在")
+	}
+	return updated.ToPublic(), okCount, failCount, nil
 }
 
 // UpdateCertificate updates mutable settings (name, autoRenew, renewBeforeDays, autoPushOnRenew, remark).

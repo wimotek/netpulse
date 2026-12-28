@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useConfirm } from './ConfirmModal';
 import {
   Plus,
   RefreshCw,
@@ -48,6 +49,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
   onOpenPathInFiles,
   onOpenFloatingFiles,
 }) => {
+  const { confirm, confirmDialog } = useConfirm();
   const [lang, setLang] = useState<RuntimeLanguage>('php');
   const [items, setItems] = useState<RuntimeEnvironmentItem[]>([]);
   const [extTemplates, setExtTemplates] = useState<RuntimeExtensionTemplate[]>([]);
@@ -173,7 +175,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
   };
 
   const handleAction = async (rt: RuntimeEnvironmentItem, action: 'start' | 'stop' | 'restart' | 'delete') => {
-    if (action === 'delete' && !window.confirm(`确认删除运行环境「${rt.name}」？`)) return;
+    if (action === 'delete' && !(await confirm(`确认删除运行环境「${rt.name}」？`))) return;
     setBusy(`${action}-${rt.id}`);
     try {
       if (action === 'delete') {
@@ -651,6 +653,7 @@ export const RuntimesView: React.FC<RuntimesViewProps> = ({
           </div>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

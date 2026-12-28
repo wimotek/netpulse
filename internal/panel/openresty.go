@@ -614,6 +614,11 @@ func (m *Manager) SaveWebsite(ctx context.Context, input SaveWebsiteInput) (stor
 	paths := BuildOpenRestyPaths(cfg.BaseDir)
 	safeDirName := strings.ReplaceAll(primaryDomain, "*", "_wildcard_")
 	rootDir := path.Join(paths.SitesRootDir, safeDirName)
+	if customRoot := strings.TrimSpace(input.RootDir); customRoot != "" {
+		if sanitized, rErr := SanitizePosixPath(customRoot); rErr == nil && sanitized != "/" && !isProtectedSystemPath(sanitized) {
+			rootDir = sanitized
+		}
+	}
 	certDir := path.Join(paths.CertsDir, safeDirName)
 	confPath := path.Join(paths.SitesConfDir, safeDirName+".conf")
 
@@ -786,6 +791,26 @@ func (m *Manager) DeleteWebsite(ctx context.Context, websiteID string) (string, 
 		reloadMsg = "站点已删除，但重载提示: " + relErr.Error()
 	}
 	return reloadMsg, nil
+}
+
+// GetWebsiteLogPath returns the normalized OpenResty access or error log file path for a site.
+func (m *Manager) GetWebsiteLogPath(site store.PanelWebsite, kind string) string {
+	cfg := m.resolveOpenRestyConfig(site.NodeID)
+	paths := BuildOpenRestyPaths(cfg.BaseDir)
+	safeAlias := strings.TrimSpace(site.Alias)
+	if safeAlias == "" {
+		safeAlias = strings.TrimSpace(site.PrimaryDomain)
+	}
+	if safeAlias == "" {
+		safeAlias = "site"
+	}
+	safeAlias = strings.ReplaceAll(safeAlias, "*", "_wildcard_")
+	safeAlias = strings.ReplaceAll(safeAlias, "/", "_")
+	logKind := "access"
+	if kind == "error" {
+		logKind = "error"
+	}
+	return path.Join(paths.LogsDir, safeAlias+"."+logKind+".log")
 }
 
 func validateNginxURL(raw string) error {

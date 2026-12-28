@@ -839,10 +839,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="w-full min-h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Top Bar Contract: [Wordmark] — [4 clean single-line nav links] — [Primary CTA + Theme icon] */}
-      <header className="sticky top-0 z-30 h-16 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto h-full px-6 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 h-16 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md w-full">
+        <div className="w-full h-full px-4 sm:px-6 lg:px-12 xl:px-16 2xl:px-24 flex items-center justify-between gap-4 sm:gap-8">
           <a
             href="#top"
             className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
@@ -891,17 +891,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </div>
       </header>
 
-      <main id="top" className="flex-1">
+      <main id="top" className="flex-1 w-full">
         {/* Hero Split Section */}
-        <section className="max-w-6xl mx-auto px-6 pt-14 pb-16 lg:pt-20 lg:pb-20">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center">
+        <section className="w-full min-h-[calc(100svh-4rem)] flex flex-col justify-center px-4 sm:px-6 lg:px-12 xl:px-16 2xl:px-24 py-10 sm:py-14 lg:py-16">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 sm:gap-10 lg:gap-12 xl:gap-16 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center min-w-0">
               <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-4 tracking-wide">
                 自托管多云与双栈 DNS 基础设施控制台
               </p>
               <h1
                 className="font-bold tracking-tight text-slate-900 dark:text-white leading-[1.12] mb-5"
-                style={{ fontSize: 'clamp(2.15rem, 3.8vw, 3.35rem)', textWrap: 'balance' }}
+                style={{ fontSize: 'clamp(2rem, 3.6vw, 3.75rem)', textWrap: 'balance' }}
               >
                 在一个控制面调度全球主机、双栈解析与自动化运维
               </h1>
@@ -937,8 +937,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-6">
-              <div className="relative h-72 sm:h-96 lg:h-full lg:min-h-[420px] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900">
+            <div className="lg:col-span-6 min-w-0">
+              <div className="relative h-64 sm:h-80 md:h-96 lg:h-full lg:min-h-[460px] xl:min-h-[520px] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900">
                 {!heroImgFailed ? (
                   <img
                     src={heroInfraImg}
@@ -1004,10 +1004,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
         {/* Core Capabilities Bento Grid */}
         <section
           id="capabilities"
-          className="border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/30 py-20"
+          className="w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/30 py-16 sm:py-20"
         >
-          <div className="max-w-6xl mx-auto px-6">
-            <div className="max-w-2xl mb-12">
+          <div className="w-full px-4 sm:px-6 lg:px-12 xl:px-16 2xl:px-24">
+            <div className="max-w-3xl mb-10 sm:mb-12">
               <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-2">
                 核心能力
               </p>
@@ -1123,8 +1123,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </section>
 
         {/* Architecture & Security Section */}
-        <section id="architecture" className="max-w-6xl mx-auto px-6 py-20">
-          <div id="security" className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start scroll-mt-24">
+        <section id="architecture" className="w-full px-4 sm:px-6 lg:px-12 xl:px-16 2xl:px-24 py-16 sm:py-20">
+          <div id="security" className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-start scroll-mt-24">
             <div className="lg:col-span-5">
               <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-2">
                 安全与可信架构
@@ -1180,9 +1180,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
         {/* Deployment Section */}
         <section
           id="deployment"
-          className="border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/30 py-20 scroll-mt-16"
+          className="w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/30 py-16 sm:py-20 scroll-mt-16"
         >
-          <div className="max-w-6xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+          <div className="w-full px-4 sm:px-6 lg:px-12 xl:px-16 2xl:px-24 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
             <div className="lg:col-span-5">
               <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mb-2">
                 快速部署
@@ -1233,8 +1233,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </main>
 
       {/* Quiet Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-        <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="w-full border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+        <div className="w-full px-4 sm:px-6 lg:px-12 xl:px-16 2xl:px-24 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div className="flex items-center gap-3">
             <span className="font-semibold text-slate-900 dark:text-slate-100">{siteTitle}</span>
             <span aria-hidden="true">·</span>
