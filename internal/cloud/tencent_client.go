@@ -339,7 +339,7 @@ func tencentDescribeEIPsByInstance(ctx context.Context, account store.StoredClou
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return result, err
 	}
-	for _, item := range resp.AddressSet {
+	for _, item := range resp.Response.AddressSet {
 		if item.InstanceID != "" {
 			result[item.InstanceID] = item
 		}
