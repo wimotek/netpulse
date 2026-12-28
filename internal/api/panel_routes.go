@@ -2191,7 +2191,10 @@ func (s *Server) handleSslIssueAcme(w http.ResponseWriter, r *http.Request) {
 	}
 	cert, err := s.ssl.IssueAcmeCertificate(r.Context(), body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "certificate": cert})
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":   err.Error(),
+			"lastLog": cert.LastLog,
+		})
 		return
 	}
 	s.store.AppendAudit(store.AuditLogEntry{

@@ -88,8 +88,28 @@ func TestRemoteHTTP01ValidationRejected(t *testing.T) {
 		WebrootPath:   "/var/www/html",
 	}
 	acc := store.StoredAcmeAccount{ID: "acc-1", Provider: "letsencrypt"}
-	_, err = sm.runAcmeIssueOrRenew(context.Background(), cert, acc, false)
+	_, err = sm.runAcmeIssueOrRenew(context.Background(), cert, acc, false, false)
 	if err == nil || !strings.Contains(err.Error(), "DNS-01") {
 		t.Fatalf("expected remote HTTP-01 rejection recommending DNS-01, got: %v", err)
 	}
+	if list := st.ListSslCertificates(); len(list) != 0 {
+		t.Fatalf("expected failed initial ACME issuance not to be persisted, got %d cert(s)", len(list))
+	}
 }
+
+func TestAcmeKeyAlgorithmDefaultsToEC384(t *testing.T) {
+	if got := normalizeKeyAlgorithm(""); got != "EC-384" {
+		t.Fatalf("expected default algorithm EC-384, got %s", got)
+	}
+	if got := acmeKeyLengthFlag(""); got != "ec-384" {
+		t.Fatalf("expected default acme keylength ec-384, got %s", got)
+	}
+	if got := acmeKeyLengthFlag("ec-256"); got != "ec-256" {
+		t.Fatalf("expected explicit ec-256 preserved, got %s", got)
+	}
+	conf := buildDefaultAcmeChallengeConf(80)
+	if !strings.Contains(conf, "listen 80 default_server;") || !strings.Contains(conf, "/.well-known/acme-challenge/") {
+		t.Fatalf("unexpected default ACME challenge conf: %s", conf)
+	}
+}
+

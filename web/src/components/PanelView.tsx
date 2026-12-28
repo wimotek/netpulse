@@ -175,7 +175,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
     email: '',
     provider: 'letsencrypt',
     directoryUrl: '',
-    keyAlgorithm: 'ec-256',
+    keyAlgorithm: 'ec-384',
     eabKid: '',
     eabHmacKey: '',
     isDefault: true,
@@ -183,6 +183,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
 
   const [issueAcmeModal, setIssueAcmeModal] = useState(false);
   const [issueAcmeError, setIssueAcmeError] = useState('');
+  const [issueAcmeLog, setIssueAcmeLog] = useState('');
   const [uploadCertError, setUploadCertError] = useState('');
   const [selfSignedError, setSelfSignedError] = useState('');
   const [issueAcmeForm, setIssueAcmeForm] = useState({
@@ -193,7 +194,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
     dnsProviderId: '',
     webrootNodeId: nodeId,
     webrootPath: '/opt/netpulse/data/openresty/sites',
-    keyAlgorithm: 'ec-256',
+    keyAlgorithm: 'ec-384',
     renewBeforeDays: 30,
   });
 
@@ -208,7 +209,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   const [selfSignedForm, setSelfSignedForm] = useState({
     name: '',
     domainsRaw: '',
-    keyAlgorithm: 'ec-256',
+    keyAlgorithm: 'ec-384',
     days: 365,
   });
 
@@ -718,7 +719,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
         email: '',
         provider: 'letsencrypt',
         directoryUrl: '',
-        keyAlgorithm: 'ec-256',
+        keyAlgorithm: 'ec-384',
         eabKid: '',
         eabHmacKey: '',
         isDefault: false,
@@ -761,6 +762,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
     }
     setBusy('issue-acme');
     setIssueAcmeError('');
+    setIssueAcmeLog('');
     try {
       const res = await apiRequest<{ certificate?: SslCertificateItem }>('/api/panel/ssl/certificates/acme', {
         method: 'POST',
@@ -784,12 +786,11 @@ export const PanelView: React.FC<PanelViewProps> = ({
       setIssueAcmeForm((prev) => ({ ...prev, name: '', domainsRaw: '' }));
       await refreshSslData(true);
     } catch (e: any) {
-      const maybeCert = e?.payload?.certificate as SslCertificateItem | undefined;
-      if (maybeCert) upsertCertLocal(maybeCert);
       const msg = e?.message || 'ACME 签发失败';
+      const detailLog = String(e?.payload?.lastLog || e?.payload?.certificate?.lastLog || '').trim();
       setIssueAcmeError(msg);
+      setIssueAcmeLog(detailLog);
       notify('error', msg);
-      await refreshSslData(true);
     } finally {
       setBusy(null);
     }
@@ -1326,6 +1327,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
               <button
                 onClick={() => {
                   setIssueAcmeError('');
+                  setIssueAcmeLog('');
                   setIssueAcmeForm((prev) => ({
                     ...prev,
                     acmeAccountId: prev.acmeAccountId || acmeAccounts.find((a) => a.isDefault)?.id || acmeAccounts[0]?.id || '',
@@ -1376,6 +1378,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                   <button
                     onClick={() => {
                       setIssueAcmeError('');
+                      setIssueAcmeLog('');
                       setIssueAcmeForm((prev) => ({
                         ...prev,
                         acmeAccountId: prev.acmeAccountId || acmeAccounts.find((a) => a.isDefault)?.id || acmeAccounts[0]?.id || '',
@@ -2186,6 +2189,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
                         const targetId = acmeAcctNotice.account?.id || acmeAccounts.find((a) => a.isDefault)?.id || acmeAccounts[0]?.id || '';
                         closeAcmeAcctModal();
                         setIssueAcmeError('');
+                        setIssueAcmeLog('');
                         setIssueAcmeForm((prev) => ({
                           ...prev,
                           acmeAccountId: targetId,
@@ -2367,8 +2371,18 @@ export const PanelView: React.FC<PanelViewProps> = ({
               </button>
             </div>
             {issueAcmeError && (
-              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-rose-700 dark:text-rose-300">
-                {issueAcmeError}
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-rose-700 dark:text-rose-300 space-y-1.5">
+                <div className="whitespace-pre-wrap break-words">{issueAcmeError}</div>
+                {issueAcmeLog && (
+                  <details>
+                    <summary className="cursor-pointer select-none text-[11px] font-medium hover:underline">
+                      查看 acme.sh 详细日志
+                    </summary>
+                    <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-slate-950/90 text-slate-200 p-2 text-[10px] font-mono whitespace-pre-wrap break-all">
+                      {issueAcmeLog}
+                    </pre>
+                  </details>
+                )}
               </div>
             )}
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -2447,7 +2461,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
               <div className="space-y-2 rounded-lg border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3">
                 <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
                   <strong>什么是 HTTP-01 验证目录 (Webroot)？</strong> 仅用于在签发/续签时临时写入{' '}
-                  <code className="font-mono">/.well-known/acme-challenge/</code> 验证文件，<strong>不是证书存放路径</strong>。证书仍保存在「证书夹」中，可后续推送至任意网站或目录。
+                  <code className="font-mono">/.well-known/acme-challenge/</code> 验证文件，<strong>不是证书存放路径</strong>。保持默认路径时会自动匹配本机同域名 OpenResty 站点根目录（或使用共享 ACME 目录）；如需签发泛域名或远程服务器证书，请改用 DNS-01。
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
@@ -2474,13 +2488,13 @@ export const PanelView: React.FC<PanelViewProps> = ({
                           setIssueAcmeForm((prev) => ({
                             ...prev,
                             webrootNodeId: site.nodeId || prev.webrootNodeId,
-                            webrootPath: `/opt/netpulse/data/openresty/sites/${site.primaryDomain}`,
+                            webrootPath: site.rootDir || `/opt/netpulse/data/openresty/sites/${site.primaryDomain}`,
                           }));
                         }
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     >
-                      <option value="">不限网站，手动填写路径</option>
+                      <option value="">自动匹配站点 / 手动填写路径</option>
                       {allWebsites.map((w) => (
                         <option key={w.id} value={w.id}>
                           {w.primaryDomain} ({w.nodeId})
@@ -2508,8 +2522,8 @@ export const PanelView: React.FC<PanelViewProps> = ({
                   onChange={(e) => setIssueAcmeForm({ ...issueAcmeForm, keyAlgorithm: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                 >
-                  <option value="ec-256">ECC P-256 (推荐)</option>
-                  <option value="ec-384">ECC P-384</option>
+                  <option value="ec-384">ECC P-384 (推荐)</option>
+                  <option value="ec-256">ECC P-256</option>
                   <option value="rsa-2048">RSA 2048</option>
                   <option value="rsa-4096">RSA 4096</option>
                 </select>
@@ -2638,8 +2652,8 @@ export const PanelView: React.FC<PanelViewProps> = ({
                   onChange={(e) => setSelfSignedForm({ ...selfSignedForm, keyAlgorithm: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                 >
+                  <option value="ec-384">EC-384 (推荐)</option>
                   <option value="ec-256">EC-256</option>
-                  <option value="ec-384">EC-384</option>
                   <option value="rsa-2048">RSA-2048</option>
                 </select>
               </div>

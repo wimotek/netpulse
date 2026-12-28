@@ -442,6 +442,7 @@ func (m *Manager) InitOpenResty(ctx context.Context, nodeID string, input InitOp
 	if err := m.WriteFile(ctx, nodeID, paths.MainConfFile, mainConf); err != nil {
 		return OpenRestyStatus{}, "", err
 	}
+	_ = m.writeDefaultAcmeChallengeConf(ctx, nodeID, paths, httpPort)
 	composeYaml := buildOpenRestyComposeYaml(containerName, image, httpPort, httpsPort, hostMountDir)
 	if err := m.WriteFile(ctx, nodeID, paths.ComposeFile, composeYaml); err != nil {
 		return OpenRestyStatus{}, "", err
@@ -503,6 +504,69 @@ func (m *Manager) ReloadOpenResty(ctx context.Context, nodeID string) (string, e
 		return "", errors.New(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "重载失败")))
 	}
 	return strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout, "重载成功")), nil
+}
+
+func buildDefaultAcmeChallengeConf(httpPort int) string {
+	if httpPort <= 0 || httpPort > 65535 {
+		httpPort = 80
+	}
+	return fmt.Sprintf(`# Managed by NetPulse — default HTTP-01 ACME challenge fallback server
+server {
+    listen %d default_server;
+    server_name _;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /opt/netpulse/data/openresty/sites;
+        default_type "text/plain";
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}
+`, httpPort)
+}
+
+func (m *Manager) writeDefaultAcmeChallengeConf(ctx context.Context, nodeID string, paths OpenRestyPaths, httpPort int) error {
+	if err := m.MakeDirectory(ctx, nodeID, paths.DefaultConfDir); err != nil {
+		return err
+	}
+	target := path.Join(paths.DefaultConfDir, "00-acme-challenge.conf")
+	return m.WriteFile(ctx, nodeID, target, buildDefaultAcmeChallengeConf(httpPort))
+}
+
+// EnsureDefaultAcmeChallengeConf ensures the fallback HTTP-01 challenge server conf exists
+// in conf/default/ and reloads OpenResty if it was newly added, rolling back on syntax conflict.
+func (m *Manager) EnsureDefaultAcmeChallengeConf(ctx context.Context, nodeID string) error {
+	if strings.TrimSpace(nodeID) == "" {
+		nodeID = "local"
+	}
+	cfg := m.resolveOpenRestyConfig(nodeID)
+	paths := BuildOpenRestyPaths(cfg.BaseDir)
+	target := path.Join(paths.DefaultConfDir, "00-acme-challenge.conf")
+
+	if IsLocalNode(nodeID) {
+		if _, err := os.Stat(paths.MainConfFile); err != nil {
+			// OpenResty has not been initialized on this node yet.
+			return nil
+		}
+		if _, err := os.Stat(target); err == nil {
+			return nil
+		}
+	}
+
+	if err := m.writeDefaultAcmeChallengeConf(ctx, nodeID, paths, cfg.HTTPPort); err != nil {
+		return err
+	}
+	if _, err := m.ReloadOpenResty(ctx, nodeID); err != nil {
+		if strings.Contains(err.Error(), "Nginx 配置语法错误") && IsLocalNode(nodeID) {
+			// Roll back if another custom server block already claims default_server on this port.
+			_ = os.Remove(target)
+			return err
+		}
+	}
+	return nil
 }
 
 // SaveWebsiteInput carries frontend website create/update payload.
@@ -1006,7 +1070,12 @@ func renderWebsiteConf(site store.PanelWebsite, paths OpenRestyPaths) string {
 	b.WriteString(fmt.Sprintf("    server_name %s;\n", strings.Join(serverNames, " ")))
 	b.WriteString(fmt.Sprintf("    access_log /opt/netpulse/data/openresty/logs/%s.access.log;\n", safeName))
 	b.WriteString(fmt.Sprintf("    error_log  /opt/netpulse/data/openresty/logs/%s.error.log;\n", safeName))
-	b.WriteString("    location /.well-known/acme-challenge/ {\n")
+	b.WriteString("    location ^~ /.well-known/acme-challenge/ {\n")
+	b.WriteString("        root /opt/netpulse/data/openresty/sites;\n")
+	b.WriteString("        default_type \"text/plain\";\n")
+	b.WriteString("        try_files $uri @site_acme_challenge;\n")
+	b.WriteString("    }\n")
+	b.WriteString("    location @site_acme_challenge {\n")
 	b.WriteString(fmt.Sprintf("        root %s;\n", containerRoot))
 	b.WriteString("    }\n")
 

@@ -544,6 +544,7 @@ func (sm *SslManager) IssueAcmeCertificate(ctx context.Context, input IssueAcmeI
 	}
 
 	rec := store.StoredSslCertificate{
+		ID:              "ssl-" + ncrypto.RandomHex(5),
 		Name:            name,
 		PrimaryDomain:   domains[0],
 		Domains:         domains,
@@ -559,12 +560,9 @@ func (sm *SslManager) IssueAcmeCertificate(ctx context.Context, input IssueAcmeI
 		AutoPushOnRenew: autoPush,
 		Remark:          strings.TrimSpace(input.Remark),
 	}
-	saved, err := sm.store.UpsertSslCertificate(rec, "")
-	if err != nil {
-		return store.PublicSslCertificate{}, err
-	}
-
-	return sm.runAcmeIssueOrRenew(ctx, saved, acc, false)
+	// Do not persist a brand-new ACME certificate before acme.sh succeeds,
+	// so failed issuance attempts never leave broken entries in the vault list.
+	return sm.runAcmeIssueOrRenew(ctx, rec, acc, false, false)
 }
 
 // RenewCertificate renews an ACME certificate and optionally auto-pushes to all existing deployments.
@@ -580,7 +578,7 @@ func (sm *SslManager) RenewCertificate(ctx context.Context, certID string, force
 	if !ok {
 		return store.PublicSslCertificate{}, errors.New("关联的 ACME 账号不存在")
 	}
-	pub, err := sm.runAcmeIssueOrRenew(ctx, cert, acc, force)
+	pub, err := sm.runAcmeIssueOrRenew(ctx, cert, acc, force, true)
 	if err != nil {
 		return pub, err
 	}
@@ -642,40 +640,115 @@ func (sm *SslManager) RunAutoRenewSweep(ctx context.Context) (int, int, []string
 	return renewed, failed, messages
 }
 
-func (sm *SslManager) runAcmeIssueOrRenew(ctx context.Context, cert store.StoredSslCertificate, acc store.StoredAcmeAccount, force bool) (store.PublicSslCertificate, error) {
+func (sm *SslManager) resolveHTTP01Webroot(ctx context.Context, cert store.StoredSslCertificate) (string, error) {
+	baseDir := DefaultOpenRestyBaseDir()
+	if sm.panel != nil {
+		baseDir = sm.panel.resolveOpenRestyConfig("local").BaseDir
+	}
+	paths := BuildOpenRestyPaths(baseDir)
+	rawPath := strings.TrimSpace(cert.WebrootPath)
+	useAuto := rawPath == "" ||
+		strings.TrimSuffix(rawPath, "/") == strings.TrimSuffix(paths.SitesRootDir, "/") ||
+		strings.TrimSuffix(rawPath, "/") == "/opt/netpulse/data/openresty/sites"
+
+	if useAuto {
+		// Match any existing local OpenResty website serving one of the requested domains
+		domainSet := make(map[string]struct{}, len(cert.Domains))
+		for _, d := range cert.Domains {
+			domainSet[strings.ToLower(strings.TrimSpace(d))] = struct{}{}
+		}
+		for _, site := range sm.store.ListPanelWebsites("local") {
+			matched := false
+			if _, ok := domainSet[strings.ToLower(strings.TrimSpace(site.PrimaryDomain))]; ok {
+				matched = true
+			}
+			if !matched {
+				for _, al := range site.Aliases {
+					if _, ok := domainSet[strings.ToLower(strings.TrimSpace(al))]; ok {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				candidate := strings.TrimSpace(site.RootDir)
+				if candidate == "" && strings.TrimSpace(site.PrimaryDomain) != "" {
+					safeName := firstNonEmpty(strings.TrimSpace(site.Alias), strings.ReplaceAll(site.PrimaryDomain, "*", "_wildcard_"))
+					candidate = filepath.Join(paths.SitesRootDir, safeName)
+				}
+				if candidate != "" {
+					if clean, err := SanitizePosixPath(candidate); err == nil && clean != "/" {
+						_ = os.MkdirAll(clean, 0o755)
+						return clean, nil
+					}
+				}
+			}
+		}
+		// No existing site matched: use OpenResty shared sites root and ensure fallback ACME listener conf exists.
+		_ = os.MkdirAll(paths.SitesRootDir, 0o755)
+		if sm.panel != nil {
+			_ = sm.panel.EnsureDefaultAcmeChallengeConf(ctx, "local")
+		}
+		return paths.SitesRootDir, nil
+	}
+
+	webroot, err := SanitizePosixPath(rawPath)
+	if err != nil || webroot == "/" {
+		return "", errors.New("HTTP-01 模式需要有效的 Webroot 目录")
+	}
+	_ = os.MkdirAll(webroot, 0o755)
+	return webroot, nil
+}
+
+func (sm *SslManager) runAcmeIssueOrRenew(ctx context.Context, cert store.StoredSslCertificate, acc store.StoredAcmeAccount, force bool, persistOnFailure bool) (store.PublicSslCertificate, error) {
+	outDir := ""
+	fail := func(msg string, err error) (store.PublicSslCertificate, error) {
+		cert.Status = "failed"
+		cert.LastError = msg
+		if persistOnFailure {
+			saved, _ := sm.store.UpsertSslCertificate(cert, "")
+			return saved.ToPublic(), err
+		}
+		if outDir != "" {
+			_ = os.RemoveAll(outDir)
+		}
+		return cert.ToPublic(), err
+	}
+
 	if cert.Source != "acme_dns" {
 		if nodeID := strings.TrimSpace(cert.WebrootNodeID); nodeID != "" && nodeID != "local" {
-			cert.Status = "failed"
-			cert.LastError = "HTTP-01 Webroot 校验仅支持控制面本机节点 (local)；远程节点或泛域名证书请改用 DNS-01 自动校验"
-			saved, _ := sm.store.UpsertSslCertificate(cert, "")
-			return saved.ToPublic(), errors.New(cert.LastError)
+			msg := "HTTP-01 Webroot 校验仅支持控制面本机节点 (local)；远程节点或泛域名证书请改用 DNS-01 自动校验"
+			return fail(msg, errors.New(msg))
 		}
 	}
 
 	bin := sm.findAcmeShBin()
 	if bin == "" {
-		cert.Status = "failed"
-		cert.LastError = "宿主机未安装 acme.sh（请安装 acme.sh 或使用手动上传/自签名证书）"
-		saved, _ := sm.store.UpsertSslCertificate(cert, "")
-		return saved.ToPublic(), errors.New(cert.LastError)
+		msg := "宿主机未安装 acme.sh（请安装 acme.sh 或使用手动上传/自签名证书）"
+		return fail(msg, errors.New(msg))
 	}
 
 	homeDir := sm.acmeHomeDir()
 	_ = os.MkdirAll(homeDir, 0o700)
-	outDir := filepath.Join(sm.store.DataDir(), "ssl-certs", cert.ID)
+	if strings.TrimSpace(cert.ID) == "" {
+		cert.ID = "ssl-" + ncrypto.RandomHex(5)
+	}
+	outDir = filepath.Join(sm.store.DataDir(), "ssl-certs", cert.ID)
 	_ = os.MkdirAll(outDir, 0o700)
 	fullchainPath := filepath.Join(outDir, "fullchain.pem")
 	keyPath := filepath.Join(outDir, "privkey.pem")
 
+	keyFlag := acmeKeyLengthFlag(cert.KeyAlgorithm)
 	args := []string{
 		"--home", homeDir,
 		"--issue",
 		"--server", resolveAcmeServer(acc.Provider, acc.DirectoryURL),
-		"--keylength", acmeKeyLengthFlag(cert.KeyAlgorithm),
+		"--keylength", keyFlag,
 		"--fullchain-file", fullchainPath,
 		"--key-file", keyPath,
 	}
-	if force {
+	// Latest acme.sh refuses ec-256 unless --force is explicitly passed.
+	if force || keyFlag == "ec-256" {
 		args = append(args, "--force")
 	}
 	for _, d := range cert.Domains {
@@ -683,38 +756,31 @@ func (sm *SslManager) runAcmeIssueOrRenew(ctx context.Context, cert store.Stored
 	}
 
 	var extraEnv []string
+	resolvedWebroot := ""
 	if cert.Source == "acme_dns" {
 		if cert.DnsProviderID == "" {
-			cert.Status = "failed"
-			cert.LastError = "DNS-01 模式需要绑定 DNS 服务商"
-			saved, _ := sm.store.UpsertSslCertificate(cert, "")
-			return saved.ToPublic(), errors.New(cert.LastError)
+			msg := "DNS-01 模式需要绑定 DNS 服务商"
+			return fail(msg, errors.New(msg))
 		}
 		prov, ok := sm.store.GetDnsProvider(cert.DnsProviderID)
 		if !ok {
-			cert.Status = "failed"
-			cert.LastError = "绑定的 DNS 服务商不存在"
-			saved, _ := sm.store.UpsertSslCertificate(cert, "")
-			return saved.ToPublic(), errors.New(cert.LastError)
+			msg := "绑定的 DNS 服务商不存在"
+			return fail(msg, errors.New(msg))
 		}
 		sec := sm.store.GetDnsProviderSecrets(prov.ID)
 		dnsPlugin, dnsEnv, err := mapDnsProviderToAcmeSh(prov, sec)
 		if err != nil {
-			cert.Status = "failed"
-			cert.LastError = err.Error()
-			saved, _ := sm.store.UpsertSslCertificate(cert, "")
-			return saved.ToPublic(), err
+			return fail(err.Error(), err)
 		}
 		args = append(args, "--dns", dnsPlugin)
 		extraEnv = append(extraEnv, dnsEnv...)
 	} else {
-		webroot, err := SanitizePosixPath(cert.WebrootPath)
-		if err != nil || webroot == "/" {
-			cert.Status = "failed"
-			cert.LastError = "HTTP-01 模式需要有效的 Webroot 目录"
-			saved, _ := sm.store.UpsertSslCertificate(cert, "")
-			return saved.ToPublic(), errors.New(cert.LastError)
+		webroot, err := sm.resolveHTTP01Webroot(ctx, cert)
+		if err != nil {
+			return fail(err.Error(), err)
 		}
+		resolvedWebroot = webroot
+		cert.WebrootPath = webroot
 		args = append(args, "-w", webroot)
 	}
 
@@ -726,26 +792,26 @@ func (sm *SslManager) runAcmeIssueOrRenew(ctx context.Context, cert store.Stored
 	cert.LastLog = logText
 
 	if res.ExitCode != 0 {
-		cert.Status = "failed"
-		cert.LastError = firstNonEmpty(strings.TrimSpace(res.Stderr), strings.TrimSpace(res.Stdout), "acme.sh 签发失败")
-		saved, _ := sm.store.UpsertSslCertificate(cert, "")
-		return saved.ToPublic(), errors.New(cert.LastError)
+		errMsg := firstNonEmpty(strings.TrimSpace(res.Stderr), strings.TrimSpace(res.Stdout), "acme.sh 签发失败")
+		if cert.Source == "acme_http" && (strings.Contains(logText, ": 404") || strings.Contains(logText, "Invalid response from http://")) {
+			errMsg = fmt.Sprintf(
+				"HTTP-01 验证返回 404（验证目录: %s）。请确认域名 80 端口已指向本机 OpenResty 且站点已创建/重载，或改用 DNS-01 自动验证。\n原始错误: %s",
+				resolvedWebroot,
+				errMsg,
+			)
+		}
+		return fail(errMsg, errors.New(errMsg))
 	}
 
 	certBytes, err1 := os.ReadFile(fullchainPath)
 	keyBytes, err2 := os.ReadFile(keyPath)
 	if err1 != nil || err2 != nil {
-		cert.Status = "failed"
-		cert.LastError = "签发完成但读取证书文件失败"
-		saved, _ := sm.store.UpsertSslCertificate(cert, "")
-		return saved.ToPublic(), errors.New(cert.LastError)
+		msg := "签发完成但读取证书文件失败"
+		return fail(msg, errors.New(msg))
 	}
 	meta, err := InspectPemCertificate(string(certBytes))
 	if err != nil {
-		cert.Status = "failed"
-		cert.LastError = err.Error()
-		saved, _ := sm.store.UpsertSslCertificate(cert, "")
-		return saved.ToPublic(), err
+		return fail(err.Error(), err)
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
@@ -1330,6 +1396,8 @@ func resolveAcmeServer(provider, customURL string) string {
 
 func normalizeKeyAlgorithm(algo string) string {
 	switch strings.ToUpper(strings.TrimSpace(algo)) {
+	case "EC-256":
+		return "EC-256"
 	case "EC-384":
 		return "EC-384"
 	case "RSA-2048":
@@ -1337,27 +1405,27 @@ func normalizeKeyAlgorithm(algo string) string {
 	case "RSA-4096":
 		return "RSA-4096"
 	default:
-		return "EC-256"
+		return "EC-384"
 	}
 }
 
 func acmeKeyLengthFlag(algo string) string {
 	switch normalizeKeyAlgorithm(algo) {
-	case "EC-384":
-		return "ec-384"
+	case "EC-256":
+		return "ec-256"
 	case "RSA-2048":
 		return "2048"
 	case "RSA-4096":
 		return "4096"
 	default:
-		return "ec-256"
+		return "ec-384"
 	}
 }
 
 func generateKeyByAlgo(algo string) (crypto.Signer, crypto.PublicKey, error) {
 	switch normalizeKeyAlgorithm(algo) {
-	case "EC-384":
-		k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case "EC-256":
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1375,7 +1443,7 @@ func generateKeyByAlgo(algo string) (crypto.Signer, crypto.PublicKey, error) {
 		}
 		return k, &k.PublicKey, nil
 	default:
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		if err != nil {
 			return nil, nil, err
 		}
