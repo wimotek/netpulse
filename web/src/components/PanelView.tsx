@@ -76,6 +76,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
   nodeId,
   nodes,
   onChangeNode,
+  onNavigate,
   onOpenPathInFiles,
   onOpenFloatingFiles,
 }) => {
@@ -1261,6 +1262,8 @@ export const PanelView: React.FC<PanelViewProps> = ({
           websites={websites}
           groups={websiteGroups}
           certs={certs}
+          acmeAccounts={acmeAccounts}
+          dnsProviders={dnsProviders}
           databases={databases}
           runtimes={runtimes}
           appTemplates={appTemplates}
@@ -1273,6 +1276,7 @@ export const PanelView: React.FC<PanelViewProps> = ({
           onOpenNginxTuner={() => setNginxTunerModal(true)}
           onOpenSharedPort443={() => setSharedPort443Modal(true)}
           onReloadOpenResty={handleReloadOpenResty}
+          onNavigate={onNavigate}
         />
       )}
 

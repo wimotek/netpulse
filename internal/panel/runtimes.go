@@ -28,17 +28,20 @@ type RuntimeExtensionTemplate struct {
 	Description string   `json:"description"`
 }
 
-// CreateRuntimeInput contains the parameters to provision a language runtime container.
+// CreateRuntimeInput contains the parameters to provision or update a language runtime container.
 type CreateRuntimeInput struct {
-	Language   string   `json:"language"`
-	Name       string   `json:"name"`
-	Source     string   `json:"source"`
-	Version    string   `json:"version"`
-	Image      string   `json:"image"`
-	Directory  string   `json:"directory"`
-	Port       string   `json:"port"`
-	Extensions []string `json:"extensions"`
-	Remark     string   `json:"remark"`
+	Language        string   `json:"language"`
+	Name            string   `json:"name"`
+	Source          string   `json:"source"`
+	Version         string   `json:"version"`
+	Image           string   `json:"image"`
+	Directory       string   `json:"directory"`
+	Port            string   `json:"port"`
+	RuntimeMode     string   `json:"runtimeMode"`
+	UpstreamAddress string   `json:"upstreamAddress"`
+	RunCommand      string   `json:"runCommand"`
+	Extensions      []string `json:"extensions"`
+	Remark          string   `json:"remark"`
 }
 
 // RuntimeDefaultMeta holds safe defaults for each supported runtime language.
@@ -107,7 +110,35 @@ func runtimeContainerName(lang, name string) string {
 	return strings.TrimRight(raw, "-._")
 }
 
-func buildRuntimeComposeYaml(containerName, image, port, hostMountDir, lang string, keepLive bool, extensions []string) string {
+func resolveRuntimeDefaults(lang, port, mode, upstream string) (string, string) {
+	cleanMode := strings.ToLower(strings.TrimSpace(mode))
+	if cleanMode == "" {
+		if lang == "php" {
+			cleanMode = "traditional"
+		} else {
+			cleanMode = "async"
+		}
+	}
+	cleanUpstream := strings.TrimSpace(upstream)
+	if cleanUpstream == "" {
+		p := strings.TrimSpace(port)
+		if p == "" {
+			if m, ok := supportedRuntimes[lang]; ok {
+				p = m.port
+			} else {
+				p = "8080"
+			}
+		}
+		if lang == "php" && cleanMode == "traditional" {
+			cleanUpstream = "127.0.0.1:" + p
+		} else {
+			cleanUpstream = "http://127.0.0.1:" + p
+		}
+	}
+	return cleanMode, cleanUpstream
+}
+
+func buildRuntimeComposeYaml(containerName, image, port, hostMountDir, hostOpenRestySitesDir, lang string, keepLive bool, extensions []string) string {
 	var b strings.Builder
 	b.WriteString("services:\n")
 	b.WriteString("  runtime:\n")
@@ -133,6 +164,10 @@ func buildRuntimeComposeYaml(containerName, image, port, hostMountDir, lang stri
 	}
 	b.WriteString("    volumes:\n")
 	fmt.Fprintf(&b, "      - '%s:/app'\n", strings.ReplaceAll(mountSrc, "'", "''"))
+	// Mount OpenResty sites directory 1:1 into PHP containers so FastCGI SCRIPT_FILENAME matches directly.
+	if lang == "php" && strings.TrimSpace(hostOpenRestySitesDir) != "" {
+		fmt.Fprintf(&b, "      - '%s:/opt/netpulse/data/openresty/sites'\n", strings.ReplaceAll(hostOpenRestySitesDir, "'", "''"))
+	}
 	return b.String()
 }
 
@@ -269,21 +304,32 @@ func (m *Manager) CreateRuntime(ctx context.Context, nodeID string, input Create
 	}
 
 	hostMountDir := ""
+	hostOpenRestySitesDir := ""
+	orCfg := m.resolveOpenRestyConfig(nodeID)
+	orSitesDir := BuildOpenRestyPaths(orCfg.BaseDir).SitesRootDir
 	if IsLocalNode(nodeID) && isRunningInContainer() {
 		dataDir := configuredDataDir()
 		hostDataDir := m.detectLocalHostDataDir(ctx, dataDir, dockerCheck.permissionOk)
 		hostMountDir = resolveOpenRestyHostMountDir(cleanDir, dataDir, hostDataDir)
+		hostOpenRestySitesDir = resolveOpenRestyHostMountDir(orSitesDir, dataDir, hostDataDir)
 		if hostMountDir == "" && strings.HasPrefix(cleanDir, strings.TrimSuffix(dataDir, "/")+"/") {
 			return store.PanelRuntimeEnvironment{}, errors.New("未能自动识别宿主机 ./data 的绝对路径，请设置环境变量 HOST_DATA_DIR")
 		}
+	} else {
+		hostOpenRestySitesDir = orSitesDir
 	}
+
+	if port == "" {
+		port = meta.port
+	}
+	runtimeMode, upstreamAddress := resolveRuntimeDefaults(lang, port, input.RuntimeMode, input.UpstreamAddress)
 
 	cName := runtimeContainerName(lang, name)
 	if err := m.MakeDirectory(ctx, nodeID, cleanDir); err != nil {
 		return store.PanelRuntimeEnvironment{}, err
 	}
 	composeFile := path.Join(cleanDir, "docker-compose.yml")
-	composeYaml := buildRuntimeComposeYaml(cName, image, port, hostMountDir, lang, meta.keepLive, cleanExts)
+	composeYaml := buildRuntimeComposeYaml(cName, image, port, hostMountDir, hostOpenRestySitesDir, lang, meta.keepLive, cleanExts)
 	if err := m.WriteFile(ctx, nodeID, composeFile, composeYaml); err != nil {
 		return store.PanelRuntimeEnvironment{}, err
 	}
@@ -309,21 +355,24 @@ func (m *Manager) CreateRuntime(ctx context.Context, nodeID string, input Create
 	}
 
 	rt := store.PanelRuntimeEnvironment{
-		NodeID:        nodeID,
-		Language:      lang,
-		Name:          name,
-		Directory:     cleanDir,
-		Source:        source,
-		Version:       version,
-		Image:         image,
-		Port:          port,
-		ContainerName: cName,
-		Status:        status,
-		Extensions:    cleanExts,
-		Logs:          logs,
-		Remark:        strings.TrimSpace(input.Remark),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		NodeID:          nodeID,
+		Language:        lang,
+		Name:            name,
+		Directory:       cleanDir,
+		Source:          source,
+		Version:         version,
+		Image:           image,
+		Port:            port,
+		RuntimeMode:     runtimeMode,
+		UpstreamAddress: upstreamAddress,
+		RunCommand:      strings.TrimSpace(input.RunCommand),
+		ContainerName:   cName,
+		Status:          status,
+		Extensions:      cleanExts,
+		Logs:            logs,
+		Remark:          strings.TrimSpace(input.Remark),
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	saved, saveErr := m.store.UpsertPanelRuntime(rt)
 	if saveErr != nil {
@@ -336,6 +385,68 @@ func (m *Manager) CreateRuntime(ctx context.Context, nodeID string, input Create
 		return saved, errors.New(firstNonEmpty(output, "启动运行环境容器失败"))
 	}
 	return saved, nil
+}
+
+// UpdateRuntime updates a persisted runtime definition (mode, upstream, port, image, extensions, remark) and optionally refreshes compose config.
+func (m *Manager) UpdateRuntime(ctx context.Context, nodeID, id string, input CreateRuntimeInput) (store.PanelRuntimeEnvironment, error) {
+	rt, ok := m.store.GetPanelRuntime(id)
+	if !ok {
+		return store.PanelRuntimeEnvironment{}, errors.New("运行环境不存在")
+	}
+	if strings.TrimSpace(input.Name) != "" {
+		name := strings.TrimSpace(input.Name)
+		if !reRuntimeName.MatchString(name) {
+			return store.PanelRuntimeEnvironment{}, errors.New("运行环境名称仅支持字母、数字、点、下划线与连字符（1-63 位）")
+		}
+		rt.Name = name
+	}
+	if strings.TrimSpace(input.Version) != "" {
+		rt.Version = strings.TrimSpace(input.Version)
+	}
+	if strings.TrimSpace(input.Image) != "" {
+		image, err := ValidateImageRef(strings.TrimSpace(input.Image))
+		if err != nil {
+			return store.PanelRuntimeEnvironment{}, errors.New("容器镜像名称格式无效: " + err.Error())
+		}
+		rt.Image = image
+	}
+	if strings.TrimSpace(input.Port) != "" {
+		pNum, pErr := strconv.Atoi(strings.TrimSpace(input.Port))
+		if pErr != nil || pNum < 1 || pNum > 65535 {
+			return store.PanelRuntimeEnvironment{}, errors.New("监听端口必须在 1-65535 之间")
+		}
+		rt.Port = strconv.Itoa(pNum)
+	}
+	if input.Extensions != nil {
+		cleanExts := make([]string, 0, len(input.Extensions))
+		for _, ext := range input.Extensions {
+			e := strings.TrimSpace(ext)
+			if e == "" {
+				continue
+			}
+			if !reRuntimeExt.MatchString(e) {
+				return store.PanelRuntimeEnvironment{}, fmt.Errorf("扩展名格式无效: %s", e)
+			}
+			cleanExts = append(cleanExts, e)
+		}
+		rt.Extensions = cleanExts
+	}
+	rt.RuntimeMode, rt.UpstreamAddress = resolveRuntimeDefaults(rt.Language, rt.Port, firstNonEmpty(input.RuntimeMode, rt.RuntimeMode), input.UpstreamAddress)
+	rt.RunCommand = strings.TrimSpace(input.RunCommand)
+	rt.Remark = strings.TrimSpace(input.Remark)
+	rt.Logs = appendRuntimeLog(rt.Logs, fmt.Sprintf("已更新运行环境配置: version=%s mode=%s upstream=%s", rt.Version, rt.RuntimeMode, rt.UpstreamAddress))
+
+	// Refresh docker-compose.yml if directory exists
+	targetNode := firstNonEmpty(rt.NodeID, nodeID, "local")
+	if rt.Directory != "" {
+		meta := supportedRuntimes[rt.Language]
+		cName := firstNonEmpty(rt.ContainerName, runtimeContainerName(rt.Language, rt.Name))
+		orCfg := m.resolveOpenRestyConfig(targetNode)
+		orSitesDir := BuildOpenRestyPaths(orCfg.BaseDir).SitesRootDir
+		composeYaml := buildRuntimeComposeYaml(cName, rt.Image, rt.Port, "", orSitesDir, rt.Language, meta.keepLive, rt.Extensions)
+		_ = m.WriteFile(ctx, targetNode, path.Join(rt.Directory, "docker-compose.yml"), composeYaml)
+	}
+	return m.store.UpsertPanelRuntime(rt)
 }
 
 // ControlRuntime starts, stops, or restarts a persisted runtime environment container.

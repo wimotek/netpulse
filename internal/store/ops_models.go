@@ -17,13 +17,14 @@ type StoredLocalUser struct {
 	Username     string            `json:"username"`
 	Email        string            `json:"email,omitempty"`
 	DisplayName  string            `json:"displayName,omitempty"`
-	Role         string            `json:"role"` // "admin" | "operator" | "viewer" | "custom"
-	Enabled      *bool             `json:"enabled,omitempty"`
-	Permissions  map[string]string `json:"permissions,omitempty"` // module -> none | read | write
-	PasswordHash string            `json:"passwordHash,omitempty"`
-	LastLoginAt  string            `json:"lastLoginAt,omitempty"`
-	CreatedAt    string            `json:"createdAt"`
-	UpdatedAt    string            `json:"updatedAt"`
+	Role                 string            `json:"role"` // "admin" | "operator" | "viewer" | "custom"
+	Enabled              *bool             `json:"enabled,omitempty"`
+	Permissions          map[string]string `json:"permissions,omitempty"` // module -> none | read | write
+	AllowedWebsiteGroups []string          `json:"allowedWebsiteGroups,omitempty"`
+	PasswordHash         string            `json:"passwordHash,omitempty"`
+	LastLoginAt          string            `json:"lastLoginAt,omitempty"`
+	CreatedAt            string            `json:"createdAt"`
+	UpdatedAt            string            `json:"updatedAt"`
 }
 
 func (u StoredLocalUser) IsEnabled() bool {
@@ -41,12 +42,13 @@ type LocalUserPublic struct {
 	DisplayName    string            `json:"displayName,omitempty"`
 	Role           string            `json:"role"`
 	Enabled        bool              `json:"enabled"`
-	IsPrimaryAdmin bool              `json:"isPrimaryAdmin,omitempty"`
-	Permissions    map[string]string `json:"permissions,omitempty"`
-	HasPassword    bool              `json:"hasPassword"`
-	LastLoginAt    string            `json:"lastLoginAt,omitempty"`
-	CreatedAt      string            `json:"createdAt"`
-	UpdatedAt      string            `json:"updatedAt"`
+	IsPrimaryAdmin       bool              `json:"isPrimaryAdmin,omitempty"`
+	Permissions          map[string]string `json:"permissions,omitempty"`
+	AllowedWebsiteGroups []string          `json:"allowedWebsiteGroups,omitempty"`
+	HasPassword          bool              `json:"hasPassword"`
+	LastLoginAt          string            `json:"lastLoginAt,omitempty"`
+	CreatedAt            string            `json:"createdAt"`
+	UpdatedAt            string            `json:"updatedAt"`
 }
 
 // PasswordResetToken stores only the SHA-256 hash of a one-time reset token.
@@ -135,17 +137,18 @@ func (u StoredLocalUser) ToPublic() LocalUserPublic {
 		perms = DefaultPermissionsForRole(role)
 	}
 	return LocalUserPublic{
-		ID:          u.ID,
-		Username:    u.Username,
-		Email:       u.Email,
-		DisplayName: u.DisplayName,
-		Role:        role,
-		Enabled:     u.IsEnabled(),
-		Permissions: perms,
-		HasPassword: strings.TrimSpace(u.PasswordHash) != "",
-		LastLoginAt: u.LastLoginAt,
-		CreatedAt:   u.CreatedAt,
-		UpdatedAt:   u.UpdatedAt,
+		ID:                   u.ID,
+		Username:             u.Username,
+		Email:                u.Email,
+		DisplayName:          u.DisplayName,
+		Role:                 role,
+		Enabled:              u.IsEnabled(),
+		Permissions:          perms,
+		AllowedWebsiteGroups: append([]string(nil), u.AllowedWebsiteGroups...),
+		HasPassword:          strings.TrimSpace(u.PasswordHash) != "",
+		LastLoginAt:          u.LastLoginAt,
+		CreatedAt:            u.CreatedAt,
+		UpdatedAt:            u.UpdatedAt,
 	}
 }
 

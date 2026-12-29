@@ -3,11 +3,13 @@ import { useConfirm } from './ConfirmModal';
 import {
   AlertTriangle,
   ArrowUpDown,
+  BarChart3,
+  Bell,
   CheckCircle2,
   ChevronDown,
+  Cpu,
   Database,
   Download,
-  Edit3,
   FileCode2,
   FolderOpen,
   FolderKanban,
@@ -30,7 +32,10 @@ import {
 import { apiRequest } from '../lib/api';
 import { isPhpTraditional } from '../lib/nginxConfig';
 import type {
+  AcmeAccountItem,
   AppStoreTemplate,
+  DnsProvider,
+  NavSection,
   OpenRestyStatus,
   PanelDatabaseItem,
   PanelWebsite,
@@ -41,8 +46,8 @@ import type {
   WebsiteProjectType,
   WebsiteRuntimeLanguage,
 } from '../types';
-import { WebsiteCreateDrawer, type WebsiteSavePayload } from './WebsiteCreateDrawer';
-import { WebsiteSettingsModal } from './WebsiteSettingsModal';
+import { WebsiteCreateDrawer } from './WebsiteCreateDrawer';
+import { WebsiteSettingsModal, type WebsiteSettingsTab } from './WebsiteSettingsModal';
 
 interface WebsitesViewProps {
   nodeId: string;
@@ -52,6 +57,8 @@ interface WebsitesViewProps {
   websites: PanelWebsite[];
   groups: WebsiteGroup[];
   certs: SslCertificateItem[];
+  acmeAccounts?: AcmeAccountItem[];
+  dnsProviders?: DnsProvider[];
   databases: PanelDatabaseItem[];
   runtimes: RuntimeEnvironmentItem[];
   appTemplates: AppStoreTemplate[];
@@ -64,6 +71,7 @@ interface WebsitesViewProps {
   onOpenNginxTuner: () => void;
   onOpenSharedPort443: () => void;
   onReloadOpenResty: () => Promise<void>;
+  onNavigate?: (section: NavSection) => void;
 }
 
 type CategoryTabId =
@@ -143,7 +151,8 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
   websites,
   groups,
   certs,
-  databases,
+  acmeAccounts = [],
+  dnsProviders = [],
   runtimes,
   appTemplates,
   busy,
@@ -155,6 +164,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
   onOpenNginxTuner,
   onOpenSharedPort443,
   onReloadOpenResty,
+  onNavigate,
 }) => {
   const { confirm, confirmDialog } = useConfirm();
   const [categoryTab, setCategoryTab] = useState<CategoryTabId>('all');
@@ -168,13 +178,12 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [advMenuOpen, setAdvMenuOpen] = useState(false);
 
-  // Create / Edit drawer
+  // Create slide-over drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [editingSite, setEditingSite] = useState<PanelWebsite | null>(null);
 
   // Tabbed site settings & logs modal
   const [settingsSiteId, setSettingsSiteId] = useState<string | null>(null);
-  const [settingsTab, setSettingsTab] = useState<'basic' | 'ssl' | 'rewrite' | 'nginx' | 'logs' | 'runtime'>('basic');
+  const [settingsTab, setSettingsTab] = useState<WebsiteSettingsTab>('basic');
 
   // Group management modal
   const [groupModalOpen, setGroupModalOpen] = useState(false);
@@ -271,7 +280,8 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
     if (categoryTab === 'static') return { projectType: 'static' };
     if (categoryTab === 'subsite') return { projectType: 'subsite' };
     if (categoryTab === 'tcp_udp') return { projectType: 'tcp_udp' };
-    return { projectType: 'proxy' };
+    if (categoryTab === 'proxy') return { projectType: 'proxy' };
+    return { projectType: 'runtime', runtimeLang: 'php' };
   }, [categoryTab]);
 
   const handleOpenRestyAction = async (action: 'start' | 'stop' | 'restart') => {
@@ -290,42 +300,21 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
     }
   };
 
-  const handleSavePayloads = async (payloads: WebsiteSavePayload[], isBatchCreate: boolean) => {
-    setBusy('save-site');
+  const handleSweepWebsiteAlerts = async () => {
+    setBusy('alert-sweep');
     try {
-      let lastMsg = '';
-      let okCount = 0;
-      const failed: string[] = [];
-      for (const p of payloads) {
-        try {
-          const res = await apiRequest<{ output?: string }>('/api/panel/websites', {
-            method: 'POST',
-            body: JSON.stringify({ ...p, nodeId }),
-          });
-          lastMsg = res.output || '';
-          okCount++;
-        } catch (err: any) {
-          failed.push(`${p.primaryDomain}（${err?.message || '失败'}）`);
+      const res = await apiRequest<{ message?: string; criticals?: number; warnings?: number }>(
+        '/api/panel/websites/alerts/sweep',
+        {
+          method: 'POST',
+          body: JSON.stringify({ nodeId, triggerNotify: true }),
         }
-      }
-      if (isBatchCreate) {
-        if (failed.length === 0) {
-          onNotify('success', `批量建站完成：已成功创建 ${okCount} 个站点`);
-        } else if (okCount > 0) {
-          onNotify('info', `批量建站部分完成：成功 ${okCount} 个，失败 ${failed.length} 个：${failed.slice(0, 3).join('；')}`);
-        } else {
-          onNotify('error', `批量建站失败：${failed.slice(0, 3).join('；')}`);
-          return;
-        }
-      } else if (failed.length > 0) {
-        onNotify('error', failed[0]);
-        return;
-      } else {
-        onNotify('success', lastMsg || '站点配置已写入并热重载 OpenResty');
-      }
-      setDrawerOpen(false);
-      setEditingSite(null);
+      );
+      const tone = (res.criticals || 0) > 0 ? 'error' : (res.warnings || 0) > 0 ? 'info' : 'success';
+      onNotify(tone, res.message || '站点 SSL 到期与健康巡检已完成');
       await onReloadData();
+    } catch (e: any) {
+      onNotify('error', e?.message || '执行站点告警巡检失败');
     } finally {
       setBusy(null);
     }
@@ -613,10 +602,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setEditingSite(null);
-              setDrawerOpen(true);
-            }}
+            onClick={() => setDrawerOpen(true)}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" /> 创建网站
@@ -673,6 +659,29 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
           >
             <FolderKanban className="w-3.5 h-3.5" />
             分组管理 ({groups.length})
+          </button>
+
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('runtimes')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              title="预先定义 PHP / Node.js / Java / Go / Python / .NET 运行环境"
+            >
+              <Cpu className="w-3.5 h-3.5 text-indigo-500" />
+              运行环境 ({runtimes.length})
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={busy === 'alert-sweep'}
+            onClick={() => void handleSweepWebsiteAlerts()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+            title="立即巡检本节点所有站点的 SSL 证书到期时间与 HTTP 可用性，并按策略推送告警"
+          >
+            <Bell className={`w-3.5 h-3.5 text-amber-500 ${busy === 'alert-sweep' ? 'animate-pulse' : ''}`} />
+            {busy === 'alert-sweep' ? '巡检中...' : '站点巡检'}
           </button>
 
           {/* Advanced Settings dropdown */}
@@ -779,10 +788,7 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => {
-                setEditingSite(null);
-                setDrawerOpen(true);
-              }}
+              onClick={() => setDrawerOpen(true)}
               className="mt-4 inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500"
             >
               <Plus className="w-3.5 h-3.5" /> 立即创建网站
@@ -874,20 +880,30 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
                         </button>
                       </td>
                       <td className="py-3 px-3 font-mono">
-                        <div className="text-indigo-600 dark:text-indigo-400 font-medium">
-                          {siteTypeLabel(site)}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-                          {isPhpTraditional(site)
-                            ? `fastcgi://${site.fastcgiPass || '127.0.0.1:9000'}`
-                            : site.type === 'tcp_udp'
-                            ? `:${site.tcpListenPort} → ${site.tcpTarget}`
-                            : site.type === 'redirect'
-                            ? `→ ${site.redirectUrl}`
-                            : site.type === 'static'
-                            ? site.rootDir || '-'
-                            : site.proxyPass || '-'}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsTab(site.projectType === 'runtime' || site.type === 'proxy' ? 'runtime' : 'basic');
+                            setSettingsSiteId(site.id);
+                          }}
+                          className="text-left group"
+                          title="点击切换运行环境或上游目标"
+                        >
+                          <div className="text-indigo-600 dark:text-indigo-400 font-medium group-hover:underline">
+                            {site.runtimeName ? `${siteTypeLabel(site)} · ${site.runtimeName}` : siteTypeLabel(site)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                            {isPhpTraditional(site)
+                              ? `fastcgi://${site.fastcgiPass || '127.0.0.1:9000'}`
+                              : site.type === 'tcp_udp'
+                              ? `:${site.tcpListenPort} → ${site.tcpTarget}`
+                              : site.type === 'redirect'
+                              ? `→ ${site.redirectUrl}`
+                              : site.type === 'static'
+                              ? site.rootDir || '-'
+                              : site.proxyPass || '-'}
+                          </div>
+                        </button>
                       </td>
                       <td className="py-3 px-3">
                         <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
@@ -913,14 +929,33 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
                             Number(site.httpsPort || 443) === Number(streamSni?.defaultPort || 9443);
                           return (
                             <>
-                              <div>
-                                {site.type === 'tcp_udp'
-                                  ? `Stream :${site.tcpListenPort}`
-                                  : site.httpsEnabled
-                                  ? `HTTPS :${site.httpsPort}`
-                                  : `HTTP :${site.httpPort}`}
-                                {site.forceHttps ? ' · 强制' : ''}
-                              </div>
+                              {site.type === 'tcp_udp' ? (
+                                <div>Stream :{site.tcpListenPort}</div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSettingsTab('ssl');
+                                    setSettingsSiteId(site.id);
+                                  }}
+                                  className="text-left hover:underline"
+                                  title="点击进入站点 SSL 证书配置（Let's Encrypt / 商用证书 / 证书夹）"
+                                >
+                                  {site.httpsEnabled ? (
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                                      HTTPS :{site.httpsPort}
+                                      {site.forceHttps ? ' · 强制' : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-600 dark:text-slate-300">
+                                      HTTP :{site.httpPort}{' '}
+                                      <span className="text-indigo-600 dark:text-indigo-400 font-sans font-medium">
+                                        · 未部署SSL
+                                      </span>
+                                    </span>
+                                  )}
+                                </button>
+                              )}
                               {sniConflict && (
                                 <button
                                   type="button"
@@ -941,17 +976,22 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
                                 </div>
                               )}
                               {!sniConflict && (
-                                <div className="text-[11px] text-slate-400">
+                                <div className="text-[11px] text-slate-400 tabular-nums">
                                   {boundCert ? (
-                                    <span
-                                      className={
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSettingsTab('ssl');
+                                        setSettingsSiteId(site.id);
+                                      }}
+                                      className={`hover:underline ${
                                         (boundCert.daysRemaining ?? 99) <= 15
                                           ? 'text-amber-600 dark:text-amber-400'
                                           : 'text-emerald-600 dark:text-emerald-400'
-                                      }
+                                      }`}
                                     >
-                                      证书 {boundCert.daysRemaining ?? '?'}天
-                                    </span>
+                                      证书剩余 {boundCert.daysRemaining ?? '?'} 天
+                                    </button>
                                   ) : site.type === 'tcp_udp' ? (
                                     site.listenIpv6 !== false ? 'IPv4/v6' : 'IPv4'
                                   ) : (
@@ -959,6 +999,65 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
                                       .filter(Boolean)
                                       .join(' · ')
                                   )}
+                                  {site.wafEnabled && site.type !== 'tcp_udp' && (
+                                    <>
+                                      <span className="mx-1 text-slate-300 dark:text-slate-700">·</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSettingsTab('security');
+                                          setSettingsSiteId(site.id);
+                                        }}
+                                        className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                                        title="已开启 OpenResty WAF 防护，点击管理规则与拦截日志"
+                                      >
+                                        WAF{site.wafCcEnabled ? '+CC' : ''}
+                                      </button>
+                                    </>
+                                  )}
+                                  {Array.isArray(site.proxyRules) && site.proxyRules.filter((r) => r.enabled).length > 0 && site.type !== 'tcp_udp' && (
+                                    <>
+                                      <span className="mx-1 text-slate-300 dark:text-slate-700">·</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSettingsTab('runtime');
+                                          setSettingsSiteId(site.id);
+                                        }}
+                                        className="text-sky-600 dark:text-sky-400 hover:underline font-medium"
+                                        title="已配置多路径反向代理规则，点击编辑"
+                                      >
+                                        反代×{site.proxyRules.filter((r) => r.enabled).length}
+                                      </button>
+                                    </>
+                                  )}
+                                  {(site.alertEnabled || site.alertLastStatus === 'warning' || site.alertLastStatus === 'critical') &&
+                                    site.type !== 'tcp_udp' && (
+                                      <>
+                                        <span className="mx-1 text-slate-300 dark:text-slate-700">·</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSettingsTab('alerts');
+                                            setSettingsSiteId(site.id);
+                                          }}
+                                          className={`hover:underline font-medium ${
+                                            site.alertLastStatus === 'critical'
+                                              ? 'text-rose-600 dark:text-rose-400'
+                                              : site.alertLastStatus === 'warning'
+                                                ? 'text-amber-600 dark:text-amber-400'
+                                                : 'text-emerald-600 dark:text-emerald-400'
+                                          }`}
+                                          title={site.alertLastMessage || '已启用 SSL 到期与站点异常告警'}
+                                        >
+                                          {site.alertLastStatus === 'critical'
+                                            ? '异常'
+                                            : site.alertLastStatus === 'warning'
+                                              ? '预警'
+                                              : '告警'}
+                                        </button>
+                                      </>
+                                    )}
                                 </div>
                               )}
                             </>
@@ -1000,6 +1099,34 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
                           >
                             <Power className="w-3.5 h-3.5" />
                           </button>
+                          {site.type !== 'tcp_udp' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSettingsTab('logs');
+                                  setSettingsSiteId(site.id);
+                                }}
+                                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                title="流量分析与访问日志"
+                              >
+                                <BarChart3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSettingsTab('ssl');
+                                  setSettingsSiteId(site.id);
+                                }}
+                                className={`p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                                  site.httpsEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'
+                                }`}
+                                title="SSL 证书配置（Let's Encrypt / 商用证书 / 证书夹）"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -1007,20 +1134,9 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
                               setSettingsSiteId(site.id);
                             }}
                             className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="设置（基本 / SSL / 伪静态 / Nginx 配置 / 日志）"
+                            title="站点设置（域名 / 目录 / SSL / 运行环境 / 伪静态 / 安全 / 配置 / 日志）"
                           >
                             <Settings2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingSite(site);
-                              setDrawerOpen(true);
-                            }}
-                            className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="向导编辑"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -1092,31 +1208,29 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
         )}
       </div>
 
-      {/* ===== Create / Edit Slide-over Drawer ===== */}
+      {/* ===== Create Slide-over Drawer ===== */}
       <WebsiteCreateDrawer
         open={drawerOpen}
-        editingSite={editingSite}
-        openresty={openresty}
-        streamSni={streamSni}
+        nodeId={nodeId}
+        baseDir={baseDir}
         groups={groups}
-        certs={certs}
-        databases={databases}
         runtimes={runtimes}
-        appTemplates={appTemplates}
-        websites={websites}
-        busy={busy === 'save-site'}
+        certs={certs}
+        apps={appTemplates}
+        existingWebsites={websites}
         initialProjectType={drawerDefaults.projectType}
         initialRuntimeLang={drawerDefaults.runtimeLang}
-        onClose={() => {
+        onClose={() => setDrawerOpen(false)}
+        onCreated={async (_site, message) => {
+          onNotify('success', message || '站点已创建并重载 OpenResty');
           setDrawerOpen(false);
-          setEditingSite(null);
+          await onReloadData();
         }}
-        onOpenGroups={() => setGroupModalOpen(true)}
-        onOpenPopupFiles={onOpenPopupFiles}
-        onSubmit={handleSavePayloads}
+        onRuntimeCreated={onReloadData}
+        onNavigate={(sec) => onNavigate?.(sec)}
       />
 
-      {/* ===== Site Settings, Rewrite, Nginx Config & Logs Modal ===== */}
+      {/* ===== Site Settings, SSL, Runtime, Security, Nginx Config & Logs Modal ===== */}
       <WebsiteSettingsModal
         open={Boolean(settingsSiteId)}
         site={websites.find((w) => w.id === settingsSiteId) || null}
@@ -1125,11 +1239,15 @@ export const WebsitesView: React.FC<WebsitesViewProps> = ({
         streamSni={streamSni}
         groups={groups}
         certs={certs}
+        runtimes={runtimes}
+        acmeAccounts={acmeAccounts}
+        dnsProviders={dnsProviders}
         onClose={() => setSettingsSiteId(null)}
         onUpdated={onReloadData}
         onDeleted={(id) => setSelectedIds((prev) => prev.filter((x) => x !== id))}
         onNotify={onNotify}
         onOpenPopupFiles={onOpenPopupFiles}
+        onNavigate={(sec) => onNavigate?.(sec)}
       />
 
       {/* ===== Group Management Modal ===== */}

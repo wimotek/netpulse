@@ -44,6 +44,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   auth: '身份认证',
   security: '安全策略',
   users: '用户与权限',
+  websites: '网站与反代',
+  ssl: 'SSL 证书',
   panel: '容器与面板',
   dns: 'DNS 解析',
   cloud: '多云与 OCI',
@@ -329,7 +331,30 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ authStatus }) => {
       />
 
       {/* Filter Toolbar */}
-      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap items-center gap-2.5">
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: 'all', label: '全部审计' },
+            { id: 'websites', label: '网站与跨节点同步' },
+            { id: 'users', label: '成员与分组权限' },
+            { id: 'security', label: '安全策略' },
+            { id: 'auth', label: '登录认证' },
+          ].map((quick) => (
+            <button
+              key={quick.id}
+              type="button"
+              onClick={() => setCategory(quick.id)}
+              className={`h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                category === quick.id
+                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {quick.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
@@ -368,6 +393,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ authStatus }) => {
           <option value={500}>最近 500 条</option>
           <option value={1000}>最近 1000 条</option>
         </select>
+        </div>
       </div>
 
       {/* Audit Table */}

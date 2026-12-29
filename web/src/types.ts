@@ -53,6 +53,7 @@ export interface ManagedUserItem {
   role: UserRole;
   enabled: boolean;
   permissions: UserPermissionsMap;
+  allowedWebsiteGroups?: string[];
   hasPassword?: boolean;
   lastLoginAt?: string;
   createdAt?: string;
@@ -90,6 +91,7 @@ export interface AuthStatus {
   emailVerified?: boolean;
   role?: UserRole;
   permissions?: UserPermissionsMap;
+  allowedWebsiteGroups?: string[];
   loginMethod?: string;
   envManagedAdmin?: boolean;
   securityEntranceEnabled: boolean;
@@ -739,6 +741,7 @@ export interface PanelWebsite {
   certDir?: string;
   sslCertId?: string;
   indexFiles?: string;
+  runSubDir?: string;
   rewritePreset?: string;
   rewriteConf?: string;
   fastcgiPass?: string;
@@ -746,12 +749,158 @@ export interface PanelWebsite {
   runDir?: string;
   hsts?: boolean;
   clientMaxBodySize?: string;
+  antiHotlinkEnabled?: boolean;
+  antiHotlinkDomains?: string;
+  antiHotlinkExts?: string;
+  rateLimitEnabled?: boolean;
+  rateLimitConn?: number;
+  rateLimitRate?: string;
+  ipAccessMode?: '' | 'allow' | 'deny' | string;
+  ipAccessList?: string;
+  wafEnabled?: boolean;
+  wafMode?: 'block' | 'log' | string;
+  wafSqlInjection?: boolean;
+  wafXss?: boolean;
+  wafPathTraversal?: boolean;
+  wafScannerBlock?: boolean;
+  wafCcEnabled?: boolean;
+  wafCcRate?: number;
+  wafCcBurst?: number;
+  wafCcStatus?: number;
+  wafIpWhitelist?: string;
+  wafCustomRules?: string;
+  proxyRules?: WebsiteProxyRule[];
+  alertEnabled?: boolean;
+  alertSslExpireDays?: number;
+  alertOnSiteDown?: boolean;
+  alertHealthPath?: string;
+  alertExpectedStatus?: number;
+  alertChannelIds?: string[];
+  alertLastCheckAt?: string;
+  alertLastStatus?: 'healthy' | 'warning' | 'critical' | '' | string;
+  alertLastMessage?: string;
   databaseId?: string;
   databaseName?: string;
   ftpAccount?: string;
   remark?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface WebsiteProxyHeader {
+  name: string;
+  value: string;
+}
+
+export interface WebsiteProxyRule {
+  id: string;
+  name?: string;
+  path: string;
+  target: string;
+  host?: string;
+  stripPrefix?: boolean;
+  websocket?: boolean;
+  cacheEnabled?: boolean;
+  cacheTtl?: string;
+  connectTimeout?: number;
+  readTimeout?: number;
+  requestHeaders?: WebsiteProxyHeader[];
+  responseHeaders?: WebsiteProxyHeader[];
+  enabled: boolean;
+}
+
+export interface WebsiteAlertCheckResult {
+  websiteId: string;
+  primaryDomain: string;
+  status: 'healthy' | 'warning' | 'critical' | string;
+  sslDaysRemaining?: number;
+  sslAlertTriggered?: boolean;
+  httpStatusCode?: number;
+  latencyMs?: number;
+  siteDownTriggered?: boolean;
+  message: string;
+  notified?: boolean;
+  deliverySummary?: string;
+  checkedAt: string;
+}
+
+export interface WebsiteAnalyticsBucket {
+  label: string;
+  requests: number;
+  errors: number;
+  bytes: number;
+}
+
+export interface WebsiteAnalyticsTopItem {
+  key: string;
+  hits: number;
+  bytes: number;
+  errors: number;
+}
+
+export interface WebsiteAccessAnalytics {
+  websiteId: string;
+  primaryDomain: string;
+  logPath: string;
+  parsedLines: number;
+  totalRequests: number;
+  uniqueIps: number;
+  totalBytes: number;
+  avgBytes: number;
+  errorRate: number;
+  peakRpm: number;
+  statusCodes: {
+    s2xx: number;
+    s3xx: number;
+    s4xx: number;
+    s5xx: number;
+    other: number;
+  };
+  timeline: WebsiteAnalyticsBucket[];
+  topUrls: WebsiteAnalyticsTopItem[];
+  topIps: WebsiteAnalyticsTopItem[];
+  topMethods: WebsiteAnalyticsTopItem[];
+  generatedAt: string;
+}
+
+export interface WebsiteNodeSyncResult {
+  ok: boolean;
+  mode: 'sync' | 'migrate' | string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  sourceWebsiteId: string;
+  targetWebsite: PanelWebsite;
+  sslSynced: boolean;
+  sslCertId?: string;
+  sourceDisabled?: boolean;
+  message: string;
+}
+
+export interface WebsiteConfigSnapshot {
+  id: string;
+  websiteId: string;
+  nodeId?: string;
+  primaryDomain: string;
+  confPath: string;
+  content: string;
+  reason: string;
+  actor?: string;
+  createdAt: string;
+}
+
+export interface WebsiteBackupItem {
+  id: string;
+  websiteId: string;
+  nodeId?: string;
+  primaryDomain: string;
+  alias: string;
+  filename: string;
+  filePath: string;
+  sizeBytes: number;
+  includeFiles: boolean;
+  includeConf: boolean;
+  remark?: string;
+  createdAt: string;
 }
 
 export interface DockerContainerItem {
@@ -1116,6 +1265,10 @@ export interface RuntimeEnvironmentItem {
   version: string;
   image: string;
   port: string;
+  runtimeMode?: 'traditional' | 'swoole' | 'thinkphp' | 'async' | string;
+  upstreamAddress?: string;
+  runCommand?: string;
+  containerName?: string;
   status: 'running' | 'stopped' | 'building' | 'error' | string;
   extensions?: string[];
   logs?: string;

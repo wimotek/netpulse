@@ -26,6 +26,11 @@ export const REWRITE_SNIPPETS: Record<string, { label: string; desc: string; sni
     desc: '隐藏入口文件 index.php，兼容 PATHINFO 路由。',
     snippet: `location / {\n    if (!-e $request_filename) {\n        rewrite ^(.*)$ /index.php?s=/$1 last;\n        break;\n    }\n}`,
   },
+  typecho: {
+    label: 'Typecho',
+    desc: '隐藏 Typecho 入口 index.php，支持自定义永久链接。',
+    snippet: `location / {\n    if (!-e $request_filename) {\n        rewrite ^(.*)$ /index.php$1 last;\n    }\n}`,
+  },
 };
 
 export interface ParsedDomainLine {
@@ -149,7 +154,9 @@ export function generateWebsiteNginxConf(site: Partial<PanelWebsite>, baseDir = 
   const safeName = (site.alias || deriveSiteAlias(primaryDomain) || 'site').trim();
   const aliases = Array.isArray(site.aliases) ? site.aliases.filter(Boolean) : [];
   const serverNames = Array.from(new Set([primaryDomain, ...aliases])).join(' ');
-  const rootDir = (site.rootDir || `${baseDir}/sites/${safeName}`).trim();
+  const baseRootDir = (site.rootDir || `${baseDir}/sites/${safeName}`).trim();
+  const cleanSubDir = (site.runSubDir || '').trim().replace(/^\/+/, '').replace(/\/+$/, '');
+  const rootDir = cleanSubDir ? `${baseRootDir.replace(/\/+$/, '')}/${cleanSubDir}` : baseRootDir;
   const certDir = (site.certDir || `${baseDir}/certs/${safeName}`).trim();
   const maxBody = (site.clientMaxBodySize || '50m').trim();
   const gzip = site.gzip !== false;
@@ -175,11 +182,169 @@ export function generateWebsiteNginxConf(site: Partial<PanelWebsite>, baseDir = 
     body.push(`    client_max_body_size ${maxBody};`);
     body.push(`    gzip ${gzip ? 'on' : 'off'};`);
 
+    if (site.wafEnabled) {
+      const wafMode = site.wafMode === 'log' ? 'log' : 'block';
+      const ccRate = Math.max(1, Number(site.wafCcRate) || 20);
+      const ccBurst = Math.max(0, Number(site.wafCcBurst) || 40);
+      const ccLimit = ccRate + ccBurst;
+      const ccStatus = [429, 503, 444].includes(Number(site.wafCcStatus)) ? Number(site.wafCcStatus) : 429;
+      const escLua = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n\0]/g, '');
+      const wl = (site.wafIpWhitelist || '')
+        .split(/[\s,]+/)
+        .map((x) => x.trim())
+        .filter((x) => /^[0-9a-fA-F:./]+$/.test(x));
+      const wlEntries = ['["127.0.0.1"] = true', '["::1"] = true', ...wl.map((ip) => `["${escLua(ip)}"] = true`)];
+      body.push('    # NetPulse OpenResty WAF & CC Protection');
+      body.push('    access_by_lua_block {');
+      body.push('        local ip = ngx.var.remote_addr or ""');
+      body.push(`        local wl = { ${wlEntries.join(', ')} }`);
+      body.push('        if wl[ip] then return end');
+      body.push(`        local site_name = "${escLua(primaryDomain)}"`);
+      body.push(`        local waf_mode = "${wafMode}"`);
+      body.push('        local uri = ngx.var.request_uri or ""');
+      body.push('        local ua = ngx.var.http_user_agent or ""');
+      body.push('        local function hit(rule, status_code)');
+      body.push('            ngx.log(ngx.WARN, "[NP-WAF] site=", site_name, " ip=", ip, " mode=", waf_mode, " rule=", rule, " uri=", uri)');
+      body.push('            if waf_mode == "block" then');
+      body.push('                if status_code == 444 then return ngx.exit(444) end');
+      body.push('                ngx.status = status_code or 403');
+      body.push('                ngx.header["Content-Type"] = "application/json; charset=utf-8"');
+      body.push('                ngx.say(\'{"error":"Blocked by NetPulse WAF","rule":"\' .. rule .. \'"}\')');
+      body.push('                return ngx.exit(ngx.status)');
+      body.push('            end');
+      body.push('        end');
+      if (site.wafCcEnabled) {
+        body.push('        local cc_dict = ngx.shared.np_waf_cc');
+        body.push('        if cc_dict then');
+        body.push('            local key = "cc:" .. site_name .. ":" .. ip');
+        body.push('            local count = cc_dict:incr(key, 1, 0, 1)');
+        body.push(`            if count and count > ${ccLimit} then hit("CC_RATE_LIMIT", ${ccStatus}) end`);
+        body.push('        end');
+      }
+      if (site.wafPathTraversal) {
+        body.push('        if ngx.re.find(uri, "(\\\\.\\\\./|\\\\.\\\\.%2f|%2e%2e/|/\\\\.git/|/\\\\.env|/\\\\.svn/|wp-config\\\\.php|/etc/passwd)", "ijo") then');
+        body.push('            hit("PATH_TRAVERSAL", 403)');
+        body.push('        end');
+      }
+      if (site.wafSqlInjection) {
+        body.push('        if ngx.re.find(uri, "(union\\\\s+select|select\\\\s+.+from|insert\\\\s+into|drop\\\\s+table|information_schema|sleep\\\\(|benchmark\\\\(|or\\\\s+1=1|and\\\\s+1=1)", "ijo") then');
+        body.push('            hit("SQL_INJECTION", 403)');
+        body.push('        end');
+      }
+      if (site.wafXss) {
+        body.push('        if ngx.re.find(uri, "(<script|%3cscript|javascript:|onerror=|onload=|document\\\\.cookie)", "ijo") then');
+        body.push('            hit("XSS_ATTACK", 403)');
+        body.push('        end');
+      }
+      if (site.wafScannerBlock) {
+        body.push('        if ua ~= "" and ngx.re.find(ua, "(sqlmap|nikto|acunetix|masscan|nmap|dirbuster|gobuster|wpscan|havij|zgrab|nessus)", "ijo") then');
+        body.push('            hit("SCANNER_UA", 403)');
+        body.push('        end');
+      }
+      const customLines = (site.wafCustomRules || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#') && !/[;{}\r\n\0]/.test(l) && !l.includes(']]'))
+        .slice(0, 50);
+      customLines.forEach((rule, idx) => {
+        body.push(`        do local ok, m = pcall(ngx.re.find, uri, "${escLua(rule)}", "ijo"); if ok and m then hit("CUSTOM_RULE_${idx + 1}", 403) end end`);
+      });
+      body.push('    }');
+    }
+
+    if (site.rateLimitEnabled) {
+      const conn = Number(site.rateLimitConn) || 0;
+      if (conn > 0) body.push(`    limit_conn perip ${conn};`);
+      const rate = (site.rateLimitRate || '').trim();
+      if (rate) body.push(`    limit_rate ${rate};`);
+    }
+
+    const ipMode = (site.ipAccessMode || '').trim().toLowerCase();
+    if (ipMode === 'allow' || ipMode === 'deny') {
+      const ips = (site.ipAccessList || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter((s) => s && !/[;{}]/.test(s));
+      if (ips.length > 0) {
+        for (const ip of ips) body.push(`    ${ipMode} ${ip};`);
+        if (ipMode === 'allow') body.push('    deny all;');
+      }
+    }
+
+    if (site.antiHotlinkEnabled) {
+      const exts = (site.antiHotlinkExts || 'jpg|jpeg|gif|png|webp|svg|bmp|flv|mp4|mp3').trim();
+      const extraDomains = (site.antiHotlinkDomains || '').trim();
+      const referers = `none blocked server_names${extraDomains ? ` ${extraDomains}` : ''}`;
+      body.push(`    location ~* \\.(${exts})$ {`);
+      body.push(`        valid_referers ${referers};`);
+      body.push('        if ($invalid_referer) {');
+      body.push('            return 403;');
+      body.push('        }');
+      body.push('        expires 30d;');
+      body.push('        access_log off;');
+      body.push('    }');
+    }
+
     if (site.type === 'redirect') {
       const code = site.redirectCode === 302 ? 302 : 301;
       const target = (site.redirectUrl || 'https://target.example.com').trim();
       body.push(`    return ${code} ${target}$request_uri;`);
       return body;
+    }
+
+    if (Array.isArray(site.proxyRules) && site.proxyRules.length > 0) {
+      for (const rule of site.proxyRules) {
+        if (!rule.enabled || !rule.path?.trim() || !rule.target?.trim()) continue;
+        const p = rule.path.trim();
+        let target = normalizeProxyPass(rule.target.trim());
+        if (rule.stripPrefix && p.startsWith('/') && !target.endsWith('/')) {
+          try {
+            const u = new URL(target);
+            if (!u.pathname || u.pathname === '/') target = `${target.replace(/\/+$/, '')}/`;
+          } catch {
+            // keep original target
+          }
+        }
+        const hostHeader = (rule.host || '').trim() || '$host';
+        if (rule.name?.trim()) {
+          body.push(`    # Proxy Rule: ${rule.name.trim().replace(/[\r\n]/g, ' ')}`);
+        }
+        body.push(`    location ${p} {`);
+        body.push(`        proxy_pass ${target};`);
+        body.push(`        proxy_set_header Host ${hostHeader};`);
+        body.push('        proxy_set_header X-Real-IP $remote_addr;');
+        body.push('        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;');
+        body.push('        proxy_set_header X-Forwarded-Proto $scheme;');
+        if (rule.websocket) {
+          body.push('        proxy_http_version 1.1;');
+          body.push('        proxy_set_header Upgrade $http_upgrade;');
+          body.push('        proxy_set_header Connection "upgrade";');
+        }
+        if (rule.connectTimeout && rule.connectTimeout > 0) {
+          body.push(`        proxy_connect_timeout ${rule.connectTimeout}s;`);
+        }
+        if (rule.readTimeout && rule.readTimeout > 0) {
+          body.push(`        proxy_read_timeout ${rule.readTimeout}s;`);
+        }
+        if (rule.cacheEnabled) {
+          const ttl = (rule.cacheTtl || '10m').trim();
+          body.push('        proxy_cache np_proxy_cache;');
+          body.push(`        proxy_cache_valid 200 302 ${ttl};`);
+          body.push('        proxy_cache_valid 404 1m;');
+          body.push('        add_header X-NP-Cache $upstream_cache_status always;');
+        }
+        for (const h of rule.requestHeaders || []) {
+          if (h.name?.trim()) {
+            body.push(`        proxy_set_header ${h.name.trim()} "${(h.value || '').replace(/[\r\n;{}"]/g, '')}";`);
+          }
+        }
+        for (const h of rule.responseHeaders || []) {
+          if (h.name?.trim()) {
+            body.push(`        add_header ${h.name.trim()} "${(h.value || '').replace(/[\r\n;{}"]/g, '')}" always;`);
+          }
+        }
+        body.push('    }');
+      }
     }
 
     if (site.type === 'subsite') {

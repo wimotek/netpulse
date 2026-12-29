@@ -47,6 +47,38 @@ func (s *Server) handlePanelCreateRuntime(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusCreated, map[string]any{"runtime": rt})
 }
 
+func (s *Server) handlePanelUpdateRuntime(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	var body struct {
+		NodeID string `json:"nodeId"`
+		panel.CreateRuntimeInput
+	}
+	if err := decodeJSON(w, r, &body, 64*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	rt, err := s.panel.UpdateRuntime(r.Context(), nodeID, id, body.CreateRuntimeInput)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "不存在") {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "RUNTIME_UPDATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s/%s/%s", rt.NodeID, rt.Language, rt.Name),
+		Details:  fmt.Sprintf("Updated runtime %s (mode=%s upstream=%s)", rt.Name, rt.RuntimeMode, rt.UpstreamAddress),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"runtime": rt})
+}
+
 func (s *Server) handlePanelRuntimeAction(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	action := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "action")))

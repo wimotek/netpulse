@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildDefaultPermissions, PERMISSION_MODULES, roleLabel } from '../lib/permissions';
-import type { AuthStatus, BoundOAuthAccountItem, ManagedUserItem, UserPermissionsMap, UserRole } from '../types';
+import type { AuthStatus, BoundOAuthAccountItem, ManagedUserItem, UserPermissionsMap, UserRole, WebsiteGroup } from '../types';
 import { FloatingNotice } from './FloatingNotice';
 
 interface UsersViewProps {
@@ -34,6 +34,7 @@ interface UserFormState {
   enabled: boolean;
   password: string;
   permissions: UserPermissionsMap;
+  allowedWebsiteGroups: string[];
 }
 
 function emptyForm(role: UserRole = 'operator'): UserFormState {
@@ -47,6 +48,7 @@ function emptyForm(role: UserRole = 'operator'): UserFormState {
     enabled: true,
     password: '',
     permissions: buildDefaultPermissions(role),
+    allowedWebsiteGroups: [],
   };
 }
 
@@ -62,6 +64,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
 
   // OAuth bindings (moved from SecurityView into UsersView)
   const [oauthBindings, setOauthBindings] = useState<BoundOAuthAccountItem[]>([]);
+  const [websiteGroups, setWebsiteGroups] = useState<WebsiteGroup[]>([]);
   const [bindTargetUser, setBindTargetUser] = useState<ManagedUserItem | null>(null);
   const [bindForm, setBindForm] = useState({ subject: '', email: '', displayName: '' });
 
@@ -75,12 +78,14 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const [usersRes, oauthRes] = await Promise.all([
+      const [usersRes, oauthRes, groupsRes] = await Promise.all([
         apiRequest<{ users?: ManagedUserItem[] }>('/api/users'),
         apiRequest<{ bindings?: BoundOAuthAccountItem[]; boundAccounts?: BoundOAuthAccountItem[] }>('/api/security/oauth').catch(() => ({ bindings: [] as BoundOAuthAccountItem[], boundAccounts: [] as BoundOAuthAccountItem[] })),
+        apiRequest<{ groups?: WebsiteGroup[] }>('/api/panel/website-groups').catch(() => ({ groups: [] as WebsiteGroup[] })),
       ]);
       setUsers(usersRes.users || []);
       setOauthBindings((oauthRes.bindings || oauthRes.boundAccounts || []).filter((b: BoundOAuthAccountItem) => b.provider === 'wimotek'));
+      setWebsiteGroups(groupsRes.groups || []);
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : '加载用户列表失败' });
     } finally {
@@ -132,6 +137,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
             enabled: editing.enabled,
             password: editing.password || undefined,
             permissions: editing.permissions,
+            allowedWebsiteGroups: editing.role === 'admin' ? [] : editing.allowedWebsiteGroups,
           }),
         });
         setEmailVerifyCode('');
@@ -147,6 +153,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
             enabled: editing.enabled,
             password: editing.password,
             permissions: editing.permissions,
+            allowedWebsiteGroups: editing.role === 'admin' ? [] : editing.allowedWebsiteGroups,
           }),
         });
         setFeedback({ type: 'success', text: `已创建用户 ${editing.username}` });
@@ -308,6 +315,14 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
     const writeCount = PERMISSION_MODULES.filter((m) => perms[m.id] === 'write').length;
     const readCount = PERMISSION_MODULES.filter((m) => perms[m.id] === 'read').length;
     return `可写 ${writeCount} · 只读 ${readCount} / ${PERMISSION_MODULES.length}`;
+  };
+
+  const summarizeSiteGroups = (u: ManagedUserItem) => {
+    if (u.role === 'admin') return '';
+    const allowed = u.allowedWebsiteGroups || [];
+    if (allowed.length === 0) return '站点分组：全部';
+    const names = allowed.map((gid) => websiteGroups.find((g) => g.id === gid)?.name || gid);
+    return `站点分组：${names.join('、')}`;
   };
 
   return (
@@ -506,7 +521,14 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                     {roleLabel(u.role)}
                   </span>
                 </td>
-                <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{summarizePerms(u)}</td>
+                <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                  <div>{summarizePerms(u)}</div>
+                  {u.role !== 'admin' && (
+                    <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[220px]" title={summarizeSiteGroups(u)}>
+                      {summarizeSiteGroups(u)}
+                    </div>
+                  )}
+                </td>
                 <td className="py-2.5 px-3 whitespace-nowrap">
                   <span className={u.enabled !== false ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-400'}>
                     {u.enabled !== false ? '已启用' : '已停用'}
@@ -532,6 +554,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                             enabled: u.enabled !== false,
                             password: '',
                             permissions: { ...buildDefaultPermissions(u.role), ...(u.permissions || {}) },
+                            allowedWebsiteGroups: u.allowedWebsiteGroups ? [...u.allowedWebsiteGroups] : [],
                           });
                         }}
                         className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
@@ -759,6 +782,66 @@ export const UsersView: React.FC<UsersViewProps> = ({ authStatus }) => {
                   </div>
                 </div>
               ))}
+            </div>
+
+            {/* Fine-grained Website Group RBAC Isolation */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold">站点分组级访问隔离</span>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {editing.role === 'admin'
+                      ? '超级管理员默认可访问所有网站分组'
+                      : '不勾选任何分组表示允许访问全部站点分组；勾选后仅能查看、编辑及同步所属分组下的站点'}
+                  </p>
+                </div>
+                {editing.role !== 'admin' && editing.allowedWebsiteGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setEditing({ ...editing, allowedWebsiteGroups: [] })}
+                    className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    恢复不限制（全部分组）
+                  </button>
+                )}
+              </div>
+
+              {websiteGroups.length === 0 ? (
+                <div className="text-[11px] text-slate-400">暂无自定义网站分组，将默认采用全部分组权限。</div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {websiteGroups.map((g) => {
+                    const checked = editing.allowedWebsiteGroups.includes(g.id);
+                    return (
+                      <label
+                        key={g.id}
+                        className={`flex items-center gap-2 px-3 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
+                          editing.role === 'admin'
+                            ? 'opacity-50 border-slate-200 dark:border-slate-800 cursor-not-allowed'
+                            : checked
+                              ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/20 text-slate-900 dark:text-white'
+                              : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={editing.role === 'admin'}
+                          checked={editing.role === 'admin' ? true : checked}
+                          onChange={(e) => {
+                            if (editing.role === 'admin') return;
+                            const next = e.target.checked
+                              ? Array.from(new Set([...editing.allowedWebsiteGroups, g.id]))
+                              : editing.allowedWebsiteGroups.filter((id) => id !== g.id);
+                            setEditing({ ...editing, allowedWebsiteGroups: next });
+                          }}
+                          className="accent-blue-600"
+                        />
+                        <span className="truncate font-medium">{g.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">

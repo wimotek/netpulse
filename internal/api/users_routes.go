@@ -50,13 +50,14 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Username    string            `json:"username"`
-		Email       string            `json:"email"`
-		DisplayName string            `json:"displayName"`
-		Password    string            `json:"password"`
-		Role        string            `json:"role"`
-		Enabled     *bool             `json:"enabled"`
-		Permissions map[string]string `json:"permissions"`
+		Username             string            `json:"username"`
+		Email                string            `json:"email"`
+		DisplayName          string            `json:"displayName"`
+		Password             string            `json:"password"`
+		Role                 string            `json:"role"`
+		Enabled              *bool             `json:"enabled"`
+		Permissions          map[string]string `json:"permissions"`
+		AllowedWebsiteGroups []string          `json:"allowedWebsiteGroups"`
 	}
 	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -91,16 +92,45 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
+	cleanGroups := normalizeGroupIDs(body.AllowedWebsiteGroups)
+	if role != "admin" && len(cleanGroups) > 0 {
+		if updatedUser, upErr := s.store.UpdateLocalUser(u.ID, func(usr *store.StoredLocalUser) {
+			usr.AllowedWebsiteGroups = cleanGroups
+		}, nil); upErr == nil {
+			u = updatedUser
+		}
+	}
 	s.store.AppendAudit(store.AuditLogEntry{
-		Category: "security",
+		Category: "users",
 		Severity: "info",
 		Action:   "USER_CREATED",
 		Actor:    actorFromRequest(r),
 		IP:       clientIP(r),
 		Target:   u.Username,
-		Details:  "Created user with role=" + u.Role,
+		Details:  "Created user with role=" + u.Role + formatGroupAuditSuffix(u.AllowedWebsiteGroups),
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{"user": u.ToPublic()})
+}
+
+func normalizeGroupIDs(raw []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, g := range raw {
+		g = strings.TrimSpace(g)
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		out = append(out, g)
+	}
+	return out
+}
+
+func formatGroupAuditSuffix(groups []string) string {
+	if len(groups) == 0 {
+		return " siteGroups=all"
+	}
+	return " siteGroups=" + strings.Join(groups, ",")
 }
 
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
@@ -110,13 +140,14 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	var body struct {
-		Username    *string           `json:"username"`
-		Email       *string           `json:"email"`
-		DisplayName *string           `json:"displayName"`
-		Role        *string           `json:"role"`
-		Enabled     *bool             `json:"enabled"`
-		Password    *string           `json:"password"`
-		Permissions map[string]string `json:"permissions"`
+		Username             *string           `json:"username"`
+		Email                *string           `json:"email"`
+		DisplayName          *string           `json:"displayName"`
+		Role                 *string           `json:"role"`
+		Enabled              *bool             `json:"enabled"`
+		Password             *string           `json:"password"`
+		Permissions          map[string]string `json:"permissions"`
+		AllowedWebsiteGroups *[]string         `json:"allowedWebsiteGroups"`
 	}
 	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -153,7 +184,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.store.AppendAudit(store.AuditLogEntry{
-			Category: "security",
+			Category: "users",
 			Severity: "warning",
 			Action:   "ADMIN_PROFILE_UPDATED",
 			Actor:    actorFromRequest(r),
@@ -191,6 +222,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		if body.Permissions != nil && u.Role != "admin" {
 			u.Permissions = body.Permissions
 		}
+		if body.AllowedWebsiteGroups != nil {
+			if u.Role == "admin" {
+				u.AllowedWebsiteGroups = nil
+			} else {
+				u.AllowedWebsiteGroups = normalizeGroupIDs(*body.AllowedWebsiteGroups)
+			}
+		}
 	}, body.Password)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
@@ -200,13 +238,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		s.store.DeleteSessionsForUser(id)
 	}
 	s.store.AppendAudit(store.AuditLogEntry{
-		Category: "security",
+		Category: "users",
 		Severity: "warning",
 		Action:   "USER_UPDATED",
 		Actor:    actorFromRequest(r),
 		IP:       clientIP(r),
 		Target:   updated.Username,
-		Details:  "Updated user account (role=" + updated.Role + ")",
+		Details:  "Updated user account (role=" + updated.Role + formatGroupAuditSuffix(updated.AllowedWebsiteGroups) + ")",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated.ToPublic()})
 }

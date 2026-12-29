@@ -241,6 +241,9 @@ type AppState struct {
 	PanelStacks           []PanelComposeStack             `json:"panelStacks"`
 	PanelOpenRestyConfigs map[string]PanelOpenRestyConfig `json:"panelOpenRestyConfigs"`
 	PanelWebsites         []PanelWebsite                  `json:"panelWebsites"`
+	PanelWebsiteGroups    []PanelWebsiteGroup             `json:"panelWebsiteGroups"`
+	PanelWebsiteSnapshots []PanelWebsiteSnapshot          `json:"panelWebsiteSnapshots"`
+	PanelWebsiteBackups   []PanelWebsiteBackup            `json:"panelWebsiteBackups"`
 	PanelRuntimes         []PanelRuntimeEnvironment       `json:"panelRuntimes"`
 	PanelContainerPrefs   map[string]PanelContainerPrefs  `json:"panelContainerPrefs"`
 	DockerRepos           []StoredDockerRepo              `json:"dockerRepos"`
@@ -350,6 +353,9 @@ func OpenWithConfig(dataDir, envAdminUser, envAdminPass string, maxAuditBytes in
 			PanelStacks:           []PanelComposeStack{},
 			PanelOpenRestyConfigs: make(map[string]PanelOpenRestyConfig),
 			PanelWebsites:         []PanelWebsite{},
+			PanelWebsiteGroups:    defaultPanelWebsiteGroups(),
+			PanelWebsiteSnapshots: []PanelWebsiteSnapshot{},
+			PanelWebsiteBackups:   []PanelWebsiteBackup{},
 			PanelRuntimes:         []PanelRuntimeEnvironment{},
 			PanelContainerPrefs:   make(map[string]PanelContainerPrefs),
 			DockerRepos:           []StoredDockerRepo{},
@@ -720,6 +726,27 @@ func (s *Store) loadState(maxAuditBytes int64) error {
 		}
 		delete(all, "panelWebsites")
 	}
+	if v, ok := all["panelWebsiteGroups"]; ok {
+		var list []PanelWebsiteGroup
+		if json.Unmarshal(v, &list) == nil && len(list) > 0 {
+			s.state.PanelWebsiteGroups = list
+		}
+		delete(all, "panelWebsiteGroups")
+	}
+	if v, ok := all["panelWebsiteSnapshots"]; ok {
+		var list []PanelWebsiteSnapshot
+		if json.Unmarshal(v, &list) == nil {
+			s.state.PanelWebsiteSnapshots = list
+		}
+		delete(all, "panelWebsiteSnapshots")
+	}
+	if v, ok := all["panelWebsiteBackups"]; ok {
+		var list []PanelWebsiteBackup
+		if json.Unmarshal(v, &list) == nil {
+			s.state.PanelWebsiteBackups = list
+		}
+		delete(all, "panelWebsiteBackups")
+	}
 	if v, ok := all["panelRuntimes"]; ok {
 		var list []PanelRuntimeEnvironment
 		if json.Unmarshal(v, &list) == nil {
@@ -943,6 +970,9 @@ func (s *Store) buildStateMapLocked() map[string]any {
 		out["panelOpenRestyConfigs"] = s.state.PanelOpenRestyConfigs
 	}
 	out["panelWebsites"] = nonNilSlice(s.state.PanelWebsites)
+	out["panelWebsiteGroups"] = nonNilSlice(s.state.PanelWebsiteGroups)
+	out["panelWebsiteSnapshots"] = nonNilSlice(s.state.PanelWebsiteSnapshots)
+	out["panelWebsiteBackups"] = nonNilSlice(s.state.PanelWebsiteBackups)
 	out["panelRuntimes"] = nonNilSlice(s.state.PanelRuntimes)
 	if s.state.PanelContainerPrefs == nil {
 		out["panelContainerPrefs"] = map[string]PanelContainerPrefs{}

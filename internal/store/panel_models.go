@@ -95,40 +95,127 @@ type PanelWebsite struct {
 	TcpProtocol     string                    `json:"tcpProtocol,omitempty"`
 	TcpListenPort   int                       `json:"tcpListenPort,omitempty"`
 	TcpTarget       string                    `json:"tcpTarget,omitempty"`
-	IndexFiles        string                    `json:"indexFiles,omitempty"`
-	RewritePreset     string                    `json:"rewritePreset,omitempty"`
-	RewriteConf       string                    `json:"rewriteConf,omitempty"`
-	FastcgiPass       string                    `json:"fastcgiPass,omitempty"`
-	RunCommand        string                    `json:"runCommand,omitempty"`
-	RunDir            string                    `json:"runDir,omitempty"`
-	HSTS              bool                      `json:"hsts,omitempty"`
-	ClientMaxBodySize string                    `json:"clientMaxBodySize,omitempty"`
-	DatabaseID        string                    `json:"databaseId,omitempty"`
-	DatabaseName      string                    `json:"databaseName,omitempty"`
-	FtpAccount        string                    `json:"ftpAccount,omitempty"`
-	Remark            string                    `json:"remark,omitempty"`
-	CreatedAt         string                    `json:"createdAt"`
-	UpdatedAt         string                    `json:"updatedAt"`
+	IndexFiles         string                    `json:"indexFiles,omitempty"`
+	RunSubDir          string                    `json:"runSubDir,omitempty"`
+	RewritePreset      string                    `json:"rewritePreset,omitempty"`
+	RewriteConf        string                    `json:"rewriteConf,omitempty"`
+	FastcgiPass        string                    `json:"fastcgiPass,omitempty"`
+	RunCommand         string                    `json:"runCommand,omitempty"`
+	RunDir             string                    `json:"runDir,omitempty"`
+	HSTS               bool                      `json:"hsts,omitempty"`
+	ClientMaxBodySize  string                    `json:"clientMaxBodySize,omitempty"`
+	AntiHotlinkEnabled bool                      `json:"antiHotlinkEnabled,omitempty"`
+	AntiHotlinkDomains string                    `json:"antiHotlinkDomains,omitempty"`
+	AntiHotlinkExts    string                    `json:"antiHotlinkExts,omitempty"`
+	RateLimitEnabled   bool                      `json:"rateLimitEnabled,omitempty"`
+	RateLimitConn      int                       `json:"rateLimitConn,omitempty"`
+	RateLimitRate      string                    `json:"rateLimitRate,omitempty"`
+	IpAccessMode       string                    `json:"ipAccessMode,omitempty"` // "" | "allow" | "deny"
+	IpAccessList       string                    `json:"ipAccessList,omitempty"`
+	WafEnabled         bool                      `json:"wafEnabled,omitempty"`
+	WafMode            string                    `json:"wafMode,omitempty"` // "block" | "log"
+	WafSqlInjection    bool                      `json:"wafSqlInjection,omitempty"`
+	WafXss             bool                      `json:"wafXss,omitempty"`
+	WafPathTraversal   bool                      `json:"wafPathTraversal,omitempty"`
+	WafScannerBlock    bool                      `json:"wafScannerBlock,omitempty"`
+	WafCcEnabled       bool                      `json:"wafCcEnabled,omitempty"`
+	WafCcRate          int                       `json:"wafCcRate,omitempty"`
+	WafCcBurst         int                       `json:"wafCcBurst,omitempty"`
+	WafCcStatus        int                       `json:"wafCcStatus,omitempty"`
+	WafIpWhitelist      string                    `json:"wafIpWhitelist,omitempty"`
+	WafCustomRules      string                    `json:"wafCustomRules,omitempty"`
+	ProxyRules          []PanelProxyRule          `json:"proxyRules,omitempty"`
+	AlertEnabled        bool                      `json:"alertEnabled,omitempty"`
+	AlertSslExpireDays  int                       `json:"alertSslExpireDays,omitempty"`
+	AlertOnSiteDown     bool                      `json:"alertOnSiteDown,omitempty"`
+	AlertHealthPath     string                    `json:"alertHealthPath,omitempty"`
+	AlertExpectedStatus int                       `json:"alertExpectedStatus,omitempty"`
+	AlertChannelIDs     []string                  `json:"alertChannelIds,omitempty"`
+	AlertLastCheckAt    string                    `json:"alertLastCheckAt,omitempty"`
+	AlertLastStatus     string                    `json:"alertLastStatus,omitempty"` // healthy | warning | critical | ""
+	AlertLastMessage    string                    `json:"alertLastMessage,omitempty"`
+	DatabaseID          string                    `json:"databaseId,omitempty"`
+	DatabaseName        string                    `json:"databaseName,omitempty"`
+	FtpAccount          string                    `json:"ftpAccount,omitempty"`
+	Remark              string                    `json:"remark,omitempty"`
+	CreatedAt           string                    `json:"createdAt"`
+	UpdatedAt           string                    `json:"updatedAt"`
+}
+
+// PanelProxyHeader represents a custom HTTP request or response header for a reverse proxy location rule.
+type PanelProxyHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// PanelProxyRule defines an advanced per-location reverse proxy rule (multi-path, caching, timeouts, headers).
+type PanelProxyRule struct {
+	ID              string             `json:"id"`
+	Name            string             `json:"name,omitempty"`
+	Path            string             `json:"path"`
+	Target          string             `json:"target"`
+	Host            string             `json:"host,omitempty"`
+	StripPrefix     bool               `json:"stripPrefix,omitempty"`
+	WebSocket       bool               `json:"websocket,omitempty"`
+	CacheEnabled    bool               `json:"cacheEnabled,omitempty"`
+	CacheTTL        string             `json:"cacheTtl,omitempty"`
+	ConnectTimeout  int                `json:"connectTimeout,omitempty"`
+	ReadTimeout     int                `json:"readTimeout,omitempty"`
+	RequestHeaders  []PanelProxyHeader `json:"requestHeaders,omitempty"`
+	ResponseHeaders []PanelProxyHeader `json:"responseHeaders,omitempty"`
+	Enabled         bool               `json:"enabled"`
+}
+
+// PanelWebsiteSnapshot stores a point-in-time Nginx config snapshot for one-click rollback.
+type PanelWebsiteSnapshot struct {
+	ID            string `json:"id"`
+	WebsiteID     string `json:"websiteId"`
+	NodeID        string `json:"nodeId"`
+	PrimaryDomain string `json:"primaryDomain"`
+	ConfPath      string `json:"confPath"`
+	Content       string `json:"content"`
+	Reason        string `json:"reason"`
+	Actor         string `json:"actor,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+// PanelWebsiteBackup stores metadata for a website archive backup (files and/or Nginx config).
+type PanelWebsiteBackup struct {
+	ID            string `json:"id"`
+	WebsiteID     string `json:"websiteId"`
+	NodeID        string `json:"nodeId"`
+	PrimaryDomain string `json:"primaryDomain"`
+	Alias         string `json:"alias"`
+	Filename      string `json:"filename"`
+	FilePath      string `json:"filePath"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	IncludeFiles  bool   `json:"includeFiles"`
+	IncludeConf   bool   `json:"includeConf"`
+	Remark        string `json:"remark,omitempty"`
+	CreatedAt     string `json:"createdAt"`
 }
 
 // PanelRuntimeEnvironment persists a managed multi-language runtime environment (PHP/Java/Node.js/Go/Python/.NET).
 type PanelRuntimeEnvironment struct {
-	ID            string   `json:"id"`
-	NodeID        string   `json:"nodeId"`
-	Language      string   `json:"language"` // php | java | node | go | python | dotnet
-	Name          string   `json:"name"`
-	Directory     string   `json:"directory"`
-	Source        string   `json:"source"` // appstore | local | build
-	Version       string   `json:"version"`
-	Image         string   `json:"image"`
-	Port          string   `json:"port"`
-	ContainerName string   `json:"containerName,omitempty"`
-	Status        string   `json:"status"` // running | stopped | building | error
-	Extensions    []string `json:"extensions"`
-	Logs          string   `json:"logs,omitempty"`
-	Remark        string   `json:"remark,omitempty"`
-	CreatedAt     string   `json:"createdAt"`
-	UpdatedAt     string   `json:"updatedAt"`
+	ID              string   `json:"id"`
+	NodeID          string   `json:"nodeId"`
+	Language        string   `json:"language"` // php | java | node | go | python | dotnet
+	Name            string   `json:"name"`
+	Directory       string   `json:"directory"`
+	Source          string   `json:"source"` // appstore | local | build
+	Version         string   `json:"version"`
+	Image           string   `json:"image"`
+	Port            string   `json:"port"`
+	RuntimeMode     string   `json:"runtimeMode,omitempty"`     // traditional | swoole | thinkphp | async
+	UpstreamAddress string   `json:"upstreamAddress,omitempty"` // e.g. 127.0.0.1:9000 or http://127.0.0.1:3000
+	RunCommand      string   `json:"runCommand,omitempty"`      // default startup command for app runtimes
+	ContainerName   string   `json:"containerName,omitempty"`
+	Status          string   `json:"status"` // running | stopped | building | error
+	Extensions      []string `json:"extensions"`
+	Logs            string   `json:"logs,omitempty"`
+	Remark          string   `json:"remark,omitempty"`
+	CreatedAt       string   `json:"createdAt"`
+	UpdatedAt       string   `json:"updatedAt"`
 }
 
 // PanelAutoUpdateResult records the outcome of pulling and rebuilding a single container.
@@ -759,6 +846,230 @@ func (s *Store) DeletePanelWebsite(id string) (bool, error) {
 	for i := range s.state.PanelWebsites {
 		if s.state.PanelWebsites[i].ID == id {
 			s.state.PanelWebsites = append(s.state.PanelWebsites[:i], s.state.PanelWebsites[i+1:]...)
+			return true, s.saveStateLocked()
+		}
+	}
+	return false, nil
+}
+
+func defaultPanelWebsiteGroups() []PanelWebsiteGroup {
+	return []PanelWebsiteGroup{
+		{ID: "grp-default", Name: "默认分组", Color: "slate", CreatedAt: time.Now().UTC().Format(time.RFC3339)},
+	}
+}
+
+// ListPanelWebsiteGroups returns all website groups, always ensuring the default group exists.
+func (s *Store) ListPanelWebsiteGroups() []PanelWebsiteGroup {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.state.PanelWebsiteGroups) == 0 {
+		return defaultPanelWebsiteGroups()
+	}
+	out := make([]PanelWebsiteGroup, len(s.state.PanelWebsiteGroups))
+	copy(out, s.state.PanelWebsiteGroups)
+	return out
+}
+
+// GetPanelWebsiteGroup returns a single website group by ID.
+func (s *Store) GetPanelWebsiteGroup(id string) (PanelWebsiteGroup, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, g := range s.state.PanelWebsiteGroups {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	if id == "grp-default" {
+		return PanelWebsiteGroup{ID: "grp-default", Name: "默认分组", Color: "slate"}, true
+	}
+	return PanelWebsiteGroup{}, false
+}
+
+// UpsertPanelWebsiteGroup creates or updates a website group.
+func (s *Store) UpsertPanelWebsiteGroup(group PanelWebsiteGroup) (PanelWebsiteGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.state.PanelWebsiteGroups) == 0 {
+		s.state.PanelWebsiteGroups = defaultPanelWebsiteGroups()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	group.Name = strings.TrimSpace(group.Name)
+	if group.ID == "" {
+		group.ID = "grp-" + crypto.RandomHex(4)
+	}
+	if strings.TrimSpace(group.Color) == "" {
+		group.Color = "blue"
+	}
+	if group.CreatedAt == "" {
+		group.CreatedAt = now
+	}
+	for i := range s.state.PanelWebsiteGroups {
+		if s.state.PanelWebsiteGroups[i].ID == group.ID {
+			group.CreatedAt = s.state.PanelWebsiteGroups[i].CreatedAt
+			s.state.PanelWebsiteGroups[i] = group
+			return group, s.saveStateLocked()
+		}
+	}
+	s.state.PanelWebsiteGroups = append(s.state.PanelWebsiteGroups, group)
+	return group, s.saveStateLocked()
+}
+
+// DeletePanelWebsiteGroup deletes a custom website group and reassigns its websites to grp-default.
+func (s *Store) DeletePanelWebsiteGroup(id string) (bool, error) {
+	if id == "grp-default" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := false
+	for i := range s.state.PanelWebsiteGroups {
+		if s.state.PanelWebsiteGroups[i].ID == id {
+			s.state.PanelWebsiteGroups = append(s.state.PanelWebsiteGroups[:i], s.state.PanelWebsiteGroups[i+1:]...)
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		return false, nil
+	}
+	for i := range s.state.PanelWebsites {
+		if s.state.PanelWebsites[i].GroupID == id {
+			s.state.PanelWebsites[i].GroupID = "grp-default"
+			s.state.PanelWebsites[i].GroupName = "默认分组"
+		}
+	}
+	return true, s.saveStateLocked()
+}
+
+// =========================================================================
+// Website Config Snapshots (History & Rollback)
+// =========================================================================
+
+// ListPanelWebsiteSnapshots returns config snapshots for a website, newest first.
+func (s *Store) ListPanelWebsiteSnapshots(websiteID string) []PanelWebsiteSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PanelWebsiteSnapshot, 0)
+	for i := len(s.state.PanelWebsiteSnapshots) - 1; i >= 0; i-- {
+		snap := s.state.PanelWebsiteSnapshots[i]
+		if websiteID == "" || snap.WebsiteID == websiteID {
+			out = append(out, snap)
+		}
+	}
+	return out
+}
+
+// GetPanelWebsiteSnapshot returns a single website config snapshot by ID.
+func (s *Store) GetPanelWebsiteSnapshot(id string) (PanelWebsiteSnapshot, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, snap := range s.state.PanelWebsiteSnapshots {
+		if snap.ID == id {
+			return snap, true
+		}
+	}
+	return PanelWebsiteSnapshot{}, false
+}
+
+// AddPanelWebsiteSnapshot records a config snapshot and retains at most 20 revisions per website.
+func (s *Store) AddPanelWebsiteSnapshot(snap PanelWebsiteSnapshot) (PanelWebsiteSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if snap.ID == "" {
+		snap.ID = "snap-" + crypto.RandomHex(5)
+	}
+	if snap.CreatedAt == "" {
+		snap.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.state.PanelWebsiteSnapshots = append(s.state.PanelWebsiteSnapshots, snap)
+
+	// Retain at most 20 newest snapshots per website
+	const maxPerSite = 20
+	countForSite := 0
+	for i := len(s.state.PanelWebsiteSnapshots) - 1; i >= 0; i-- {
+		if s.state.PanelWebsiteSnapshots[i].WebsiteID == snap.WebsiteID {
+			countForSite++
+		}
+	}
+	if countForSite > maxPerSite {
+		toDrop := countForSite - maxPerSite
+		filtered := make([]PanelWebsiteSnapshot, 0, len(s.state.PanelWebsiteSnapshots)-toDrop)
+		for _, item := range s.state.PanelWebsiteSnapshots {
+			if item.WebsiteID == snap.WebsiteID && toDrop > 0 {
+				toDrop--
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		s.state.PanelWebsiteSnapshots = filtered
+	}
+	return snap, s.saveStateLocked()
+}
+
+// DeletePanelWebsiteSnapshot deletes a single config snapshot by ID.
+func (s *Store) DeletePanelWebsiteSnapshot(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.PanelWebsiteSnapshots {
+		if s.state.PanelWebsiteSnapshots[i].ID == id {
+			s.state.PanelWebsiteSnapshots = append(s.state.PanelWebsiteSnapshots[:i], s.state.PanelWebsiteSnapshots[i+1:]...)
+			return true, s.saveStateLocked()
+		}
+	}
+	return false, nil
+}
+
+// =========================================================================
+// Website Backups (Files & Config Archives)
+// =========================================================================
+
+// ListPanelWebsiteBackups returns backups for a website, newest first.
+func (s *Store) ListPanelWebsiteBackups(websiteID string) []PanelWebsiteBackup {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PanelWebsiteBackup, 0)
+	for i := len(s.state.PanelWebsiteBackups) - 1; i >= 0; i-- {
+		bk := s.state.PanelWebsiteBackups[i]
+		if websiteID == "" || bk.WebsiteID == websiteID {
+			out = append(out, bk)
+		}
+	}
+	return out
+}
+
+// GetPanelWebsiteBackup returns a single website backup record by ID.
+func (s *Store) GetPanelWebsiteBackup(id string) (PanelWebsiteBackup, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, bk := range s.state.PanelWebsiteBackups {
+		if bk.ID == id {
+			return bk, true
+		}
+	}
+	return PanelWebsiteBackup{}, false
+}
+
+// AddPanelWebsiteBackup stores a website backup metadata record.
+func (s *Store) AddPanelWebsiteBackup(bk PanelWebsiteBackup) (PanelWebsiteBackup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bk.ID == "" {
+		bk.ID = "wbk-" + crypto.RandomHex(5)
+	}
+	if bk.CreatedAt == "" {
+		bk.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.state.PanelWebsiteBackups = append(s.state.PanelWebsiteBackups, bk)
+	return bk, s.saveStateLocked()
+}
+
+// DeletePanelWebsiteBackup deletes a website backup metadata record by ID.
+func (s *Store) DeletePanelWebsiteBackup(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.PanelWebsiteBackups {
+		if s.state.PanelWebsiteBackups[i].ID == id {
+			s.state.PanelWebsiteBackups = append(s.state.PanelWebsiteBackups[:i], s.state.PanelWebsiteBackups[i+1:]...)
 			return true, s.saveStateLocked()
 		}
 	}

@@ -20,6 +20,7 @@ import {
   ChevronRight,
   Terminal,
   Box,
+  Globe,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type {
@@ -28,7 +29,10 @@ import type {
   NavSection,
   OpenRestyStatus,
   PanelNode,
+  PanelWebsite,
+  SslCertificateItem,
   StreamSniConfig,
+  WebsiteGroup,
 } from '../types';
 import { FloatingNotice } from './FloatingNotice';
 import { HelpTip } from './HelpTip';
@@ -246,9 +250,25 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
     workDir: '',
     autoCreateSite: false,
     siteDomain: '',
+    siteGroupId: 'grp-default',
+    siteSslCertId: '',
+    siteWebsocket: true,
     composeYaml: '',
   });
   const [composeManuallyEdited, setComposeManuallyEdited] = useState(false);
+
+  // Linked websites, website groups & SSL certs for deep AppStore <-> Website integration
+  const [websites, setWebsites] = useState<PanelWebsite[]>([]);
+  const [websiteGroups, setWebsiteGroups] = useState<WebsiteGroup[]>([]);
+  const [sslCerts, setSslCerts] = useState<SslCertificateItem[]>([]);
+  const [quickSiteApp, setQuickSiteApp] = useState<AppStoreTemplate | null>(null);
+  const [quickSiteForm, setQuickSiteForm] = useState({
+    domain: '',
+    port: '',
+    groupId: 'grp-default',
+    sslCertId: '',
+    websocket: true,
+  });
 
   // Directory picker modal (reads accessible node/mounted filesystem)
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
@@ -263,7 +283,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [appRes, cfgRes, orRes, sniRes] = await Promise.all([
+      const [appRes, cfgRes, orRes, sniRes, siteRes, grpRes, certRes] = await Promise.all([
         apiRequest<{ templates?: AppStoreTemplate[] }>(`/api/panel/appstore?nodeId=${encodeURIComponent(nodeId)}`),
         apiRequest<{ settings?: AppStoreSettings }>('/api/panel/appstore/settings').catch(() => ({
           settings: undefined,
@@ -274,11 +294,23 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
         apiRequest<{ config?: StreamSniConfig }>(`/api/panel/openresty/stream?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
           config: undefined,
         })),
+        apiRequest<{ websites?: PanelWebsite[] }>(`/api/panel/websites?nodeId=${encodeURIComponent(nodeId)}`).catch(() => ({
+          websites: [],
+        })),
+        apiRequest<{ groups?: WebsiteGroup[] }>('/api/panel/website-groups').catch(() => ({
+          groups: [],
+        })),
+        apiRequest<{ certificates?: SslCertificateItem[] }>('/api/panel/ssl/certificates').catch(() => ({
+          certificates: [],
+        })),
       ]);
       setApps(appRes.templates || []);
       if (cfgRes.settings) setSettings(cfgRes.settings);
       setOpenrestyStatus(orRes.status || null);
       setStreamSni(sniRes.config || null);
+      setWebsites(siteRes.websites || []);
+      setWebsiteGroups(grpRes.groups || []);
+      setSslCerts(certRes.certificates || []);
     } catch (err) {
       setFeedback({ type: 'error', msg: err instanceof Error ? err.message : '加载应用商店失败' });
     } finally {
@@ -385,8 +417,70 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
       workDir: nextWorkDir,
       autoCreateSite: false,
       siteDomain: '',
+      siteGroupId: websiteGroups[0]?.id || 'grp-default',
+      siteSslCertId: '',
+      siteWebsocket: true,
       composeYaml: syncedYaml,
     });
+  };
+
+  const openQuickSiteBind = (app: AppStoreTemplate) => {
+    const portStr = app.port
+      ? String(app.port)
+      : app.defaultPort.replace(/[^0-9].*/, '') || '8080';
+    setQuickSiteApp(app);
+    setQuickSiteForm({
+      domain: '',
+      port: portStr,
+      groupId: websiteGroups[0]?.id || 'grp-default',
+      sslCertId: '',
+      websocket: true,
+    });
+  };
+
+  const handleCreateQuickSite = async () => {
+    if (!quickSiteApp) return;
+    const domain = quickSiteForm.domain.trim().toLowerCase();
+    if (!domain) {
+      setFeedback({ type: 'error', msg: '请输入要绑定的域名' });
+      return;
+    }
+    const targetPort = Number(quickSiteForm.port) || Number(quickSiteApp.port) || 8080;
+    setBusy('quick-site');
+    try {
+      const grp = websiteGroups.find((g) => g.id === quickSiteForm.groupId);
+      await apiRequest('/api/panel/websites', {
+        method: 'POST',
+        body: JSON.stringify({
+          nodeId,
+          name: `${quickSiteApp.name} 反代`,
+          primaryDomain: domain,
+          type: 'proxy',
+          projectType: 'deployment',
+          appId: quickSiteApp.id,
+          appName: quickSiteApp.name,
+          appSource: 'installed',
+          groupId: quickSiteForm.groupId || 'grp-default',
+          groupName: grp?.name || '默认分组',
+          enabled: true,
+          httpPort: 80,
+          httpsEnabled: Boolean(quickSiteForm.sslCertId),
+          sslCertId: quickSiteForm.sslCertId || '',
+          http2: true,
+          gzip: true,
+          websocket: quickSiteForm.websocket,
+          proxyPass: `http://127.0.0.1:${targetPort}`,
+          remark: `由应用商店一键建站创建 (${quickSiteApp.installedName || quickSiteApp.name})`,
+        }),
+      });
+      setFeedback({ type: 'success', msg: `已为「${quickSiteApp.name}」创建反向代理站点 ${domain}` });
+      setQuickSiteApp(null);
+      await loadData();
+    } catch (err) {
+      setFeedback({ type: 'error', msg: err instanceof Error ? err.message : '一键建站失败' });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const updateInstallField = (patch: Partial<typeof installForm>) => {
@@ -423,6 +517,9 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
           composeYaml: installForm.composeYaml,
           autoCreateSite: installForm.autoCreateSite,
           siteDomain: installForm.siteDomain.trim(),
+          siteGroupId: installForm.siteGroupId,
+          siteSslCertId: installForm.siteSslCertId,
+          siteWebsocket: installForm.siteWebsocket,
         }),
       });
       setFeedback({ type: 'success', msg: res.message || `${installApp.name} 已部署启动` });
@@ -690,6 +787,8 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
               {pagedApps.map((app) => {
                 const iconClass = ICON_BG_MAP[app.iconColor || 'blue'] || ICON_BG_MAP.blue;
                 const glyph = app.iconText || app.name.slice(0, 2).toUpperCase();
+                const linkedSites = websites.filter((w) => w.appId === app.id);
+                const canQuickBindSite = app.installed && app.id !== 'openresty' && app.category !== 'database' && app.category !== 'cache';
                 return (
                   <div
                     key={app.id}
@@ -707,29 +806,40 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                             {app.name}
                           </h3>
                           {app.installed && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">
-                              已安装
+                            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                              · 已安装
                             </span>
                           )}
                           {app.installed && app.hasUpdate && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
-                              可升级
+                            <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                              · 可升级
                             </span>
                           )}
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 leading-relaxed">
                           {app.description}
                         </p>
+                        {linkedSites.length > 0 && (
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-blue-400 truncate">
+                            <Globe className="w-3 h-3 shrink-0" />
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('websites')}
+                              className="hover:underline font-mono truncate"
+                              title="已关联反代网站，点击前往网站管理"
+                            >
+                              {linkedSites.map((s) => s.primaryDomain).join(', ')}
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center justify-between gap-2 mt-3">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                            {app.category}
-                          </span>
+                        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className="truncate">{app.category}</span>
                           {(app.installedVersion || app.version) && (
-                            <span className="font-mono text-[10px] text-slate-400 truncate">
-                              v{app.installedVersion || app.version}
+                            <span className="font-mono text-[10px] text-slate-400 truncate tabular-nums">
+                              · v{app.installedVersion || app.version}
                             </span>
                           )}
                         </div>
@@ -740,10 +850,21 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                               type="button"
                               onClick={() => void handleUpgrade(app)}
                               disabled={busy === `upgrade-${app.id}`}
-                              className="h-7 px-2.5 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-medium inline-flex items-center gap-1"
+                              className="h-7 px-2.5 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
                             >
                               <ArrowUpCircle className="w-3.5 h-3.5" />
                               升级
+                            </button>
+                          )}
+                          {canQuickBindSite && linkedSites.length === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openQuickSiteBind(app)}
+                              className="h-7 px-2.5 rounded border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                              title="基于当前应用端口快速创建 OpenResty 反向代理网站"
+                            >
+                              <Globe className="w-3 h-3" />
+                              建站
                             </button>
                           )}
                           {app.installed ? (
@@ -751,7 +872,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openInstall(app)}
-                                className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
+                                className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap"
                               >
                                 管理
                               </button>
@@ -769,7 +890,7 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                             <button
                               type="button"
                               onClick={() => openInstall(app)}
-                              className="h-7 px-3 rounded border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-xs font-medium inline-flex items-center gap-1"
+                              className="h-7 px-3 rounded border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
                             >
                               <Download className="w-3 h-3" />
                               安装
@@ -1017,23 +1138,71 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                   </button>
                 </div>
               </div>
-              {!installApp.installed && (
-                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
+              {!installApp.installed && installApp.id !== 'openresty' && (
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2.5">
                   <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
                     <input
                       type="checkbox"
                       checked={installForm.autoCreateSite}
                       onChange={(e) => setInstallForm({ ...installForm, autoCreateSite: e.target.checked })}
+                      className="accent-emerald-600"
                     />
-                    同时在 OpenResty 中创建反向代理网站
+                    同时在 OpenResty 中创建反向代理网站（自动关联端口与分组）
                   </label>
                   {installForm.autoCreateSite && (
-                    <input
-                      value={installForm.siteDomain}
-                      onChange={(e) => setInstallForm({ ...installForm, siteDomain: e.target.value })}
-                      placeholder="例如: app.example.com"
-                      className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">绑定域名</label>
+                        <input
+                          value={installForm.siteDomain}
+                          onChange={(e) => setInstallForm({ ...installForm, siteDomain: e.target.value })}
+                          placeholder="例如: app.example.com"
+                          className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">网站分组</label>
+                        <select
+                          value={installForm.siteGroupId}
+                          onChange={(e) => setInstallForm({ ...installForm, siteGroupId: e.target.value })}
+                          className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        >
+                          {websiteGroups.length === 0 ? (
+                            <option value="grp-default">默认分组</option>
+                          ) : (
+                            websiteGroups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.name}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">可选绑定已有 SSL 证书</label>
+                        <select
+                          value={installForm.siteSslCertId}
+                          onChange={(e) => setInstallForm({ ...installForm, siteSslCertId: e.target.value })}
+                          className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        >
+                          <option value="">暂不部署 SSL（后续站点设置中配置）</option>
+                          {sslCerts.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.primaryDomain || c.name} ({c.daysRemaining != null ? `剩 ${c.daysRemaining} 天` : '有效'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <label className="sm:col-span-3 inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={installForm.siteWebsocket}
+                          onChange={(e) => setInstallForm({ ...installForm, siteWebsocket: e.target.checked })}
+                          className="accent-emerald-600"
+                        />
+                        开启 WebSocket 转发与 HTTP/2 + Gzip 优化
+                      </label>
+                    </div>
                   )}
                 </div>
               )}
@@ -1278,6 +1447,115 @@ export const AppStoreView: React.FC<AppStoreViewProps> = ({
                 className="h-8 px-3 rounded border border-slate-200 dark:border-slate-700"
               >
                 关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Quick Bind Website Modal for Installed App */}
+      {quickSiteApp && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          onClick={() => setQuickSiteApp(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  一键建站 · {quickSiteApp.name}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  自动生成 OpenResty 反向代理配置并关联当前已安装应用实例。
+                </p>
+              </div>
+              <button type="button" onClick={() => setQuickSiteApp(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-600 dark:text-slate-300 font-medium mb-1">绑定域名</label>
+                <input
+                  value={quickSiteForm.domain}
+                  onChange={(e) => setQuickSiteForm({ ...quickSiteForm, domain: e.target.value })}
+                  placeholder={`例如: ${quickSiteApp.id}.example.com`}
+                  className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 font-medium mb-1">应用反代端口</label>
+                  <input
+                    value={quickSiteForm.port}
+                    onChange={(e) => setQuickSiteForm({ ...quickSiteForm, port: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 font-medium mb-1">网站分组</label>
+                  <select
+                    value={quickSiteForm.groupId}
+                    onChange={(e) => setQuickSiteForm({ ...quickSiteForm, groupId: e.target.value })}
+                    className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  >
+                    {websiteGroups.length === 0 ? (
+                      <option value="grp-default">默认分组</option>
+                    ) : (
+                      websiteGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-600 dark:text-slate-300 font-medium mb-1">SSL 证书（可选）</label>
+                <select
+                  value={quickSiteForm.sslCertId}
+                  onChange={(e) => setQuickSiteForm({ ...quickSiteForm, sslCertId: e.target.value })}
+                  className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                >
+                  <option value="">暂不部署 SSL（创建后在站点设置中随时申请或绑定）</option>
+                  {sslCerts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.primaryDomain || c.name} ({c.daysRemaining != null ? `剩 ${c.daysRemaining} 天` : '有效'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={quickSiteForm.websocket}
+                  onChange={(e) => setQuickSiteForm({ ...quickSiteForm, websocket: e.target.checked })}
+                  className="accent-emerald-600"
+                />
+                启用 WebSocket、HTTP/2 与 Gzip 转发
+              </label>
+              <div className="text-[11px] font-mono text-slate-400">
+                上游代理：http://127.0.0.1:{quickSiteForm.port || quickSiteApp.port || '8080'}
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setQuickSiteApp(null)}
+                className="h-8 px-3 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy === 'quick-site'}
+                onClick={() => void handleCreateQuickSite()}
+                className="h-8 px-4 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50"
+              >
+                {busy === 'quick-site' ? '创建中...' : '确认创建站点'}
               </button>
             </div>
           </div>

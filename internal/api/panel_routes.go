@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wimotek/netpulse/internal/crypto"
+	"github.com/wimotek/netpulse/internal/notifier"
 	"github.com/wimotek/netpulse/internal/panel"
 	"github.com/wimotek/netpulse/internal/scheduler"
 	"github.com/wimotek/netpulse/internal/store"
@@ -87,15 +88,32 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/openresty", s.handlePanelGetOpenResty)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/openresty/init", s.handlePanelInitOpenResty)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/openresty/reload", s.handlePanelReloadOpenResty)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/openresty/action", s.handlePanelActionOpenResty)
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/openresty/stream", s.handlePanelGetStreamSni)
 	r.With(s.requirePerm("websites", "write")).Put("/api/panel/openresty/stream", s.handlePanelSaveStreamSni)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/website-groups", s.handlePanelListWebsiteGroups)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/website-groups", s.handlePanelSaveWebsiteGroup)
+	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/website-groups/{id}", s.handlePanelDeleteWebsiteGroup)
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites", s.handlePanelListWebsites)
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/all", s.handlePanelListAllWebsites)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites", s.handlePanelSaveWebsite)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/batch", s.handlePanelBatchWebsites)
 	r.With(s.requirePerm("websites", "write")).Put("/api/panel/websites/{id}", s.handlePanelUpdateWebsite)
+	r.With(s.requirePerm("websites", "write")).Put("/api/panel/websites/{id}/config", s.handlePanelSaveWebsiteConfig)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/{id}/snapshots", s.handlePanelListWebsiteSnapshots)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/snapshots/{snapId}/restore", s.handlePanelRestoreWebsiteSnapshot)
+	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}/snapshots/{snapId}", s.handlePanelDeleteWebsiteSnapshot)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/{id}/backups", s.handlePanelListWebsiteBackups)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/backups", s.handlePanelCreateWebsiteBackup)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/backups/{backupId}/restore", s.handlePanelRestoreWebsiteBackup)
+	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}/backups/{backupId}", s.handlePanelDeleteWebsiteBackup)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/{id}/waf-logs", s.handlePanelGetWebsiteWafLogs)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/alerts/check", s.handlePanelCheckWebsiteAlert)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/alerts/sweep", s.handlePanelSweepWebsiteAlerts)
 	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/{id}/logs", s.handlePanelGetWebsiteLogs)
+	r.With(s.requirePerm("websites", "read")).Get("/api/panel/websites/{id}/analytics", s.handlePanelWebsiteAnalytics)
 	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}/logs", s.handlePanelClearWebsiteLogs)
+	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/sync-node", s.handlePanelSyncWebsiteNode)
 	r.With(s.requirePerm("websites", "write")).Post("/api/panel/websites/{id}/toggle", s.handlePanelToggleWebsite)
 	r.With(s.requirePerm("websites", "write")).Delete("/api/panel/websites/{id}", s.handlePanelDeleteWebsite)
 	r.With(s.requirePerm("appstore", "read")).Get("/api/panel/appstore", s.handlePanelAppStore)
@@ -111,6 +129,7 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.With(s.requirePerm("runtimes", "read")).Get("/api/panel/runtimes", s.handlePanelListRuntimes)
 	r.With(s.requirePerm("runtimes", "read")).Get("/api/panel/runtimes/extensions", s.handlePanelRuntimeExtensions)
 	r.With(s.requirePerm("runtimes", "write")).Post("/api/panel/runtimes", s.handlePanelCreateRuntime)
+	r.With(s.requirePerm("runtimes", "write")).Put("/api/panel/runtimes/{id}", s.handlePanelUpdateRuntime)
 	r.With(s.requirePerm("runtimes", "write")).Post("/api/panel/runtimes/clean-cache", s.handlePanelCleanRuntimeCache)
 	r.With(s.requirePerm("runtimes", "write")).Post("/api/panel/runtimes/{id}/{action}", s.handlePanelRuntimeAction)
 	r.With(s.requirePerm("runtimes", "write")).Delete("/api/panel/runtimes/{id}", s.handlePanelDeleteRuntime)
@@ -1343,19 +1362,109 @@ func (s *Server) handlePanelReloadOpenResty(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out, "message": out})
 }
 
-func (s *Server) handlePanelListWebsites(w http.ResponseWriter, r *http.Request) {
-	nodeID := resolveNodeID(r, "")
-	writeJSON(w, http.StatusOK, map[string]any{"websites": s.store.ListPanelWebsites(nodeID)})
+func (s *Server) handlePanelActionOpenResty(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID string `json:"nodeId"`
+		Action string `json:"action"`
+	}
+	if err := decodeJSON(w, r, &body, 8*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	nodeID := resolveNodeID(r, body.NodeID)
+	st, out, err := s.panel.ControlOpenResty(r.Context(), nodeID, body.Action)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": out})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "OPENRESTY_" + strings.ToUpper(strings.TrimSpace(body.Action)),
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   nodeID,
+		Details:  out,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st, "output": out, "message": out})
 }
 
-func (s *Server) handlePanelListAllWebsites(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"websites": s.store.ListPanelWebsites("")})
+func (s *Server) handlePanelListWebsiteGroups(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"groups": s.store.ListPanelWebsiteGroups()})
+}
+
+func (s *Server) handlePanelSaveWebsiteGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Color  string `json:"color"`
+		Remark string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body, 16*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "分组名称不能为空"})
+		return
+	}
+	grp, err := s.store.UpsertPanelWebsiteGroup(store.PanelWebsiteGroup{
+		ID:     strings.TrimSpace(body.ID),
+		Name:   name,
+		Color:  strings.TrimSpace(body.Color),
+		Remark: strings.TrimSpace(body.Remark),
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"group": grp, "groups": s.store.ListPanelWebsiteGroups()})
+}
+
+func (s *Server) handlePanelDeleteWebsiteGroup(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if id == "grp-default" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "默认分组不可删除"})
+		return
+	}
+	if _, err := s.store.DeletePanelWebsiteGroup(id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": s.store.ListPanelWebsiteGroups()})
+}
+
+func (s *Server) filterWebsitesByGroupPerm(r *http.Request, list []store.PanelWebsite) []store.PanelWebsite {
+	if _, restricted := s.userAllowedWebsiteGroups(r); !restricted {
+		return list
+	}
+	out := make([]store.PanelWebsite, 0, len(list))
+	for _, w := range list {
+		if s.canAccessWebsiteGroup(r, w.GroupID) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (s *Server) handlePanelListWebsites(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
+	writeJSON(w, http.StatusOK, map[string]any{"websites": s.filterWebsitesByGroupPerm(r, s.store.ListPanelWebsites(nodeID))})
+}
+
+func (s *Server) handlePanelListAllWebsites(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"websites": s.filterWebsitesByGroupPerm(r, s.store.ListPanelWebsites(""))})
 }
 
 func (s *Server) handlePanelSaveWebsite(w http.ResponseWriter, r *http.Request) {
 	var body panel.SaveWebsiteInput
 	if err := decodeJSON(w, r, &body, 128*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if !s.canAccessWebsiteGroup(r, body.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权在该网站分组下创建或修改站点"})
 		return
 	}
 	body.NodeID = resolveNodeID(r, body.NodeID)
@@ -1370,19 +1479,23 @@ func (s *Server) handlePanelSaveWebsite(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	s.store.AppendAudit(store.AuditLogEntry{
-		Category: "panel",
+		Category: "websites",
 		Severity: "info",
 		Action:   "WEBSITE_SAVED",
 		Actor:    actorFromRequest(r),
 		IP:       clientIP(r),
 		Target:   fmt.Sprintf("%s/%s", site.NodeID, site.PrimaryDomain),
-		Details:  fmt.Sprintf("type=%s https=%v", site.Type, site.HTTPSEnabled),
+		Details:  fmt.Sprintf("group=%s type=%s https=%v", site.GroupID, site.Type, site.HTTPSEnabled),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"website": site, "output": out})
 }
 
 func (s *Server) handlePanelToggleWebsite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if existing, ok := s.store.GetPanelWebsite(id); ok && !s.canAccessWebsiteGroup(r, existing.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权操作该分组下的站点"})
+		return
+	}
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
@@ -1400,6 +1513,11 @@ func (s *Server) handlePanelToggleWebsite(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handlePanelDeleteWebsite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	existing, exists := s.store.GetPanelWebsite(id)
+	if exists && !s.canAccessWebsiteGroup(r, existing.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权删除该分组下的站点"})
+		return
+	}
 	out, err := s.panel.DeleteWebsite(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1408,13 +1526,17 @@ func (s *Server) handlePanelDeleteWebsite(w http.ResponseWriter, r *http.Request
 	if s.ssl != nil {
 		s.ssl.RemoveWebsiteDeployments(id)
 	}
+	target := id
+	if exists {
+		target = fmt.Sprintf("%s/%s", existing.NodeID, existing.PrimaryDomain)
+	}
 	s.store.AppendAudit(store.AuditLogEntry{
-		Category: "panel",
+		Category: "websites",
 		Severity: "warning",
 		Action:   "WEBSITE_DELETED",
 		Actor:    actorFromRequest(r),
 		IP:       clientIP(r),
-		Target:   id,
+		Target:   target,
 		Details:  out,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
@@ -1427,39 +1549,83 @@ func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
 		return
 	}
+	if !s.canAccessWebsiteGroup(r, existing.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权修改该分组下的站点"})
+		return
+	}
 	var patch struct {
-		Name              *string  `json:"name"`
-		PrimaryDomain     *string  `json:"primaryDomain"`
-		Aliases           []string `json:"aliases"`
-		Type              *string  `json:"type"`
-		GroupID           *string  `json:"groupId"`
-		GroupName         *string  `json:"groupName"`
-		Enabled           *bool    `json:"enabled"`
-		ListenIPv6        *bool    `json:"listenIpv6"`
-		HTTPPort          *int     `json:"httpPort"`
-		HTTPSEnabled      *bool    `json:"httpsEnabled"`
-		HTTPSPort         *int     `json:"httpsPort"`
-		ForceHTTPS        *bool    `json:"forceHttps"`
-		HTTP2             *bool    `json:"http2"`
-		Gzip              *bool    `json:"gzip"`
-		WebSocket         *bool    `json:"websocket"`
-		SslCertID         *string  `json:"sslCertId"`
-		ProxyPass         *string  `json:"proxyPass"`
-		RedirectURL       *string  `json:"redirectUrl"`
-		RedirectCode      *int     `json:"redirectCode"`
-		TcpProtocol       *string  `json:"tcpProtocol"`
-		TcpListenPort     *int     `json:"tcpListenPort"`
-		TcpTarget         *string  `json:"tcpTarget"`
-		RootDir           *string  `json:"rootDir"`
-		IndexFiles        *string  `json:"indexFiles"`
-		RewritePreset     *string  `json:"rewritePreset"`
-		RewriteConf       *string  `json:"rewriteConf"`
-		FastcgiPass       *string  `json:"fastcgiPass"`
-		RunCommand        *string  `json:"runCommand"`
-		RunDir            *string  `json:"runDir"`
-		HSTS              *bool    `json:"hsts"`
-		ClientMaxBodySize *string  `json:"clientMaxBodySize"`
-		Remark            *string  `json:"remark"`
+		Name               *string                         `json:"name"`
+		PrimaryDomain      *string                         `json:"primaryDomain"`
+		Aliases            []string                        `json:"aliases"`
+		DomainEntries      []store.PanelWebsiteDomainEntry `json:"domainEntries"`
+		Type               *string                         `json:"type"`
+		ProjectType        *string                         `json:"projectType"`
+		RuntimeLanguage    *string                         `json:"runtimeLanguage"`
+		RuntimeMode        *string                         `json:"runtimeMode"`
+		RuntimeID          *string                         `json:"runtimeId"`
+		RuntimeName        *string                         `json:"runtimeName"`
+		Alias              *string                         `json:"alias"`
+		GroupID            *string                         `json:"groupId"`
+		GroupName          *string                         `json:"groupName"`
+		Enabled            *bool                           `json:"enabled"`
+		ListenIPv6         *bool                           `json:"listenIpv6"`
+		HTTPPort           *int                            `json:"httpPort"`
+		HTTPSEnabled       *bool                           `json:"httpsEnabled"`
+		HTTPSPort          *int                            `json:"httpsPort"`
+		ForceHTTPS         *bool                           `json:"forceHttps"`
+		HTTP2              *bool                           `json:"http2"`
+		Gzip               *bool                           `json:"gzip"`
+		WebSocket          *bool                           `json:"websocket"`
+		SslCertID          *string                         `json:"sslCertId"`
+		ProxyPass          *string                         `json:"proxyPass"`
+		RedirectURL        *string                         `json:"redirectUrl"`
+		RedirectCode       *int                            `json:"redirectCode"`
+		SubsitePath        *string                         `json:"subsitePath"`
+		ParentSiteID       *string                         `json:"parentSiteId"`
+		TcpProtocol        *string                         `json:"tcpProtocol"`
+		TcpListenPort      *int                            `json:"tcpListenPort"`
+		TcpTarget          *string                         `json:"tcpTarget"`
+		RootDir            *string                         `json:"rootDir"`
+		IndexFiles         *string                         `json:"indexFiles"`
+		RunSubDir          *string                         `json:"runSubDir"`
+		RewritePreset      *string                         `json:"rewritePreset"`
+		RewriteConf        *string                         `json:"rewriteConf"`
+		FastcgiPass        *string                         `json:"fastcgiPass"`
+		RunCommand         *string                         `json:"runCommand"`
+		RunDir             *string                         `json:"runDir"`
+		HSTS               *bool                           `json:"hsts"`
+		ClientMaxBodySize  *string                         `json:"clientMaxBodySize"`
+		AntiHotlinkEnabled *bool                           `json:"antiHotlinkEnabled"`
+		AntiHotlinkDomains *string                         `json:"antiHotlinkDomains"`
+		AntiHotlinkExts    *string                         `json:"antiHotlinkExts"`
+		RateLimitEnabled   *bool                           `json:"rateLimitEnabled"`
+		RateLimitConn      *int                            `json:"rateLimitConn"`
+		RateLimitRate      *string                         `json:"rateLimitRate"`
+		IpAccessMode       *string                         `json:"ipAccessMode"`
+		IpAccessList       *string                         `json:"ipAccessList"`
+		WafEnabled         *bool                           `json:"wafEnabled"`
+		WafMode            *string                         `json:"wafMode"`
+		WafSqlInjection    *bool                           `json:"wafSqlInjection"`
+		WafXss             *bool                           `json:"wafXss"`
+		WafPathTraversal   *bool                           `json:"wafPathTraversal"`
+		WafScannerBlock    *bool                           `json:"wafScannerBlock"`
+		WafCcEnabled       *bool                           `json:"wafCcEnabled"`
+		WafCcRate          *int                            `json:"wafCcRate"`
+		WafCcBurst         *int                            `json:"wafCcBurst"`
+		WafCcStatus        *int                            `json:"wafCcStatus"`
+		WafIpWhitelist      *string                         `json:"wafIpWhitelist"`
+		WafCustomRules      *string                         `json:"wafCustomRules"`
+		ProxyRules          *[]store.PanelProxyRule         `json:"proxyRules"`
+		AlertEnabled        *bool                           `json:"alertEnabled"`
+		AlertSslExpireDays  *int                            `json:"alertSslExpireDays"`
+		AlertOnSiteDown     *bool                           `json:"alertOnSiteDown"`
+		AlertHealthPath     *string                         `json:"alertHealthPath"`
+		AlertExpectedStatus *int                            `json:"alertExpectedStatus"`
+		AlertChannelIDs     *[]string                       `json:"alertChannelIds"`
+		DatabaseID          *string                         `json:"databaseId"`
+		DatabaseName        *string                         `json:"databaseName"`
+		FtpAccount          *string                         `json:"ftpAccount"`
+		Remark              *string                         `json:"remark"`
 	}
 	if err := decodeJSON(w, r, &patch, 128*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -1472,56 +1638,84 @@ func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request
 	gzip := existing.Gzip
 	ws := existing.WebSocket
 	input := panel.SaveWebsiteInput{
-		ID:                existing.ID,
-		NodeID:            existing.NodeID,
-		Name:              existing.Name,
-		PrimaryDomain:     existing.PrimaryDomain,
-		Aliases:           existing.Aliases,
-		DomainEntries:     existing.DomainEntries,
-		Type:              existing.Type,
-		ProjectType:       existing.ProjectType,
-		RuntimeLanguage:   existing.RuntimeLanguage,
-		RuntimeMode:       existing.RuntimeMode,
-		RuntimeID:         existing.RuntimeID,
-		RuntimeName:       existing.RuntimeName,
-		AppID:             existing.AppID,
-		AppName:           existing.AppName,
-		AppSource:         existing.AppSource,
-		GroupID:           existing.GroupID,
-		GroupName:         existing.GroupName,
-		Alias:             existing.Alias,
-		Enabled:           &enabled,
-		ListenIPv6:        &listenIPv6,
-		AllowFirewall:     existing.AllowFirewall,
-		HTTPPort:          existing.HTTPPort,
-		HTTPSEnabled:      existing.HTTPSEnabled,
-		HTTPSPort:         existing.HTTPSPort,
-		ForceHTTPS:        existing.ForceHTTPS,
-		HTTP2:             &http2,
-		Gzip:              &gzip,
-		WebSocket:         &ws,
-		SslCertID:         existing.SslCertID,
-		ProxyPass:         existing.ProxyPass,
-		RedirectURL:       existing.RedirectURL,
-		RedirectCode:      existing.RedirectCode,
-		SubsitePath:       existing.SubsitePath,
-		ParentSiteID:      existing.ParentSiteID,
-		TcpProtocol:       existing.TcpProtocol,
-		TcpListenPort:     existing.TcpListenPort,
-		TcpTarget:         existing.TcpTarget,
-		RootDir:           existing.RootDir,
-		IndexFiles:        existing.IndexFiles,
-		RewritePreset:     existing.RewritePreset,
-		RewriteConf:       existing.RewriteConf,
-		FastcgiPass:       existing.FastcgiPass,
-		RunCommand:        existing.RunCommand,
-		RunDir:            existing.RunDir,
-		HSTS:              existing.HSTS,
-		ClientMaxBodySize: existing.ClientMaxBodySize,
-		DatabaseID:        existing.DatabaseID,
-		DatabaseName:      existing.DatabaseName,
-		FtpAccount:        existing.FtpAccount,
-		Remark:            existing.Remark,
+		ID:                 existing.ID,
+		NodeID:             existing.NodeID,
+		Name:               existing.Name,
+		PrimaryDomain:      existing.PrimaryDomain,
+		Aliases:            existing.Aliases,
+		DomainEntries:      existing.DomainEntries,
+		Type:               existing.Type,
+		ProjectType:        existing.ProjectType,
+		RuntimeLanguage:    existing.RuntimeLanguage,
+		RuntimeMode:        existing.RuntimeMode,
+		RuntimeID:          existing.RuntimeID,
+		RuntimeName:        existing.RuntimeName,
+		AppID:              existing.AppID,
+		AppName:            existing.AppName,
+		AppSource:          existing.AppSource,
+		GroupID:            existing.GroupID,
+		GroupName:          existing.GroupName,
+		Alias:              existing.Alias,
+		Enabled:            &enabled,
+		ListenIPv6:         &listenIPv6,
+		AllowFirewall:      existing.AllowFirewall,
+		HTTPPort:           existing.HTTPPort,
+		HTTPSEnabled:       existing.HTTPSEnabled,
+		HTTPSPort:          existing.HTTPSPort,
+		ForceHTTPS:         existing.ForceHTTPS,
+		HTTP2:              &http2,
+		Gzip:               &gzip,
+		WebSocket:          &ws,
+		SslCertID:          existing.SslCertID,
+		ProxyPass:          existing.ProxyPass,
+		RedirectURL:        existing.RedirectURL,
+		RedirectCode:       existing.RedirectCode,
+		SubsitePath:        existing.SubsitePath,
+		ParentSiteID:       existing.ParentSiteID,
+		TcpProtocol:        existing.TcpProtocol,
+		TcpListenPort:      existing.TcpListenPort,
+		TcpTarget:          existing.TcpTarget,
+		RootDir:            existing.RootDir,
+		IndexFiles:         existing.IndexFiles,
+		RunSubDir:          existing.RunSubDir,
+		RewritePreset:      existing.RewritePreset,
+		RewriteConf:        existing.RewriteConf,
+		FastcgiPass:        existing.FastcgiPass,
+		RunCommand:         existing.RunCommand,
+		RunDir:             existing.RunDir,
+		HSTS:               existing.HSTS,
+		ClientMaxBodySize:  existing.ClientMaxBodySize,
+		AntiHotlinkEnabled: existing.AntiHotlinkEnabled,
+		AntiHotlinkDomains: existing.AntiHotlinkDomains,
+		AntiHotlinkExts:    existing.AntiHotlinkExts,
+		RateLimitEnabled:   existing.RateLimitEnabled,
+		RateLimitConn:      existing.RateLimitConn,
+		RateLimitRate:      existing.RateLimitRate,
+		IpAccessMode:       existing.IpAccessMode,
+		IpAccessList:       existing.IpAccessList,
+		WafEnabled:         existing.WafEnabled,
+		WafMode:            existing.WafMode,
+		WafSqlInjection:    existing.WafSqlInjection,
+		WafXss:             existing.WafXss,
+		WafPathTraversal:   existing.WafPathTraversal,
+		WafScannerBlock:    existing.WafScannerBlock,
+		WafCcEnabled:       existing.WafCcEnabled,
+		WafCcRate:          existing.WafCcRate,
+		WafCcBurst:         existing.WafCcBurst,
+		WafCcStatus:        existing.WafCcStatus,
+		WafIpWhitelist:      existing.WafIpWhitelist,
+		WafCustomRules:      existing.WafCustomRules,
+		ProxyRules:          existing.ProxyRules,
+		AlertEnabled:        existing.AlertEnabled,
+		AlertSslExpireDays:  existing.AlertSslExpireDays,
+		AlertOnSiteDown:     existing.AlertOnSiteDown,
+		AlertHealthPath:     existing.AlertHealthPath,
+		AlertExpectedStatus: existing.AlertExpectedStatus,
+		AlertChannelIDs:     existing.AlertChannelIDs,
+		DatabaseID:          existing.DatabaseID,
+		DatabaseName:        existing.DatabaseName,
+		FtpAccount:          existing.FtpAccount,
+		Remark:              existing.Remark,
 	}
 	if patch.Name != nil {
 		input.Name = *patch.Name
@@ -1532,11 +1726,37 @@ func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request
 	if patch.Aliases != nil {
 		input.Aliases = patch.Aliases
 	}
+	if patch.DomainEntries != nil {
+		input.DomainEntries = patch.DomainEntries
+	}
 	if patch.Type != nil {
 		input.Type = *patch.Type
 	}
+	if patch.ProjectType != nil {
+		input.ProjectType = *patch.ProjectType
+	}
+	if patch.RuntimeLanguage != nil {
+		input.RuntimeLanguage = *patch.RuntimeLanguage
+	}
+	if patch.RuntimeMode != nil {
+		input.RuntimeMode = *patch.RuntimeMode
+	}
+	if patch.RuntimeID != nil {
+		input.RuntimeID = *patch.RuntimeID
+	}
+	if patch.RuntimeName != nil {
+		input.RuntimeName = *patch.RuntimeName
+	}
+	if patch.Alias != nil {
+		input.Alias = *patch.Alias
+	}
 	if patch.GroupID != nil {
 		input.GroupID = *patch.GroupID
+		if patch.GroupName == nil {
+			if g, ok := s.store.GetPanelWebsiteGroup(*patch.GroupID); ok {
+				input.GroupName = g.Name
+			}
+		}
 	}
 	if patch.GroupName != nil {
 		input.GroupName = *patch.GroupName
@@ -1580,6 +1800,12 @@ func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request
 	if patch.RedirectCode != nil {
 		input.RedirectCode = *patch.RedirectCode
 	}
+	if patch.SubsitePath != nil {
+		input.SubsitePath = *patch.SubsitePath
+	}
+	if patch.ParentSiteID != nil {
+		input.ParentSiteID = *patch.ParentSiteID
+	}
 	if patch.TcpProtocol != nil {
 		input.TcpProtocol = *patch.TcpProtocol
 	}
@@ -1594,6 +1820,9 @@ func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request
 	}
 	if patch.IndexFiles != nil {
 		input.IndexFiles = *patch.IndexFiles
+	}
+	if patch.RunSubDir != nil {
+		input.RunSubDir = *patch.RunSubDir
 	}
 	if patch.RewritePreset != nil {
 		input.RewritePreset = *patch.RewritePreset
@@ -1615,6 +1844,96 @@ func (s *Server) handlePanelUpdateWebsite(w http.ResponseWriter, r *http.Request
 	}
 	if patch.ClientMaxBodySize != nil {
 		input.ClientMaxBodySize = *patch.ClientMaxBodySize
+	}
+	if patch.AntiHotlinkEnabled != nil {
+		input.AntiHotlinkEnabled = *patch.AntiHotlinkEnabled
+	}
+	if patch.AntiHotlinkDomains != nil {
+		input.AntiHotlinkDomains = *patch.AntiHotlinkDomains
+	}
+	if patch.AntiHotlinkExts != nil {
+		input.AntiHotlinkExts = *patch.AntiHotlinkExts
+	}
+	if patch.RateLimitEnabled != nil {
+		input.RateLimitEnabled = *patch.RateLimitEnabled
+	}
+	if patch.RateLimitConn != nil {
+		input.RateLimitConn = *patch.RateLimitConn
+	}
+	if patch.RateLimitRate != nil {
+		input.RateLimitRate = *patch.RateLimitRate
+	}
+	if patch.IpAccessMode != nil {
+		input.IpAccessMode = *patch.IpAccessMode
+	}
+	if patch.IpAccessList != nil {
+		input.IpAccessList = *patch.IpAccessList
+	}
+	if patch.WafEnabled != nil {
+		input.WafEnabled = *patch.WafEnabled
+	}
+	if patch.WafMode != nil {
+		input.WafMode = *patch.WafMode
+	}
+	if patch.WafSqlInjection != nil {
+		input.WafSqlInjection = *patch.WafSqlInjection
+	}
+	if patch.WafXss != nil {
+		input.WafXss = *patch.WafXss
+	}
+	if patch.WafPathTraversal != nil {
+		input.WafPathTraversal = *patch.WafPathTraversal
+	}
+	if patch.WafScannerBlock != nil {
+		input.WafScannerBlock = *patch.WafScannerBlock
+	}
+	if patch.WafCcEnabled != nil {
+		input.WafCcEnabled = *patch.WafCcEnabled
+	}
+	if patch.WafCcRate != nil {
+		input.WafCcRate = *patch.WafCcRate
+	}
+	if patch.WafCcBurst != nil {
+		input.WafCcBurst = *patch.WafCcBurst
+	}
+	if patch.WafCcStatus != nil {
+		input.WafCcStatus = *patch.WafCcStatus
+	}
+	if patch.WafIpWhitelist != nil {
+		input.WafIpWhitelist = *patch.WafIpWhitelist
+	}
+	if patch.WafCustomRules != nil {
+		input.WafCustomRules = *patch.WafCustomRules
+	}
+	if patch.ProxyRules != nil {
+		input.ProxyRules = *patch.ProxyRules
+	}
+	if patch.AlertEnabled != nil {
+		input.AlertEnabled = *patch.AlertEnabled
+	}
+	if patch.AlertSslExpireDays != nil {
+		input.AlertSslExpireDays = *patch.AlertSslExpireDays
+	}
+	if patch.AlertOnSiteDown != nil {
+		input.AlertOnSiteDown = *patch.AlertOnSiteDown
+	}
+	if patch.AlertHealthPath != nil {
+		input.AlertHealthPath = *patch.AlertHealthPath
+	}
+	if patch.AlertExpectedStatus != nil {
+		input.AlertExpectedStatus = *patch.AlertExpectedStatus
+	}
+	if patch.AlertChannelIDs != nil {
+		input.AlertChannelIDs = *patch.AlertChannelIDs
+	}
+	if patch.DatabaseID != nil {
+		input.DatabaseID = *patch.DatabaseID
+	}
+	if patch.DatabaseName != nil {
+		input.DatabaseName = *patch.DatabaseName
+	}
+	if patch.FtpAccount != nil {
+		input.FtpAccount = *patch.FtpAccount
 	}
 	if patch.Remark != nil {
 		input.Remark = *patch.Remark
@@ -1682,7 +2001,11 @@ func (s *Server) handlePanelBatchWebsites(w http.ResponseWriter, r *http.Request
 		}
 		groupName := strings.TrimSpace(body.GroupName)
 		if groupName == "" {
-			groupName = groupID
+			if g, ok := s.store.GetPanelWebsiteGroup(groupID); ok {
+				groupName = g.Name
+			} else {
+				groupName = "默认分组"
+			}
 		}
 		for _, id := range body.IDs {
 			if site, ok := s.store.GetPanelWebsite(strings.TrimSpace(id)); ok {
@@ -1734,6 +2057,10 @@ func (s *Server) handlePanelGetWebsiteLogs(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
 		return
 	}
+	if !s.canAccessWebsiteGroup(r, site.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权查看该分组下的站点日志"})
+		return
+	}
 	kind := "access"
 	if r.URL.Query().Get("kind") == "error" {
 		kind = "error"
@@ -1750,11 +2077,82 @@ func (s *Server) handlePanelGetWebsiteLogs(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"path": logPath, "content": content})
 }
 
+func (s *Server) handlePanelWebsiteAnalytics(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	site, ok := s.store.GetPanelWebsite(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	if !s.canAccessWebsiteGroup(r, site.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权查看该分组下的流量分析"})
+		return
+	}
+	lines, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("lines")))
+	if lines <= 0 {
+		lines = 1000
+	}
+	report, err := s.panel.AnalyzeWebsiteAccessLog(r.Context(), id, lines)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"analytics": report})
+}
+
+func (s *Server) handlePanelSyncWebsiteNode(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	site, ok := s.store.GetPanelWebsite(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	if !s.canAccessWebsiteGroup(r, site.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权同步或迁移该分组下的站点"})
+		return
+	}
+	var body panel.SyncWebsiteNodeInput
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	if body.TargetGroupID != "" && !s.canAccessWebsiteGroup(r, body.TargetGroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权写入所选目标分组"})
+		return
+	}
+	res, err := s.panel.SyncWebsiteToNode(r.Context(), id, body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if body.IncludeSsl && s.ssl != nil && res.TargetWebsite.HTTPSEnabled {
+		if bindErr := s.ssl.SyncWebsiteBinding(r.Context(), res.TargetWebsite); bindErr != nil {
+			res.Message = res.Message + "（证书同步提示: " + bindErr.Error() + "）"
+		} else {
+			res.SslSynced = true
+		}
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "websites",
+		Severity: "info",
+		Action:   "WEBSITE_NODE_SYNCED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s (%s -> %s)", site.PrimaryDomain, res.SourceNodeID, res.TargetNodeID),
+		Details:  fmt.Sprintf("mode=%s includeSsl=%v sslSynced=%v sourceDisabled=%v", res.Mode, body.IncludeSsl, res.SslSynced, res.SourceDisabled),
+	})
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handlePanelClearWebsiteLogs(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	site, ok := s.store.GetPanelWebsite(id)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	if !s.canAccessWebsiteGroup(r, site.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权清空该分组下的站点日志"})
 		return
 	}
 	kind := "access"
@@ -1767,6 +2165,290 @@ func (s *Server) handlePanelClearWebsiteLogs(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": logPath, "message": fmt.Sprintf("已清空 %s.log", kind)})
+}
+
+func (s *Server) handlePanelSaveWebsiteConfig(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if existing, ok := s.store.GetPanelWebsite(id); ok && !s.canAccessWebsiteGroup(r, existing.GroupID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前账号无权编辑该分组下的站点配置"})
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := decodeJSON(w, r, &body, 512*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	out, err := s.panel.SaveWebsiteRawConfig(r.Context(), id, body.Content, actorFromRequest(r))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "websites",
+		Severity: "info",
+		Action:   "WEBSITE_CONFIG_SAVED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   id,
+		Details:  fmt.Sprintf("saved %d bytes with auto-snapshot", len(body.Content)),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func (s *Server) handlePanelListWebsiteSnapshots(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, ok := s.store.GetPanelWebsite(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": s.store.ListPanelWebsiteSnapshots(id)})
+}
+
+func (s *Server) handlePanelRestoreWebsiteSnapshot(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	snapID := chi.URLParam(r, "snapId")
+	out, err := s.panel.RestoreWebsiteSnapshot(r.Context(), id, snapID, actorFromRequest(r))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "WEBSITE_SNAPSHOT_RESTORED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   id,
+		Details:  "snapshot=" + snapID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func (s *Server) handlePanelDeleteWebsiteSnapshot(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	snapID := chi.URLParam(r, "snapId")
+	snap, ok := s.store.GetPanelWebsiteSnapshot(snapID)
+	if !ok || snap.WebsiteID != id {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "历史快照不存在"})
+		return
+	}
+	if _, err := s.store.DeletePanelWebsiteSnapshot(snapID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePanelListWebsiteBackups(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, ok := s.store.GetPanelWebsite(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": s.store.ListPanelWebsiteBackups(id)})
+}
+
+func (s *Server) handlePanelCreateWebsiteBackup(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		IncludeFiles *bool  `json:"includeFiles"`
+		IncludeConf  *bool  `json:"includeConf"`
+		MaxKeep      int    `json:"maxKeep"`
+		Remark       string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	incFiles := body.IncludeFiles == nil || *body.IncludeFiles
+	incConf := body.IncludeConf == nil || *body.IncludeConf
+	bk, err := s.panel.CreateWebsiteBackup(r.Context(), id, incFiles, incConf, body.MaxKeep, body.Remark)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "info",
+		Action:   "WEBSITE_BACKUP_CREATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   fmt.Sprintf("%s/%s", bk.NodeID, bk.PrimaryDomain),
+		Details:  fmt.Sprintf("file=%s size=%d", bk.Filename, bk.SizeBytes),
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{"backup": bk, "message": "站点备份已创建：" + bk.Filename})
+}
+
+func (s *Server) handlePanelRestoreWebsiteBackup(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	backupID := chi.URLParam(r, "backupId")
+	out, err := s.panel.RestoreWebsiteBackup(r.Context(), id, backupID, actorFromRequest(r))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "panel",
+		Severity: "warning",
+		Action:   "WEBSITE_BACKUP_RESTORED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   id,
+		Details:  "backup=" + backupID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func (s *Server) handlePanelDeleteWebsiteBackup(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	backupID := chi.URLParam(r, "backupId")
+	if err := s.panel.DeleteWebsiteBackup(r.Context(), id, backupID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePanelGetWebsiteWafLogs(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	site, ok := s.store.GetPanelWebsite(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	logPath := s.panel.GetWebsiteLogPath(site, "error")
+	_, content, _, err := s.panel.ReadFile(r.Context(), site.NodeID, logPath)
+	events := make([]string, 0)
+	if err == nil && content != "" {
+		lines := strings.Split(content, "\n")
+		for i := len(lines) - 1; i >= 0 && len(events) < 200; i-- {
+			ln := strings.TrimSpace(lines[i])
+			if strings.Contains(ln, "[NP-WAF]") {
+				events = append(events, ln)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": logPath, "events": events, "count": len(events)})
+}
+
+func (s *Server) handlePanelCheckWebsiteAlert(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		TriggerNotify bool `json:"triggerNotify"`
+		ForceTest     bool `json:"forceTest"`
+	}
+	_ = decodeJSON(w, r, &body, 16*1024)
+
+	res, site, err := s.panel.CheckWebsiteAlert(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+
+	notified := false
+	deliverySummary := ""
+	shouldDispatch := body.ForceTest || (body.TriggerNotify && (res.SslAlertTriggered || res.SiteDownTriggered))
+	if shouldDispatch && s.notifier != nil {
+		eventType := "website_alert"
+		sev := "critical"
+		title := fmt.Sprintf("站点异常告警: %s", site.PrimaryDomain)
+		if body.ForceTest {
+			sev = "info"
+			title = fmt.Sprintf("站点告警测试通知: %s", site.PrimaryDomain)
+		} else if res.SslAlertTriggered && !res.SiteDownTriggered {
+			eventType = "ssl_expiring"
+			sev = "warning"
+			if res.Status == "critical" {
+				sev = "critical"
+			}
+			title = fmt.Sprintf("SSL 证书到期告警: %s", site.PrimaryDomain)
+		}
+		rec := s.notifier.EmitEvent(r.Context(), notifier.EmitInput{
+			Event:      eventType,
+			Severity:   sev,
+			Title:      title,
+			Message:    res.Message,
+			Source:     fmt.Sprintf("website:%s/%s", site.NodeID, site.PrimaryDomain),
+			Actor:      actorFromRequest(r),
+			IP:         clientIP(r),
+			ChannelIDs: site.AlertChannelIDs,
+		})
+		notified = rec.DeliveryStatus == "sent" || rec.DeliveryStatus == "partial"
+		deliverySummary = rec.DeliverySummary
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result":          res,
+		"website":         site,
+		"notified":        notified,
+		"deliverySummary": deliverySummary,
+	})
+}
+
+func (s *Server) handlePanelSweepWebsiteAlerts(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeID        string `json:"nodeId"`
+		TriggerNotify *bool  `json:"triggerNotify"`
+	}
+	_ = decodeJSON(w, r, &body, 16*1024)
+	nodeID := strings.TrimSpace(body.NodeID)
+	trigger := body.TriggerNotify == nil || *body.TriggerNotify
+
+	sites := s.store.ListPanelWebsites(nodeID)
+	results := make([]panel.WebsiteAlertCheckResult, 0)
+	warnings := 0
+	criticals := 0
+	notifiedCount := 0
+
+	for _, st := range sites {
+		if !st.AlertEnabled && !st.HTTPSEnabled {
+			continue
+		}
+		res, updatedSite, err := s.panel.CheckWebsiteAlert(r.Context(), st.ID)
+		if err != nil {
+			continue
+		}
+		results = append(results, res)
+		if res.Status == "warning" {
+			warnings++
+		} else if res.Status == "critical" {
+			criticals++
+		}
+		if trigger && s.notifier != nil && (res.SslAlertTriggered || res.SiteDownTriggered) {
+			eventType := "website_alert"
+			sev := res.Status
+			title := fmt.Sprintf("站点异常告警: %s", updatedSite.PrimaryDomain)
+			if res.SslAlertTriggered && !res.SiteDownTriggered {
+				eventType = "ssl_expiring"
+				title = fmt.Sprintf("SSL 证书到期告警: %s", updatedSite.PrimaryDomain)
+			}
+			rec := s.notifier.EmitEvent(r.Context(), notifier.EmitInput{
+				Event:      eventType,
+				Severity:   sev,
+				Title:      title,
+				Message:    res.Message,
+				Source:     fmt.Sprintf("website:%s/%s", updatedSite.NodeID, updatedSite.PrimaryDomain),
+				Actor:      actorFromRequest(r),
+				IP:         clientIP(r),
+				ChannelIDs: updatedSite.AlertChannelIDs,
+			})
+			if rec.DeliveryStatus == "sent" || rec.DeliveryStatus == "partial" {
+				notifiedCount++
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"checked":       len(results),
+		"warnings":      warnings,
+		"criticals":     criticals,
+		"notifiedCount": notifiedCount,
+		"results":       results,
+		"message":       fmt.Sprintf("已完成 %d 个站点告警巡检（预警 %d，严重 %d，触发通知 %d）", len(results), warnings, criticals, notifiedCount),
+	})
 }
 
 func (s *Server) handlePanelAppStore(w http.ResponseWriter, r *http.Request) {
@@ -1898,6 +2580,9 @@ func (s *Server) handlePanelInstallApp(w http.ResponseWriter, r *http.Request) {
 		ComposeYAML    string `json:"composeYaml"`
 		AutoCreateSite bool   `json:"autoCreateSite"`
 		SiteDomain     string `json:"siteDomain"`
+		SiteGroupID    string `json:"siteGroupId"`
+		SiteSslCertID  string `json:"siteSslCertId"`
+		SiteWebsocket  *bool  `json:"siteWebsocket"`
 	}
 	if err := decodeJSON(w, r, &body, 256*1024); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
@@ -1975,23 +2660,33 @@ func (s *Server) handlePanelInstallApp(w http.ResponseWriter, r *http.Request) {
 		en := true
 		http2 := true
 		gzip := true
-		ws := true
-		_, _, siteErr := s.panel.SaveWebsite(r.Context(), panel.SaveWebsiteInput{
+		ws := body.SiteWebsocket == nil || *body.SiteWebsocket
+		sslCertID := strings.TrimSpace(body.SiteSslCertID)
+		httpsEnabled := sslCertID != ""
+		createdSite, _, siteErr := s.panel.SaveWebsite(r.Context(), panel.SaveWebsiteInput{
 			NodeID:        nodeID,
 			Name:          tpl.Name + " 反代",
 			PrimaryDomain: domain,
 			Type:          "proxy",
+			ProjectType:   "deployment",
 			AppID:         tpl.ID,
 			AppName:       tpl.Name,
 			AppSource:     "appstore",
+			GroupID:       strings.TrimSpace(body.SiteGroupID),
 			Enabled:       &en,
 			HTTPPort:      80,
+			HTTPSEnabled:  httpsEnabled,
+			SslCertID:     sslCertID,
 			HTTP2:         &http2,
 			Gzip:          &gzip,
 			WebSocket:     &ws,
 			ProxyPass:     fmt.Sprintf("http://127.0.0.1:%d", targetPort),
+			Remark:        fmt.Sprintf("由应用商店联动创建 (%s)", instName),
 		})
 		if siteErr == nil {
+			if httpsEnabled && s.ssl != nil {
+				_ = s.ssl.SyncWebsiteBinding(r.Context(), createdSite)
+			}
 			siteMsg = "，并已创建反代网站 " + domain
 		} else {
 			siteMsg = "（创建反代网站失败：" + siteErr.Error() + "）"

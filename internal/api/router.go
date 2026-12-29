@@ -107,6 +107,36 @@ func (s *Server) requirePerm(module, level string) func(http.Handler) http.Handl
 	}
 }
 
+// userAllowedWebsiteGroups returns (allowedGroupIDs, restricted). Admins and users without explicit group scoping are unrestricted.
+func (s *Server) userAllowedWebsiteGroups(r *http.Request) ([]string, bool) {
+	uid, _, _, role, _ := sessionFromCtx(r)
+	if role == "admin" || uid == "" || uid == "admin" {
+		return nil, false
+	}
+	u, ok := s.store.GetLocalUser(uid)
+	if !ok || len(u.AllowedWebsiteGroups) == 0 {
+		return nil, false
+	}
+	return u.AllowedWebsiteGroups, true
+}
+
+func (s *Server) canAccessWebsiteGroup(r *http.Request, groupID string) bool {
+	allowed, restricted := s.userAllowedWebsiteGroups(r)
+	if !restricted {
+		return true
+	}
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		gid = "grp-default"
+	}
+	for _, a := range allowed {
+		if a == gid {
+			return true
+		}
+	}
+	return false
+}
+
 // Server wires all HTTP API routes, middleware, and embedded SPA assets.
 type Server struct {
 	cfg           *config.Config
@@ -196,35 +226,60 @@ func NewServer(cfg *config.Config, cm *crypto.Manager, st *store.Store, tm *tlsm
 	})
 	sched.SetSslRenewRunner(func(ctx context.Context) {
 		renewed, failed, msgs := sslMgr.RunAutoRenewSweep(ctx)
-		if renewed == 0 && failed == 0 {
-			return
-		}
-		summary := fmt.Sprintf("自动续签完成：成功 %d 张，失败 %d 张", renewed, failed)
-		if len(msgs) > 0 {
-			summary = summary + " | " + strings.Join(msgs, "；")
-		}
-		sev := "success"
-		if failed > 0 {
-			sev = "warning"
-		}
-		st.AppendAudit(store.AuditLogEntry{
-			Category: "panel",
-			Severity: sev,
-			Action:   "SSL_AUTO_RENEW_SWEEP",
-			Actor:    "scheduler",
-			IP:       "127.0.0.1",
-			Target:   "ssl_vault",
-			Details:  summary,
-		})
-		if notifSvc != nil {
-			go notifSvc.EmitEvent(context.Background(), notifier.EmitInput{
-				Event:    "ssl_expiring",
+		if renewed > 0 || failed > 0 {
+			summary := fmt.Sprintf("自动续签完成：成功 %d 张，失败 %d 张", renewed, failed)
+			if len(msgs) > 0 {
+				summary = summary + " | " + strings.Join(msgs, "；")
+			}
+			sev := "success"
+			if failed > 0 {
+				sev = "warning"
+			}
+			st.AppendAudit(store.AuditLogEntry{
+				Category: "panel",
 				Severity: sev,
-				Title:    "SSL 证书自动续签巡检结果",
-				Message:  summary,
-				Source:   "scheduler:ssl_auto_renew",
+				Action:   "SSL_AUTO_RENEW_SWEEP",
 				Actor:    "scheduler",
 				IP:       "127.0.0.1",
+				Target:   "ssl_vault",
+				Details:  summary,
+			})
+			if notifSvc != nil {
+				go notifSvc.EmitEvent(context.Background(), notifier.EmitInput{
+					Event:    "ssl_expiring",
+					Severity: sev,
+					Title:    "SSL 证书自动续签巡检结果",
+					Message:  summary,
+					Source:   "scheduler:ssl_auto_renew",
+					Actor:    "scheduler",
+					IP:       "127.0.0.1",
+				})
+			}
+		}
+		// Sweep websites configured with SSL expiry / site health alerts
+		for _, site := range st.ListPanelWebsites("") {
+			if !site.AlertEnabled {
+				continue
+			}
+			res, updated, err := panelMgr.CheckWebsiteAlert(ctx, site.ID)
+			if err != nil || (!res.SslAlertTriggered && !res.SiteDownTriggered) || notifSvc == nil {
+				continue
+			}
+			ev := "website_alert"
+			title := fmt.Sprintf("站点异常告警: %s", updated.PrimaryDomain)
+			if res.SslAlertTriggered && !res.SiteDownTriggered {
+				ev = "ssl_expiring"
+				title = fmt.Sprintf("SSL 证书到期告警: %s", updated.PrimaryDomain)
+			}
+			go notifSvc.EmitEvent(context.Background(), notifier.EmitInput{
+				Event:      ev,
+				Severity:   res.Status,
+				Title:      title,
+				Message:    res.Message,
+				Source:     fmt.Sprintf("scheduler:website_alert:%s", updated.PrimaryDomain),
+				Actor:      "scheduler",
+				IP:         "127.0.0.1",
+				ChannelIDs: updated.AlertChannelIDs,
 			})
 		}
 	})
@@ -604,6 +659,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			resp["email"] = email
 			resp["role"] = role
 			resp["permissions"] = s.store.GetUserPermissions(uid, role)
+			if role != "admin" && uid != "" && uid != "admin" {
+				if lu, exists := s.store.GetLocalUser(uid); exists && len(lu.AllowedWebsiteGroups) > 0 {
+					resp["allowedWebsiteGroups"] = lu.AllowedWebsiteGroups
+				}
+			}
 			resp["loginMethod"] = sess.LoginMethod
 		}
 	}

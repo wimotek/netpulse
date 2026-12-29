@@ -34,6 +34,7 @@ var EventCatalog = []EventMetadata{
 	{Event: "backup_completed", Category: "backup", Label: "系统备份完成", Description: "手动或定时系统备份归档完成时触发", DefaultSeverity: "success"},
 	{Event: "backup_failed", Category: "backup", Label: "系统备份失败", Description: "定时或手动备份失败时触发", DefaultSeverity: "error"},
 	{Event: "ssl_expiring", Category: "security", Label: "SSL 证书即将过期", Description: "HTTPS 站点或托管证书剩余天数低于告警阈值时触发", DefaultSeverity: "warning"},
+	{Event: "website_alert", Category: "security", Label: "网站健康与异常告警", Description: "站点 HTTP 健康探活失败、响应异常或证书异常时触发", DefaultSeverity: "critical"},
 	{Event: "host_resource_high", Category: "ops", Label: "主机资源过载", Description: "CPU/内存/磁盘使用率超过告警阈值时触发", DefaultSeverity: "warning"},
 	{Event: "mcp_api_call", Category: "mcp", Label: "MCP 外部调用", Description: "AI Agent 通过 MCP 执行写操作时触发", DefaultSeverity: "info"},
 }
