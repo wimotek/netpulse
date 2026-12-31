@@ -31,6 +31,7 @@ func (s *Server) registerPanelRoutes(r chi.Router) {
 	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/containers/prefs", s.handlePanelPutContainerPrefs)
 	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers/auto-update-config", s.handlePanelGetAutoUpdateConfig)
 	r.With(s.requirePerm("containers", "write")).Put("/api/panel/docker/containers/auto-update-config", s.handlePanelPutAutoUpdateConfig)
+	r.With(s.requirePerm("containers", "read")).Get("/api/panel/docker/containers/auto-update-status", s.handlePanelGetAutoUpdateStatus)
 	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers/check-updates", s.handlePanelCheckContainerUpdates)
 	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers/batch", s.handlePanelBatchContainers)
 	r.With(s.requirePerm("containers", "write")).Post("/api/panel/docker/containers/{id}/{action}", s.handlePanelContainerAction)
@@ -379,6 +380,28 @@ func (s *Server) handlePanelPutAutoUpdateConfig(w http.ResponseWriter, r *http.R
 	})
 }
 
+func (s *Server) handlePanelGetAutoUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	nodeID := resolveNodeID(r, "")
+	live := s.panel.GetNodeAutoUpdateStatus(nodeID)
+	prefs := s.store.GetContainerPrefs(nodeID)
+	cfg := prefs.AutoUpdateConfig
+	if strings.TrimSpace(cfg.CronExpression) == "" {
+		cfg = store.DefaultPanelAutoUpdateConfig()
+	}
+	nextRunAt := ""
+	if cfg.Enabled && strings.TrimSpace(cfg.CronExpression) != "" {
+		if next, nErr := scheduler.NextCronRun(cfg.CronExpression, time.Now().UTC()); nErr == nil {
+			nextRunAt = next
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodeId":           nodeID,
+		"liveState":        live,
+		"autoUpdateConfig": cfg,
+		"nextRunAt":        nextRunAt,
+	})
+}
+
 func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		NodeID        string   `json:"nodeId"`
@@ -386,6 +409,7 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 		OnlyIfChanged *bool    `json:"onlyIfChanged"`
 		ForceRebuild  bool     `json:"forceRebuild"`
 		CleanupOld    *bool    `json:"cleanupOld"`
+		Async         bool     `json:"async"`
 	}
 	_ = decodeJSON(w, r, &body, 32*1024)
 	nodeID := resolveNodeID(r, body.NodeID)
@@ -394,9 +418,50 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 		v := false
 		onlyIfChanged = &v
 	}
+	actor := actorFromRequest(r)
+	ip := clientIP(r)
+
+	if body.Async {
+		live, err := s.panel.StartNodeAutoUpdateAsync(nodeID, body.ContainerIDs, onlyIfChanged, body.CleanupOld, func(report panel.AutoUpdateReport) {
+			sev := "info"
+			if report.Errors > 0 {
+				sev = "warning"
+			} else if report.Updated > 0 {
+				sev = "success"
+			}
+			s.store.AppendAudit(store.AuditLogEntry{
+				Category: "panel",
+				Severity: sev,
+				Action:   "DOCKER_AUTO_UPDATE_RUN",
+				Actor:    actor,
+				IP:       ip,
+				Target:   nodeID,
+				Details:  report.Message,
+			})
+		})
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":     err.Error(),
+				"liveState": live,
+			})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":        true,
+			"async":     true,
+			"started":   true,
+			"liveState": live,
+			"message":   "已启动容器自动更新任务，正在实时拉取与重建...",
+		})
+		return
+	}
+
 	report, err := s.panel.RunNodeAutoUpdate(context.WithoutCancel(r.Context()), nodeID, body.ContainerIDs, onlyIfChanged, body.CleanupOld)
 	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":     err.Error(),
+			"liveState": s.panel.GetNodeAutoUpdateStatus(nodeID),
+		})
 		return
 	}
 	sev := "info"
@@ -409,8 +474,8 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 		Category: "panel",
 		Severity: sev,
 		Action:   "DOCKER_AUTO_UPDATE_RUN",
-		Actor:    actorFromRequest(r),
-		IP:       clientIP(r),
+		Actor:    actor,
+		IP:       ip,
 		Target:   nodeID,
 		Details:  report.Message,
 	})
@@ -430,6 +495,7 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 		"errors":           report.Errors,
 		"status":           report.Status,
 		"results":          report.Results,
+		"liveState":        s.panel.GetNodeAutoUpdateStatus(nodeID),
 		"autoUpdateConfig": report.Config,
 		"nextRunAt":        nextRunAt,
 		"message":          report.Message,

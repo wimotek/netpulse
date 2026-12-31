@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Box,
   Layers,
@@ -44,6 +44,8 @@ import type {
   ComposeStackItem,
   ComposeTemplateItem,
   ContainerAutoUpdateConfig,
+  ContainerAutoUpdateLiveState,
+  ContainerAutoUpdateResult,
   ContainerPrefs,
   DetectedComposeStackItem,
   DockerContainerItem,
@@ -166,9 +168,20 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
   const [prefs, setPrefs] = useState<ContainerPrefs>({ pinned: [], hidden: [], autoUpdate: [], autoUpdateConfig: DEFAULT_AUTO_UPDATE_CONFIG, remarks: {} });
   const [autoUpdateNextRunAt, setAutoUpdateNextRunAt] = useState('');
   const [showAutoUpdateModal, setShowAutoUpdateModal] = useState(false);
+  const [autoUpdateModalTab, setAutoUpdateModalTab] = useState<'config' | 'logs'>('config');
   const [autoUpdateDraft, setAutoUpdateDraft] = useState<ContainerAutoUpdateConfig>(DEFAULT_AUTO_UPDATE_CONFIG);
   const [autoUpdateSaving, setAutoUpdateSaving] = useState(false);
   const [forceRebuildNext, setForceRebuildNext] = useState(false);
+  const [autoUpdateLive, setAutoUpdateLive] = useState<ContainerAutoUpdateLiveState | null>(null);
+  const [autoUpdateRunning, setAutoUpdateRunning] = useState(false);
+  const [autoUpdateReconnecting, setAutoUpdateReconnecting] = useState(false);
+  const [autoUpdateElapsedSec, setAutoUpdateElapsedSec] = useState(0);
+  const [autoUpdateLogsCopied, setAutoUpdateLogsCopied] = useState(false);
+  const autoUpdatePollTimerRef = useRef<number | null>(null);
+  const autoUpdateElapsedTimerRef = useRef<number | null>(null);
+  const autoUpdateStartMsRef = useRef<number>(0);
+  const autoUpdateSawDisconnectRef = useRef<boolean>(false);
+  const autoUpdateLogEndRef = useRef<HTMLDivElement | null>(null);
   const [images, setImages] = useState<DockerImageItem[]>([]);
   const [volumes, setVolumes] = useState<DockerVolumeItem[]>([]);
   const [networks, setNetworks] = useState<DockerNetworkItem[]>([]);
@@ -508,10 +521,190 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
     [prefs.autoUpdateConfig]
   );
 
-  const openAutoUpdateModal = () => {
+  const stopAutoUpdatePolling = useCallback(() => {
+    if (autoUpdatePollTimerRef.current !== null) {
+      window.clearTimeout(autoUpdatePollTimerRef.current);
+      autoUpdatePollTimerRef.current = null;
+    }
+    if (autoUpdateElapsedTimerRef.current !== null) {
+      window.clearInterval(autoUpdateElapsedTimerRef.current);
+      autoUpdateElapsedTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopAutoUpdatePolling();
+    };
+  }, [stopAutoUpdatePolling]);
+
+  useEffect(() => {
+    if (showAutoUpdateModal && autoUpdateModalTab === 'logs') {
+      autoUpdateLogEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [showAutoUpdateModal, autoUpdateModalTab, autoUpdateLive?.logs.length]);
+
+  const startElapsedClock = useCallback(() => {
+    autoUpdateStartMsRef.current = Date.now();
+    setAutoUpdateElapsedSec(0);
+    if (autoUpdateElapsedTimerRef.current !== null) {
+      window.clearInterval(autoUpdateElapsedTimerRef.current);
+    }
+    autoUpdateElapsedTimerRef.current = window.setInterval(() => {
+      setAutoUpdateElapsedSec(Math.max(0, Math.floor((Date.now() - autoUpdateStartMsRef.current) / 1000)));
+    }, 1000);
+  }, []);
+
+  const appendClientAutoUpdateLog = useCallback((line: string) => {
+    const now = new Date();
+    const ts = now.toTimeString().slice(0, 8);
+    setAutoUpdateLive((prev) => {
+      const base: ContainerAutoUpdateLiveState = prev || {
+        nodeId,
+        running: false,
+        phase: 'running',
+        total: 0,
+        completed: 0,
+        logs: [],
+        results: [],
+      };
+      const entry = `[${ts}] ${line}`;
+      if (base.logs[base.logs.length - 1] === entry) return base;
+      return { ...base, logs: [...base.logs, entry] };
+    });
+  }, [nodeId]);
+
+  const pollAutoUpdateStatus = useCallback(
+    (targetNode: string, expectSelfRestart = false) => {
+      if (autoUpdatePollTimerRef.current !== null) {
+        window.clearTimeout(autoUpdatePollTimerRef.current);
+        autoUpdatePollTimerRef.current = null;
+      }
+
+      const tick = async () => {
+        const elapsedMs = Date.now() - autoUpdateStartMsRef.current;
+        try {
+          const res = await apiRequest<{
+            liveState?: ContainerAutoUpdateLiveState;
+            autoUpdateConfig?: ContainerAutoUpdateConfig;
+            nextRunAt?: string;
+          }>(`/api/panel/docker/containers/auto-update-status?nodeId=${encodeURIComponent(targetNode)}`);
+
+          const live = res.liveState;
+          if (res.autoUpdateConfig) {
+            setPrefs((prev) => ({ ...prev, autoUpdateConfig: res.autoUpdateConfig }));
+            setAutoUpdateDraft(res.autoUpdateConfig);
+          }
+          if (typeof res.nextRunAt === 'string') setAutoUpdateNextRunAt(res.nextRunAt);
+
+          // If we were waiting for NetPulse itself to restart and it just came back online:
+          if (expectSelfRestart) {
+            const serverFresh = live && !live.running && live.phase === 'idle';
+            if (autoUpdateSawDisconnectRef.current || serverFresh || elapsedMs > 12000) {
+              stopAutoUpdatePolling();
+              setAutoUpdateReconnecting(false);
+              setAutoUpdateRunning(false);
+              setAutoUpdateLive((prev) => ({
+                ...(prev || live || { nodeId: targetNode, total: 1, completed: 1, logs: [], results: [] }),
+                running: false,
+                selfRestart: false,
+                phase: 'completed',
+                message: 'NetPulse 面板已完成自更新并恢复在线运行',
+                logs: [
+                  ...((prev?.logs && prev.logs.length > 0 ? prev.logs : live?.logs) || []),
+                  `[${new Date().toTimeString().slice(0, 8)}] 面板服务已恢复响应，正在刷新最新容器列表与版本状态...`,
+                ],
+              }));
+              setFeedback('NetPulse 面板已完成自更新并恢复运行');
+              await loadAll(targetNode);
+              return;
+            }
+            // Still within the initial 2s grace period before helper stops NetPulse; keep polling.
+            autoUpdatePollTimerRef.current = window.setTimeout(() => void tick(), 1800);
+            return;
+          }
+
+          if (live) {
+            setAutoUpdateLive(live);
+            if (live.running) {
+              autoUpdatePollTimerRef.current = window.setTimeout(() => void tick(), 900);
+              return;
+            }
+            if (live.selfRestart || live.phase === 'self_restarting') {
+              setAutoUpdateReconnecting(true);
+              autoUpdateSawDisconnectRef.current = false;
+              appendClientAutoUpdateLog('独立助手容器已接管 NetPulse 自更新，面板将短暂重启，正在自动检测服务恢复...');
+              autoUpdatePollTimerRef.current = window.setTimeout(() => void pollAutoUpdateStatus(targetNode, true), 2000);
+              return;
+            }
+            // Task finished cleanly
+            stopAutoUpdatePolling();
+            setAutoUpdateRunning(false);
+            setAutoUpdateReconnecting(false);
+            setFeedback(live.message || '容器镜像拉取与重建完成');
+            await loadAll(targetNode);
+            return;
+          }
+
+          stopAutoUpdatePolling();
+          setAutoUpdateRunning(false);
+          setAutoUpdateReconnecting(false);
+          await loadAll(targetNode);
+        } catch {
+          // Network error during update usually means NetPulse itself is restarting via the helper container.
+          if (elapsedMs < 120_000) {
+            if (!autoUpdateSawDisconnectRef.current) {
+              autoUpdateSawDisconnectRef.current = true;
+              setAutoUpdateReconnecting(true);
+              appendClientAutoUpdateLog('检测到面板连接断开（新容器正在启动中），持续等待服务恢复...');
+            }
+            autoUpdatePollTimerRef.current = window.setTimeout(
+              () => void pollAutoUpdateStatus(targetNode, true),
+              2000
+            );
+            return;
+          }
+          stopAutoUpdatePolling();
+          setAutoUpdateRunning(false);
+          setAutoUpdateReconnecting(false);
+          appendClientAutoUpdateLog('等待面板恢复超时（120 秒），请手动刷新页面或检查宿主机 docker ps 状态');
+          setFeedback('等待面板恢复超时，请手动刷新页面确认容器状态');
+        }
+      };
+
+      void tick();
+    },
+    [appendClientAutoUpdateLog, loadAll, stopAutoUpdatePolling]
+  );
+
+  const openAutoUpdateModal = async (initialTab?: 'config' | 'logs') => {
     setAutoUpdateDraft({ ...autoUpdateConfig });
     setForceRebuildNext(false);
+    setAutoUpdateModalTab(initialTab || (autoUpdateRunning ? 'logs' : 'config'));
     setShowAutoUpdateModal(true);
+    try {
+      const res = await apiRequest<{
+        liveState?: ContainerAutoUpdateLiveState;
+        autoUpdateConfig?: ContainerAutoUpdateConfig;
+        nextRunAt?: string;
+      }>(`/api/panel/docker/containers/auto-update-status?nodeId=${encodeURIComponent(nodeId)}`);
+      if (res.autoUpdateConfig) {
+        setPrefs((prev) => ({ ...prev, autoUpdateConfig: res.autoUpdateConfig }));
+        setAutoUpdateDraft(res.autoUpdateConfig);
+      }
+      if (typeof res.nextRunAt === 'string') setAutoUpdateNextRunAt(res.nextRunAt);
+      if (res.liveState && (res.liveState.running || res.liveState.logs.length > 0)) {
+        setAutoUpdateLive(res.liveState);
+        if (res.liveState.running) {
+          setAutoUpdateRunning(true);
+          setAutoUpdateModalTab('logs');
+          startElapsedClock();
+          pollAutoUpdateStatus(nodeId, false);
+        }
+      }
+    } catch {
+      // Ignore if backend is an older build without auto-update-status endpoint
+    }
   };
 
   const saveAutoUpdateConfig = async (e?: React.FormEvent) => {
@@ -554,11 +747,38 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
 
   const runCheckUpdates = async (opts?: { forceRebuild?: boolean }) => {
     const forceRebuild = Boolean(opts?.forceRebuild);
-    setBusy(true);
+    stopAutoUpdatePolling();
+    autoUpdateSawDisconnectRef.current = false;
+    setShowAutoUpdateModal(true);
+    setAutoUpdateModalTab('logs');
+    setAutoUpdateRunning(true);
+    setAutoUpdateReconnecting(false);
+    startElapsedClock();
+
+    const nowTs = new Date().toTimeString().slice(0, 8);
+    setAutoUpdateLive({
+      nodeId,
+      running: true,
+      phase: 'running',
+      startedAt: new Date().toISOString(),
+      total: containerStats.autoUpdate,
+      completed: 0,
+      logs: [
+        `[${nowTs}] 已点击「立即拉取并重建」（模式：${forceRebuild ? '强制重建' : '仅镜像变化时重建'}），正在连接节点...`,
+      ],
+      results: [],
+      message: forceRebuild ? '正在拉取最新镜像并强制重建...' : '正在检查并拉取最新镜像...',
+    });
     setFeedback(forceRebuild ? '正在拉取最新镜像并强制重建已启用自动更新的容器...' : '正在拉取最新镜像并在检测到更新时自动重建容器...');
+
     try {
       const res = await apiRequest<{
+        async?: boolean;
+        started?: boolean;
         message?: string;
+        status?: string;
+        results?: ContainerAutoUpdateResult[];
+        liveState?: ContainerAutoUpdateLiveState;
         autoUpdateConfig?: ContainerAutoUpdateConfig;
         nextRunAt?: string;
       }>('/api/panel/docker/containers/check-updates', {
@@ -566,19 +786,93 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
         body: JSON.stringify({
           nodeId,
           forceRebuild,
+          async: true,
         }),
       });
+
+      if (res.async && res.started) {
+        if (res.liveState) {
+          setAutoUpdateLive(res.liveState);
+        }
+        pollAutoUpdateStatus(nodeId, false);
+        return;
+      }
+
+      // Backward compatibility if server ran synchronously
       if (res.autoUpdateConfig) {
         setPrefs((prev) => ({ ...prev, autoUpdateConfig: res.autoUpdateConfig }));
         setAutoUpdateDraft(res.autoUpdateConfig);
       }
       if (typeof res.nextRunAt === 'string') setAutoUpdateNextRunAt(res.nextRunAt);
+      const finalResults = res.liveState?.results || res.results || res.autoUpdateConfig?.lastResults || [];
+      const hasSelf = finalResults.some((r) => (r.mode === 'compose-self' || r.mode === 'recreate-self') && r.status === 'updated');
+      if (res.liveState) {
+        setAutoUpdateLive(res.liveState);
+      } else {
+        setAutoUpdateLive((prev) => ({
+          ...(prev || { nodeId, total: finalResults.length, completed: finalResults.length, logs: [], results: [] }),
+          running: false,
+          phase: hasSelf ? 'self_restarting' : res.status === 'error' ? 'error' : 'completed',
+          completed: finalResults.length,
+          total: finalResults.length,
+          selfRestart: hasSelf,
+          results: finalResults,
+          message: res.message || '容器镜像拉取与重建完成',
+          logs: [
+            ...(prev?.logs || []),
+            ...finalResults.map((r) => `[${new Date().toTimeString().slice(0, 8)}] [${r.name}] ${r.message}`),
+            `[${new Date().toTimeString().slice(0, 8)}] ${res.message || '执行完成'}`,
+          ],
+        }));
+      }
+      if (hasSelf) {
+        setAutoUpdateReconnecting(true);
+        pollAutoUpdateStatus(nodeId, true);
+        return;
+      }
+      stopAutoUpdatePolling();
+      setAutoUpdateRunning(false);
       setFeedback(res.message || '容器镜像拉取与重建完成');
       await loadAll(nodeId);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : '拉取镜像并重建容器失败');
-    } finally {
-      setBusy(false);
+      const msg = err instanceof Error ? err.message : '拉取镜像并重建容器失败';
+      // If the task is already running on the node (409), seamlessly attach to its live stream.
+      if (msg.includes('正在执行容器自动更新任务')) {
+        appendClientAutoUpdateLog('检测到该节点已有自动更新任务正在进行，已自动接入实时日志流...');
+        pollAutoUpdateStatus(nodeId, false);
+        return;
+      }
+      // If connection dropped mid-request during self-update, enter auto-reconnect mode instead of showing a dead error.
+      if (/Failed to fetch|NetworkError|Load failed|502|503|504/i.test(msg)) {
+        autoUpdateSawDisconnectRef.current = true;
+        setAutoUpdateReconnecting(true);
+        appendClientAutoUpdateLog('请求期间连接中断（可能正在执行面板自更新重启），正在自动检测服务恢复...');
+        pollAutoUpdateStatus(nodeId, true);
+        return;
+      }
+      stopAutoUpdatePolling();
+      setAutoUpdateRunning(false);
+      setAutoUpdateReconnecting(false);
+      setAutoUpdateLive((prev) => ({
+        ...(prev || { nodeId, total: 0, completed: 0, logs: [], results: [] }),
+        running: false,
+        phase: 'error',
+        message: msg,
+        logs: [...(prev?.logs || []), `[${new Date().toTimeString().slice(0, 8)}] 执行失败：${msg}`],
+      }));
+      setFeedback(msg);
+    }
+  };
+
+  const copyAutoUpdateLogs = async () => {
+    const text = (autoUpdateLive?.logs || []).join('\n');
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setAutoUpdateLogsCopied(true);
+      window.setTimeout(() => setAutoUpdateLogsCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -1019,7 +1313,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
 
               <button
                 type="button"
-                onClick={openAutoUpdateModal}
+                onClick={() => void openAutoUpdateModal()}
                 className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   autoUpdateConfig.enabled
                     ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
@@ -1034,11 +1328,30 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void runCheckUpdates()}
-                  className="h-8 px-2.5 rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                  onClick={() => {
+                    if (autoUpdateRunning) {
+                      void openAutoUpdateModal('logs');
+                    } else {
+                      void runCheckUpdates();
+                    }
+                  }}
+                  className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 transition-colors ${
+                    autoUpdateRunning
+                      ? 'border-blue-400 dark:border-blue-700 bg-blue-600 text-white'
+                      : 'border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-950/60'
+                  }`}
                 >
-                  <ArrowUpCircle className="w-3.5 h-3.5" />
-                  立即拉取并重建
+                  {autoUpdateRunning ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      {autoUpdateReconnecting ? `面板重启重连中 (${autoUpdateElapsedSec}s)` : `正在重建... 查看日志`}
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUpCircle className="w-3.5 h-3.5" />
+                      立即拉取并重建
+                    </>
+                  )}
                 </button>
               )}
             </div>
@@ -1105,7 +1418,7 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={openAutoUpdateModal}
+                onClick={() => void openAutoUpdateModal()}
                 className="text-blue-600 dark:text-blue-400 hover:underline font-medium whitespace-nowrap"
               >
                 配置计划与查看结果
@@ -2032,202 +2345,512 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
       )}
 
       {/* Modal: Scheduled Container Auto-Update Policy & Results */}
-      {showAutoUpdateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[88vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                <div className="min-w-0">
-                  <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">容器定时自动更新策略</div>
-                  <div className="text-[11px] text-slate-500">按 Cron 计划自动拉取最新镜像并重建容器（Compose 优先重建，独立容器保留配置/卷/网络并自动回滚失败项）</div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAutoUpdateModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {showAutoUpdateModal && (() => {
+        const displayResults: ContainerAutoUpdateResult[] =
+          autoUpdateLive && (autoUpdateLive.running || autoUpdateLive.results.length > 0)
+            ? autoUpdateLive.results
+            : autoUpdateConfig.lastResults || [];
+        const totalTargets = Math.max(autoUpdateLive?.total || 0, displayResults.length, containerStats.autoUpdate);
+        const completedCount = autoUpdateLive?.completed || 0;
+        const progressPct = autoUpdateRunning
+          ? autoUpdateReconnecting
+            ? 92
+            : totalTargets > 0
+              ? Math.min(95, Math.max(8, Math.round((completedCount / totalTargets) * 100)))
+              : 20
+          : autoUpdateLive?.phase === 'completed' || autoUpdateLive?.phase === 'error'
+            ? 100
+            : 0;
 
-            <form onSubmit={(e) => void saveAutoUpdateConfig(e)} className="flex-1 overflow-auto p-5 space-y-4 text-xs">
-              <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-3 cursor-pointer">
-                <div>
-                  <div className="font-medium text-slate-900 dark:text-slate-100">启用定时自动拉取镜像并重建容器</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    当前节点已开启自动更新的容器：{containerStats.autoUpdate} 个
-                    {autoUpdateDraft.enabled && autoUpdateNextRunAt && ` · 下次执行：${formatAutoUpdateTime(autoUpdateNextRunAt)}`}
+        const renderModeLabel = (mode?: string) => {
+          if (mode === 'compose') return 'Compose';
+          if (mode === 'compose-helper') return 'Compose (宿主机)';
+          if (mode === 'compose-self') return 'Compose (自更新)';
+          if (mode === 'recreate') return 'Recreate';
+          if (mode === 'recreate-self') return 'Recreate (自更新)';
+          return '-';
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4">
+            <div className="w-full max-w-3xl max-h-[88vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
+              {/* Modal Header */}
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                    autoUpdateRunning
+                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                      : 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400'
+                  }`}>
+                    {autoUpdateRunning ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Clock className="w-4 h-4" />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">容器自动更新与实时重建</div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      Compose 优先重建，面板自身通过独立助手容器防断联重建，独立容器失败自动回滚
+                    </div>
                   </div>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={autoUpdateDraft.enabled}
-                  onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, enabled: e.target.checked }))}
-                  className="w-4 h-4 accent-blue-600"
-                />
-              </label>
-
-              <div className="space-y-2">
-                <label className="block font-medium text-slate-700 dark:text-slate-300">
-                  Cron 表达式 <span className="font-normal text-slate-400">(5 段标准格式，按服务器 UTC 时间调度)</span>
-                </label>
-                <input
-                  value={autoUpdateDraft.cronExpression}
-                  onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, cronExpression: e.target.value }))}
-                  placeholder="0 4 * * *"
-                  className="w-full h-9 px-3 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs focus:outline-none focus:border-blue-500"
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {AUTO_UPDATE_CRON_PRESETS.map((preset) => (
-                    <button
-                      key={preset.expr}
-                      type="button"
-                      onClick={() => setAutoUpdateDraft((prev) => ({ ...prev, cronExpression: preset.expr }))}
-                      className={`px-2 py-1 rounded border text-[11px] transition-colors ${
-                        autoUpdateDraft.cronExpression.trim() === preset.expr
-                          ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAutoUpdateModal(false)}
+                  title={autoUpdateRunning ? '关闭窗口（后台任务将继续运行）' : '关闭'}
+                  className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoUpdateDraft.onlyIfChanged}
-                    onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, onlyIfChanged: e.target.checked }))}
-                    className="mt-0.5 w-3.5 h-3.5 accent-blue-600"
-                  />
-                  <div>
-                    <div className="font-medium text-slate-900 dark:text-slate-100">仅在镜像变化时重建</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">拉取后比对镜像 ID，未变化则跳过重建，避免无意义中断</div>
-                  </div>
-                </label>
-                <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoUpdateDraft.cleanupOld}
-                    onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, cleanupOld: e.target.checked }))}
-                    className="mt-0.5 w-3.5 h-3.5 accent-blue-600"
-                  />
-                  <div>
-                    <div className="font-medium text-slate-900 dark:text-slate-100">重建后清理旧镜像</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">容器替换成功后尝试移除被替换的旧镜像（被其他容器引用时自动保留）</div>
-                  </div>
-                </label>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
-                <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-slate-700 dark:text-slate-300">最近一次执行记录</span>
-                  <span className="text-[11px] text-slate-500">
-                    {autoUpdateConfig.lastRunAt ? `${formatAutoUpdateTime(autoUpdateConfig.lastRunAt)} · ${autoUpdateConfig.lastSummary || autoUpdateConfig.lastStatus}` : '尚未执行'}
-                  </span>
-                </div>
-                {(autoUpdateConfig.lastResults || []).length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-[11px]">
-                      <thead className="text-slate-500 border-b border-slate-100 dark:border-slate-800">
-                        <tr>
-                          <th className="py-2 px-3 font-medium">容器</th>
-                          <th className="py-2 px-3 font-medium">方式</th>
-                          <th className="py-2 px-3 font-medium">状态</th>
-                          <th className="py-2 px-3 font-medium">镜像变化</th>
-                          <th className="py-2 px-3 font-medium">说明</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                        {(autoUpdateConfig.lastResults || []).map((item) => {
-                          const badgeClass =
-                            item.status === 'updated'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : item.status === 'error'
-                                ? 'text-red-600 dark:text-red-400'
-                                : item.status === 'skipped'
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-slate-500';
-                          const statusLabel =
-                            item.status === 'updated'
-                              ? '已重建更新'
-                              : item.status === 'up_to_date'
-                                ? '已是最新'
-                                : item.status === 'skipped'
-                                  ? '已跳过'
-                                  : '失败';
-                          return (
-                            <tr key={`${item.id}-${item.name}`}>
-                              <td className="py-2 px-3 font-mono font-medium whitespace-nowrap">{item.name}</td>
-                              <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
-                                {item.mode === 'compose'
-                                  ? 'Compose'
-                                  : item.mode === 'compose-helper'
-                                    ? 'Compose (宿主机)'
-                                    : item.mode === 'compose-self'
-                                      ? 'Compose (自更新)'
-                                      : item.mode === 'recreate'
-                                        ? 'Recreate'
-                                        : item.mode === 'recreate-self'
-                                          ? 'Recreate (自更新)'
-                                          : '-'}
-                              </td>
-                              <td className={`py-2 px-3 font-medium whitespace-nowrap ${badgeClass}`}>{statusLabel}</td>
-                              <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
-                                {item.oldImageId || item.newImageId ? `${item.oldImageId || '?'} → ${item.newImageId || '?'}` : '-'}
-                              </td>
-                              <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{item.message}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="px-3.5 py-5 text-center text-slate-400 text-[11px]">
-                    暂无自动更新执行明细。开启目标容器的「自动更新」后，点击下方「立即拉取并重建」或等待 Cron 触发。
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={forceRebuildNext}
-                    onChange={(e) => setForceRebuildNext(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-blue-600"
-                  />
-                  本次立即执行时忽略镜像未变化检查（强制重建）
-                </label>
-                <div className="flex items-center gap-2">
+              {/* Segmented Tabs */}
+              <div className="px-5 pt-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-950/40">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    disabled={busy || containerStats.autoUpdate === 0}
-                    onClick={() => void runCheckUpdates({ forceRebuild: forceRebuildNext })}
-                    className="h-8 px-3 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                    onClick={() => setAutoUpdateModalTab('config')}
+                    className={`px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 ${
+                      autoUpdateModalTab === 'config'
+                        ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
                   >
-                    <ArrowUpCircle className="w-3.5 h-3.5" />
-                    立即拉取并重建
+                    <Settings className="w-3.5 h-3.5" />
+                    策略配置
                   </button>
                   <button
-                    type="submit"
-                    disabled={autoUpdateSaving}
-                    className="h-8 px-3.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                    type="button"
+                    onClick={() => setAutoUpdateModalTab('logs')}
+                    className={`px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 ${
+                      autoUpdateModalTab === 'logs'
+                        ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
                   >
-                    {autoUpdateSaving ? '保存中...' : '保存策略'}
+                    <TerminalIcon className="w-3.5 h-3.5" />
+                    实时日志与结果
+                    {autoUpdateRunning ? (
+                      <span className="inline-flex items-center gap-1 ml-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-ping" />
+                        执行中
+                      </span>
+                    ) : (autoUpdateLive?.logs.length || 0) > 0 ? (
+                      <span className="ml-0.5 text-[10px] text-slate-400 tabular-nums">({autoUpdateLive?.logs.length})</span>
+                    ) : null}
                   </button>
                 </div>
+                <div className="text-[11px] text-slate-500 pb-2">
+                  已启用自动更新：<span className="font-mono font-medium text-slate-700 dark:text-slate-300">{containerStats.autoUpdate}</span> 个容器
+                </div>
               </div>
-            </form>
+
+              {/* Tab 1: Strategy Config */}
+              {autoUpdateModalTab === 'config' ? (
+                <form onSubmit={(e) => void saveAutoUpdateConfig(e)} className="flex-1 overflow-auto p-5 space-y-4 text-xs">
+                  <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-slate-900 dark:text-slate-100">启用定时自动拉取镜像并重建容器</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        当前节点已开启自动更新的容器：{containerStats.autoUpdate} 个
+                        {autoUpdateDraft.enabled && autoUpdateNextRunAt && ` · 下次执行：${formatAutoUpdateTime(autoUpdateNextRunAt)}`}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={autoUpdateDraft.enabled}
+                      onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, enabled: e.target.checked }))}
+                      className="w-4 h-4 accent-blue-600"
+                    />
+                  </label>
+
+                  <div className="space-y-2">
+                    <label className="block font-medium text-slate-700 dark:text-slate-300">
+                      Cron 表达式 <span className="font-normal text-slate-400">(5 段标准格式，按服务器 UTC 时间调度)</span>
+                    </label>
+                    <input
+                      value={autoUpdateDraft.cronExpression}
+                      onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, cronExpression: e.target.value }))}
+                      placeholder="0 4 * * *"
+                      className="w-full h-9 px-3 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs focus:outline-none focus:border-blue-500"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {AUTO_UPDATE_CRON_PRESETS.map((preset) => (
+                        <button
+                          key={preset.expr}
+                          type="button"
+                          onClick={() => setAutoUpdateDraft((prev) => ({ ...prev, cronExpression: preset.expr }))}
+                          className={`px-2 py-1 rounded border text-[11px] transition-colors ${
+                            autoUpdateDraft.cronExpression.trim() === preset.expr
+                              ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoUpdateDraft.onlyIfChanged}
+                        onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, onlyIfChanged: e.target.checked }))}
+                        className="mt-0.5 w-3.5 h-3.5 accent-blue-600"
+                      />
+                      <div>
+                        <div className="font-medium text-slate-900 dark:text-slate-100">仅在镜像变化时重建</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">拉取后比对镜像 ID，未变化则跳过重建，避免无意义中断</div>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoUpdateDraft.cleanupOld}
+                        onChange={(e) => setAutoUpdateDraft((prev) => ({ ...prev, cleanupOld: e.target.checked }))}
+                        className="mt-0.5 w-3.5 h-3.5 accent-blue-600"
+                      />
+                      <div>
+                        <div className="font-medium text-slate-900 dark:text-slate-100">重建后清理旧镜像</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">容器替换成功后尝试移除被替换的旧镜像（被其他容器引用时自动保留）</div>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">最近一次执行摘要</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500">
+                          {autoUpdateConfig.lastRunAt ? `${formatAutoUpdateTime(autoUpdateConfig.lastRunAt)} · ${autoUpdateConfig.lastSummary || autoUpdateConfig.lastStatus}` : '尚未执行'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAutoUpdateModalTab('logs')}
+                          className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                        >
+                          查看日志明细
+                        </button>
+                      </div>
+                    </div>
+                    {(autoUpdateConfig.lastResults || []).length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="text-slate-500 border-b border-slate-100 dark:border-slate-800">
+                            <tr>
+                              <th className="py-2 px-3 font-medium">容器</th>
+                              <th className="py-2 px-3 font-medium">方式</th>
+                              <th className="py-2 px-3 font-medium">状态</th>
+                              <th className="py-2 px-3 font-medium">镜像变化</th>
+                              <th className="py-2 px-3 font-medium">说明</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {(autoUpdateConfig.lastResults || []).map((item) => {
+                              const badgeClass =
+                                item.status === 'updated'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : item.status === 'error'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : item.status === 'skipped'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-500';
+                              const statusLabel =
+                                item.status === 'updated'
+                                  ? '已重建更新'
+                                  : item.status === 'up_to_date'
+                                    ? '已是最新'
+                                    : item.status === 'skipped'
+                                      ? '已跳过'
+                                      : '失败';
+                              return (
+                                <tr key={`${item.id}-${item.name}`}>
+                                  <td className="py-2 px-3 font-mono font-medium whitespace-nowrap">{item.name}</td>
+                                  <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">{renderModeLabel(item.mode)}</td>
+                                  <td className={`py-2 px-3 font-medium whitespace-nowrap ${badgeClass}`}>{statusLabel}</td>
+                                  <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
+                                    {item.oldImageId || item.newImageId ? `${item.oldImageId || '?'} → ${item.newImageId || '?'}` : '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{item.message}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="px-3.5 py-5 text-center text-slate-400 text-[11px]">
+                        暂无自动更新执行明细。开启目标容器的「自动更新」后，点击下方「立即拉取并重建」即可实时查看日志与重建进度。
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={forceRebuildNext}
+                        onChange={(e) => setForceRebuildNext(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-blue-600"
+                      />
+                      本次立即执行时忽略镜像未变化检查（强制重建）
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={autoUpdateRunning || containerStats.autoUpdate === 0}
+                        onClick={() => void runCheckUpdates({ forceRebuild: forceRebuildNext })}
+                        className="h-8 px-3 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100/80 dark:hover:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {autoUpdateRunning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpCircle className="w-3.5 h-3.5" />}
+                        {autoUpdateRunning ? '正在执行...' : '立即拉取并重建'}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={autoUpdateSaving}
+                        className="h-8 px-3.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                      >
+                        {autoUpdateSaving ? '保存中...' : '保存策略'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              ) : (
+                /* Tab 2: Live Logs & Results */
+                <div className="flex-1 overflow-auto p-5 space-y-4 text-xs">
+                  {/* Live Progress / Status Banner */}
+                  <div
+                    className={`rounded-lg border px-4 py-3 space-y-2 ${
+                      autoUpdateReconnecting
+                        ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30'
+                        : autoUpdateRunning
+                          ? 'border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30'
+                          : autoUpdateLive?.phase === 'error'
+                            ? 'border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30'
+                            : autoUpdateLive?.phase === 'completed'
+                              ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {autoUpdateReconnecting ? (
+                          <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400 animate-spin shrink-0" />
+                        ) : autoUpdateRunning ? (
+                          <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+                        ) : autoUpdateLive?.phase === 'error' ? (
+                          <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                        ) : autoUpdateLive?.phase === 'completed' ? (
+                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        ) : (
+                          <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {autoUpdateReconnecting
+                            ? 'NetPulse 自身正在通过独立助手容器重建重启，自动检测恢复中...'
+                            : autoUpdateRunning
+                              ? `正在拉取镜像并重建容器${autoUpdateLive?.currentTarget ? `（当前：${autoUpdateLive.currentTarget}）` : '...'}`
+                              : autoUpdateLive?.message || (autoUpdateConfig.lastSummary ? `上次执行：${autoUpdateConfig.lastSummary}` : '等待触发自动更新任务')}
+                        </div>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                        {autoUpdateRunning || autoUpdateReconnecting
+                          ? `进度 ${completedCount}/${totalTargets} · 已耗时 ${autoUpdateElapsedSec}s`
+                          : autoUpdateLive?.finishedAt
+                            ? formatAutoUpdateTime(autoUpdateLive.finishedAt)
+                            : autoUpdateConfig.lastRunAt
+                              ? formatAutoUpdateTime(autoUpdateConfig.lastRunAt)
+                              : ''}
+                      </div>
+                    </div>
+                    {(autoUpdateRunning || autoUpdateReconnecting || progressPct > 0) && (
+                      <div className="w-full h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-300 ${
+                            autoUpdateReconnecting
+                              ? 'bg-amber-500 animate-pulse'
+                              : autoUpdateRunning
+                                ? 'bg-blue-600'
+                                : autoUpdateLive?.phase === 'error'
+                                  ? 'bg-red-500'
+                                  : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live Terminal Log Console */}
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
+                    <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/80">
+                      <div className="flex items-center gap-2 text-[11px] text-slate-300 font-medium">
+                        <TerminalIcon className="w-3.5 h-3.5 text-sky-400" />
+                        <span>实时执行日志</span>
+                        {autoUpdateRunning && (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-sky-400 font-mono">
+                            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                            LIVE
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                          {(autoUpdateLive?.logs || []).length} 行
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={(autoUpdateLive?.logs || []).length === 0}
+                        onClick={() => void copyAutoUpdateLogs()}
+                        className="h-6 px-2 rounded border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-[11px] text-slate-200 inline-flex items-center gap-1 disabled:opacity-40"
+                      >
+                        {autoUpdateLogsCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        {autoUpdateLogsCopied ? '已复制' : '复制日志'}
+                      </button>
+                    </div>
+                    <div className="h-56 overflow-y-auto p-3 font-mono text-[11px] leading-5 space-y-0.5">
+                      {(autoUpdateLive?.logs || []).length > 0 ? (
+                        (autoUpdateLive?.logs || []).map((line, idx) => {
+                          const isErr = /失败|错误|异常|超时|error|fail/i.test(line);
+                          const isOk = /运行正常|已恢复|更新完成|已启动|已是最新/.test(line);
+                          const isWarn = /回滚|自更新|助手|断开|重启|警告/.test(line);
+                          const isStep = /开始处理|正在拉取|正在执行|正在校验|检测到镜像变更|开始容器自动更新/.test(line);
+                          const cls = isErr
+                            ? 'text-rose-400'
+                            : isOk
+                              ? 'text-emerald-400'
+                              : isWarn
+                                ? 'text-amber-300'
+                                : isStep
+                                  ? 'text-sky-300'
+                                  : 'text-slate-300';
+                          return (
+                            <div key={idx} className={`whitespace-pre-wrap break-all ${cls}`}>
+                              {line}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="h-full flex items-center justify-center text-slate-500">
+                          暂无实时日志。点击下方「立即拉取并重建」后将实时输出镜像拉取、比对与容器重启日志。
+                        </div>
+                      )}
+                      <div ref={autoUpdateLogEndRef} />
+                    </div>
+                  </div>
+
+                  {/* Per-Container Live Results Table */}
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">容器执行明细</span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">{displayResults.length} 项</span>
+                    </div>
+                    {displayResults.length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="text-slate-500 border-b border-slate-100 dark:border-slate-800">
+                            <tr>
+                              <th className="py-2 px-3 font-medium">容器</th>
+                              <th className="py-2 px-3 font-medium">方式</th>
+                              <th className="py-2 px-3 font-medium">状态</th>
+                              <th className="py-2 px-3 font-medium">镜像变化</th>
+                              <th className="py-2 px-3 font-medium">说明</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {displayResults.map((item) => {
+                              const badgeClass =
+                                item.status === 'updated'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : item.status === 'error'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : item.status === 'skipped'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-500';
+                              const statusLabel =
+                                item.status === 'updated'
+                                  ? '已重建更新'
+                                  : item.status === 'up_to_date'
+                                    ? '已是最新'
+                                    : item.status === 'skipped'
+                                      ? '已跳过'
+                                      : '失败';
+                              return (
+                                <tr key={`${item.id}-${item.name}`}>
+                                  <td className="py-2 px-3 font-mono font-medium whitespace-nowrap">{item.name}</td>
+                                  <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">{renderModeLabel(item.mode)}</td>
+                                  <td className={`py-2 px-3 font-medium whitespace-nowrap ${badgeClass}`}>{statusLabel}</td>
+                                  <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
+                                    {item.oldImageId || item.newImageId ? `${item.oldImageId || '?'} → ${item.newImageId || '?'}` : '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{item.message}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="px-3.5 py-4 text-center text-slate-400 text-[11px]">
+                        {autoUpdateRunning ? '正在拉取镜像并等待首个容器执行结果...' : '暂无执行记录'}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Footer Controls */}
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    {autoUpdateRunning || autoUpdateReconnecting ? (
+                      <>
+                        <span className="text-[11px] text-slate-500">
+                          更新任务在服务端独立运行，关闭此窗口不会中断执行，随时可重新打开查看日志。
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAutoUpdateModal(false)}
+                          className="h-8 px-3.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium"
+                        >
+                          后台运行（关闭窗口）
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={forceRebuildNext}
+                            onChange={(e) => setForceRebuildNext(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-blue-600"
+                          />
+                          强制重建（忽略镜像未变化检查）
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={containerStats.autoUpdate === 0}
+                            onClick={() => void runCheckUpdates({ forceRebuild: forceRebuildNext })}
+                            className="h-8 px-3 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100/80 dark:hover:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            再次拉取并重建
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void loadAll(nodeId);
+                              setShowAutoUpdateModal(false);
+                            }}
+                            className="h-8 px-3.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                          >
+                            刷新并关闭
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Auto-Detect Existing Compose Stacks Modal */}
       {showDetectModal && (

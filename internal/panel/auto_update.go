@@ -15,15 +15,181 @@ import (
 	"github.com/wimotek/netpulse/internal/store"
 )
 
-var nodeAutoUpdateLocks sync.Map // map[string]*sync.Mutex
+var (
+	nodeAutoUpdateLocks  sync.Map // map[string]*sync.Mutex
+	nodeAutoUpdateStates sync.Map // map[string]*autoUpdateLiveTracker
+)
 
-func getNodeAutoUpdateLock(nodeID string) *sync.Mutex {
+func normalizeAutoUpdateNodeKey(nodeID string) string {
 	key := strings.TrimSpace(nodeID)
 	if key == "" {
-		key = "local"
+		return "local"
 	}
-	mu, _ := nodeAutoUpdateLocks.LoadOrStore(key, &sync.Mutex{})
+	return key
+}
+
+func getNodeAutoUpdateLock(nodeID string) *sync.Mutex {
+	mu, _ := nodeAutoUpdateLocks.LoadOrStore(normalizeAutoUpdateNodeKey(nodeID), &sync.Mutex{})
 	return mu.(*sync.Mutex)
+}
+
+// AutoUpdateLiveState exposes real-time progress and streaming log lines for a node's container auto-update run.
+type AutoUpdateLiveState struct {
+	NodeID        string                        `json:"nodeId"`
+	Running       bool                          `json:"running"`
+	Phase         string                        `json:"phase"` // idle | running | self_restarting | completed | error
+	StartedAt     string                        `json:"startedAt,omitempty"`
+	FinishedAt    string                        `json:"finishedAt,omitempty"`
+	Total         int                           `json:"total"`
+	Completed     int                           `json:"completed"`
+	CurrentTarget string                        `json:"currentTarget,omitempty"`
+	SelfRestart   bool                          `json:"selfRestart,omitempty"`
+	Logs          []string                      `json:"logs"`
+	Results       []store.PanelAutoUpdateResult `json:"results"`
+	Message       string                        `json:"message,omitempty"`
+}
+
+type autoUpdateLiveTracker struct {
+	mu    sync.Mutex
+	state AutoUpdateLiveState
+}
+
+func getNodeAutoUpdateTracker(nodeID string) *autoUpdateLiveTracker {
+	key := normalizeAutoUpdateNodeKey(nodeID)
+	v, _ := nodeAutoUpdateStates.LoadOrStore(key, &autoUpdateLiveTracker{
+		state: AutoUpdateLiveState{
+			NodeID:  key,
+			Phase:   "idle",
+			Logs:    []string{},
+			Results: []store.PanelAutoUpdateResult{},
+		},
+	})
+	return v.(*autoUpdateLiveTracker)
+}
+
+func (t *autoUpdateLiveTracker) start(total int, initialMsg string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.state = AutoUpdateLiveState{
+		NodeID:    t.state.NodeID,
+		Running:   true,
+		Phase:     "running",
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		Total:     total,
+		Logs:      []string{},
+		Results:   []store.PanelAutoUpdateResult{},
+		Message:   initialMsg,
+	}
+	if strings.TrimSpace(initialMsg) != "" {
+		t.appendLocked(initialMsg)
+	}
+}
+
+func (t *autoUpdateLiveTracker) setTotal(total int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.state.Total = total
+}
+
+func (t *autoUpdateLiveTracker) setCurrent(target string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.state.CurrentTarget = target
+}
+
+func (t *autoUpdateLiveTracker) append(msg string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.appendLocked(msg)
+}
+
+func (t *autoUpdateLiveTracker) appendLocked(msg string) {
+	clean := strings.TrimSpace(msg)
+	if clean == "" {
+		return
+	}
+	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), clean)
+	t.state.Logs = append(t.state.Logs, line)
+	const maxLogLines = 300
+	if len(t.state.Logs) > maxLogLines {
+		t.state.Logs = append([]string{}, t.state.Logs[len(t.state.Logs)-maxLogLines:]...)
+	}
+}
+
+func (t *autoUpdateLiveTracker) appendCommandOutput(prefix, stdout, stderr string) {
+	combined := strings.TrimSpace(stdout) + "\n" + strings.TrimSpace(stderr)
+	if strings.TrimSpace(combined) == "" {
+		return
+	}
+	lines := strings.FieldsFunc(combined, func(r rune) bool {
+		return r == '\n' || r == '\r'
+	})
+	seen := make(map[string]bool)
+	emitted := 0
+	for _, raw := range lines {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		low := strings.ToLower(s)
+		// Skip noisy per-layer progress bar ticks while retaining status, digest, compose steps, and errors.
+		if strings.Contains(low, "downloading") || strings.Contains(low, "extracting") || strings.Contains(low, "verifying checksum") || strings.Contains(low, "waiting") {
+			continue
+		}
+		seen[s] = true
+		if len(s) > 220 {
+			s = s[:220] + "..."
+		}
+		t.append(prefix + s)
+		emitted++
+		if emitted >= 12 {
+			break
+		}
+	}
+}
+
+func (t *autoUpdateLiveTracker) recordResult(r store.PanelAutoUpdateResult) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.state.Results = append(t.state.Results, r)
+	t.state.Completed = len(t.state.Results)
+	if r.Mode == "compose-self" || r.Mode == "recreate-self" {
+		if r.Status == "updated" {
+			t.state.SelfRestart = true
+			t.state.Phase = "self_restarting"
+		}
+	}
+}
+
+func (t *autoUpdateLiveTracker) finish(phase, summary string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.state.Running = false
+	t.state.CurrentTarget = ""
+	t.state.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	t.state.Message = summary
+	if t.state.SelfRestart {
+		t.state.Phase = "self_restarting"
+	} else {
+		t.state.Phase = phase
+	}
+	if strings.TrimSpace(summary) != "" {
+		t.appendLocked(summary)
+	}
+}
+
+func (t *autoUpdateLiveTracker) snapshot() AutoUpdateLiveState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cp := t.state
+	cp.Logs = append([]string{}, t.state.Logs...)
+	cp.Results = append([]store.PanelAutoUpdateResult{}, t.state.Results...)
+	return cp
+}
+
+// GetNodeAutoUpdateStatus returns the latest live progress & log state for container auto-updates on a node.
+func (m *Manager) GetNodeAutoUpdateStatus(nodeID string) AutoUpdateLiveState {
+	return getNodeAutoUpdateTracker(nodeID).snapshot()
 }
 
 type dockerInspectFull struct {
@@ -849,6 +1015,21 @@ func (m *Manager) launchDetachedSelfRecreateHelper(ctx context.Context, helperIm
 // - Standalone containers safely recreate via `docker inspect` (diffed against old image defaults) -> `stop` -> `rename` -> `create` -> `start`
 //   with post-start running verification and automatic rollback on failure.
 func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, containerIDOrName string, onlyIfChanged, cleanupOld bool) store.PanelAutoUpdateResult {
+	return m.pullAndRebuildContainer(ctx, nodeID, containerIDOrName, onlyIfChanged, cleanupOld, nil)
+}
+
+func (m *Manager) pullAndRebuildContainer(ctx context.Context, nodeID, containerIDOrName string, onlyIfChanged, cleanupOld bool, tracker *autoUpdateLiveTracker) store.PanelAutoUpdateResult {
+	logLine := func(msg string) {
+		if tracker != nil {
+			tracker.append(msg)
+		}
+	}
+	logCmd := func(prefix, stdout, stderr string) {
+		if tracker != nil {
+			tracker.appendCommandOutput(prefix, stdout, stderr)
+		}
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	res := store.PanelAutoUpdateResult{
 		ID:        containerIDOrName,
@@ -860,6 +1041,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 	if err != nil {
 		res.Status = "error"
 		res.Message = err.Error()
+		logLine(fmt.Sprintf("[%s] 读取容器信息失败：%s", containerIDOrName, res.Message))
 		return res
 	}
 	name := strings.TrimPrefix(strings.TrimSpace(info.Name), "/")
@@ -873,19 +1055,26 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 	oldImgID := strings.TrimSpace(info.Image)
 	res.OldImageID = shortImageID(oldImgID)
 
+	if tracker != nil {
+		tracker.setCurrent(name)
+	}
+
 	if imageRef == "" {
 		res.Status = "skipped"
 		res.Message = "容器未记录镜像引用，已跳过"
+		logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 		return res
 	}
 	if strings.Contains(imageRef, "@sha256:") {
 		res.Status = "skipped"
 		res.Message = "镜像已固定为 digest 版本，跳过自动更新"
+		logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 		return res
 	}
 	if _, err := ValidateImageRef(imageRef); err != nil {
 		res.Status = "skipped"
 		res.Message = "无效镜像引用：" + err.Error()
+		logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 		return res
 	}
 
@@ -931,6 +1120,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 			// Probe the host Compose directory via a read-only --mount helper container using NetPulse's own image.
 			if dirs, ok := collectComposeBindDirs(workDir, configFiles); ok {
 				if hImg := m.selfContainerImageID(ctx); hImg != "" {
+					logLine(fmt.Sprintf("[%s] 检测到宿主机 Compose 目录 %s，正在校验编排配置...", name, workDir))
 					cfgCheckArgs := append(append([]string{}, composeArgs...), "config", "-q")
 					chkRes, chkErr := m.runDockerCompose(ctx, nodeID, workDir, cfgCheckArgs, true, hImg, dirs, 25*time.Second)
 					if chkErr == nil && chkRes.ExitCode == 0 {
@@ -944,6 +1134,19 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 		}
 	}
 
+	modeDesc := "Recreate"
+	if canUseCompose {
+		if composeViaHelper {
+			modeDesc = fmt.Sprintf("Compose 宿主机助手 (%s / %s)", project, service)
+		} else {
+			modeDesc = fmt.Sprintf("Compose (%s / %s)", project, service)
+		}
+	}
+	if isSelf {
+		modeDesc += " · 面板自身容器"
+	}
+	logLine(fmt.Sprintf("[%s] 镜像 %s（当前 ID: %s），重建方式：%s", name, imageRef, firstNonEmpty(res.OldImageID, "?"), modeDesc))
+
 	// Capture old image config BEFORE pulling/replacing so recreate mode can diff container overrides cleanly.
 	var oldImgCfg *dockerImageInspectConfig
 	if !canUseCompose || isSelf {
@@ -951,22 +1154,30 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 	}
 
 	// Step 1: Pull latest image first (always safe to run while container is live).
+	logLine(fmt.Sprintf("[%s] 正在拉取最新镜像 %s ...", name, imageRef))
 	if canUseCompose {
 		pullArgs := append(append([]string{}, composeArgs...), "pull", service)
 		pullRes, pullErr := m.runDockerCompose(ctx, nodeID, workDir, pullArgs, composeViaHelper, localHelperImg, composeBindDirs, 5*time.Minute)
+		logCmd(fmt.Sprintf("[%s] ", name), pullRes.Stdout, pullRes.Stderr)
 		if pullErr != nil || pullRes.ExitCode != 0 {
-			// Fallback to direct `docker pull <imageRef>` in case compose pull failed due to env vars.
-			if _, directErr := m.PullImage(ctx, nodeID, imageRef); directErr != nil {
+			logLine(fmt.Sprintf("[%s] Compose pull 返回异常，自动回退为 docker pull %s ...", name, imageRef))
+			if pullOut, directErr := m.PullImage(ctx, nodeID, imageRef); directErr != nil {
 				res.Status = "error"
 				res.Message = "拉取镜像失败：" + directErr.Error()
+				logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 				return res
+			} else {
+				logCmd(fmt.Sprintf("[%s] ", name), pullOut, "")
 			}
 		}
 	} else {
-		if _, pullErr := m.PullImage(ctx, nodeID, imageRef); pullErr != nil {
+		if pullOut, pullErr := m.PullImage(ctx, nodeID, imageRef); pullErr != nil {
 			res.Status = "error"
 			res.Message = "拉取镜像失败：" + pullErr.Error()
+			logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 			return res
+		} else {
+			logCmd(fmt.Sprintf("[%s] ", name), pullOut, "")
 		}
 	}
 
@@ -978,16 +1189,27 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 		res.Mode = "recreate"
 		if canUseCompose {
 			res.Mode = "compose"
+			if composeViaHelper {
+				res.Mode = "compose-helper"
+			}
 		}
 		res.Status = "up_to_date"
 		res.Message = fmt.Sprintf("镜像已是最新版本 (%s)，无需重建", shortImageID(newImgID))
+		logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 		return res
+	}
+
+	if oldImgID != "" && newImgID != "" && oldImgID == newImgID {
+		logLine(fmt.Sprintf("[%s] 镜像 ID 未变化 (%s)，按强制重建策略继续执行...", name, shortImageID(newImgID)))
+	} else {
+		logLine(fmt.Sprintf("[%s] 检测到镜像变更：%s → %s", name, firstNonEmpty(res.OldImageID, "?"), firstNonEmpty(res.NewImageID, "latest")))
 	}
 
 	// Step 2: Self-update path — hand off container recreation to an independent detached helper container
 	// so stopping NetPulse does not terminate the update command before the new container is created & started.
 	if isSelf {
 		selfHelperImg := firstNonEmpty(newImgID, oldImgID, localHelperImg, imageRef)
+		logLine(fmt.Sprintf("[%s] 正在宿主机拉起独立自更新 helper 容器（防停机中断）...", name))
 		if canUseCompose {
 			dirs := composeBindDirs
 			okDirs := len(dirs) > 0
@@ -999,6 +1221,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 					res.Mode = "compose-self"
 					res.Status = "updated"
 					res.Message = fmt.Sprintf("已拉取新镜像并交由独立助手容器执行 Compose 自更新 (%s → %s)，面板将在数秒后自动恢复", firstNonEmpty(res.OldImageID, "?"), firstNonEmpty(res.NewImageID, "latest"))
+					logLine(fmt.Sprintf("[%s] 独立 Compose 助手容器已启动，将在 2 秒后执行 force-recreate 并自动拉起新面板", name))
 					return res
 				}
 			}
@@ -1007,11 +1230,13 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 			res.Mode = "recreate-self"
 			res.Status = "error"
 			res.Message = "启动 NetPulse 自更新助手容器失败：" + err.Error()
+			logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 			return res
 		}
 		res.Mode = "recreate-self"
 		res.Status = "updated"
 		res.Message = fmt.Sprintf("已拉取新镜像并交由独立助手容器执行自更新重建 (%s → %s)，面板将在数秒后自动恢复", firstNonEmpty(res.OldImageID, "?"), firstNonEmpty(res.NewImageID, "latest"))
+		logLine(fmt.Sprintf("[%s] 独立 Recreate 助手容器已启动，将在 2 秒后执行容器替换并自动拉起新面板", name))
 		return res
 	}
 
@@ -1021,11 +1246,14 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 		if composeViaHelper {
 			res.Mode = "compose-helper"
 		}
+		logLine(fmt.Sprintf("[%s] 正在执行 docker compose up -d --force-recreate --no-deps %s ...", name, service))
 		upArgs := append(append([]string{}, composeArgs...), "up", "-d", "--force-recreate", "--no-deps", service)
 		upRes, upErr := m.runDockerCompose(ctx, nodeID, workDir, upArgs, composeViaHelper, localHelperImg, composeBindDirs, 3*time.Minute)
+		logCmd(fmt.Sprintf("[%s] ", name), upRes.Stdout, upRes.Stderr)
 		if upErr != nil || upRes.ExitCode != 0 {
 			// If Compose stopped the container and failed before restarting it, try to recover the existing container.
 			if curInfo, iErr := m.inspectContainerFull(ctx, nodeID, name); iErr == nil && !curInfo.State.Running && info.State.Running {
+				logLine(fmt.Sprintf("[%s] Compose 失败后检测到容器处于停止状态，尝试拉起恢复...", name))
 				_, _ = m.RunNodeBin(ctx, nodeID, "docker", []string{"start", curInfo.ID}, "", 30*time.Second)
 			}
 			errMsg := ""
@@ -1036,6 +1264,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 			}
 			res.Status = "error"
 			res.Message = "Compose 重建失败：" + errMsg
+			logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 			return res
 		}
 
@@ -1050,6 +1279,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 			}
 		}
 
+		logLine(fmt.Sprintf("[%s] 正在校验新容器运行状态...", name))
 		updatedInfo, running, statusDetail := m.verifyContainerRunning(ctx, nodeID, verifyRef)
 		if updatedInfo.ID != "" {
 			res.ID = updatedInfo.ID
@@ -1060,13 +1290,16 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 		if !running {
 			res.Status = "error"
 			res.Message = "Compose 重建完成但容器未成功启动（" + statusDetail + "）"
+			logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 			return res
 		}
-		if cleanupOld {
+		if cleanupOld && oldImgID != "" && oldImgID != newImgID {
+			logLine(fmt.Sprintf("[%s] 清理被替换的旧镜像 %s ...", name, shortImageID(oldImgID)))
 			m.tryCleanupOldImage(ctx, nodeID, oldImgID, newImgID)
 		}
 		res.Status = "updated"
 		res.Message = fmt.Sprintf("已通过 Compose 拉取镜像并重启容器 (%s → %s)", firstNonEmpty(res.OldImageID, "?"), firstNonEmpty(res.NewImageID, "latest"))
+		logLine(fmt.Sprintf("[%s] 容器运行正常，%s", name, res.Message))
 		return res
 	}
 
@@ -1079,6 +1312,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 	createArgs := buildRecreateArgs(info, oldImgCfg, name, imageRef)
 
 	if wasRunning {
+		logLine(fmt.Sprintf("[%s] 正在停止旧容器...", name))
 		if stopRes, sErr := m.RunNodeBin(ctx, nodeID, "docker", []string{"stop", "-t", "30", info.ID}, "", 60*time.Second); sErr != nil || stopRes.ExitCode != 0 {
 			errMsg := ""
 			if sErr != nil {
@@ -1088,11 +1322,13 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 			}
 			res.Status = "error"
 			res.Message = "停止旧容器失败，未执行替换：" + errMsg
+			logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 			return res
 		}
 	}
 
 	rollback := func(reason string, newID string) {
+		logLine(fmt.Sprintf("[%s] %s，正在自动回滚恢复旧容器...", name, reason))
 		if newID != "" {
 			_, _ = m.RunNodeBin(ctx, nodeID, "docker", []string{"rm", "-f", newID}, "", 20*time.Second)
 		}
@@ -1102,8 +1338,10 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 		}
 		res.Status = "error"
 		res.Message = reason + "（已自动回滚并恢复旧容器）"
+		logLine(fmt.Sprintf("[%s] 已回滚至旧容器 %s", name, name))
 	}
 
+	logLine(fmt.Sprintf("[%s] 备份旧容器为 %s 并创建新容器...", name, backupName))
 	if renRes, rErr := m.RunNodeBin(ctx, nodeID, "docker", []string{"rename", info.ID, backupName}, "", 15*time.Second); rErr != nil || renRes.ExitCode != 0 {
 		if wasRunning {
 			_, _ = m.RunNodeBin(ctx, nodeID, "docker", []string{"start", info.ID}, "", 30*time.Second)
@@ -1116,6 +1354,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 		}
 		res.Status = "error"
 		res.Message = "重命名旧容器失败，已尝试恢复运行：" + errMsg
+		logLine(fmt.Sprintf("[%s] %s", name, res.Message))
 		return res
 	}
 
@@ -1142,6 +1381,7 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 	}
 
 	if shouldStart {
+		logLine(fmt.Sprintf("[%s] 正在启动新容器并校验运行状态...", name))
 		if stRes, stErr := m.RunNodeBin(ctx, nodeID, "docker", []string{"start", newID}, "", 45*time.Second); stErr != nil || stRes.ExitCode != 0 {
 			errMsg := ""
 			if stErr != nil {
@@ -1165,13 +1405,15 @@ func (m *Manager) PullAndRebuildContainer(ctx context.Context, nodeID, container
 	// Remove backup container after new container is created & verified running.
 	_, _ = m.RunNodeBin(ctx, nodeID, "docker", []string{"rm", "-f", backupName}, "", 30*time.Second)
 
-	if cleanupOld {
+	if cleanupOld && oldImgID != "" && oldImgID != newImgID {
+		logLine(fmt.Sprintf("[%s] 清理被替换的旧镜像 %s ...", name, shortImageID(oldImgID)))
 		m.tryCleanupOldImage(ctx, nodeID, oldImgID, newImgID)
 	}
 
 	res.ID = newID
 	res.Status = "updated"
 	res.Message = fmt.Sprintf("已拉取新镜像并完成容器重建 (%s → %s)", firstNonEmpty(res.OldImageID, "?"), firstNonEmpty(res.NewImageID, "latest"))
+	logLine(fmt.Sprintf("[%s] 容器运行正常，%s", name, res.Message))
 	return res
 }
 
@@ -1209,12 +1451,56 @@ func (m *Manager) orderTargetsSelfLast(ctx context.Context, nodeID string, targe
 	return append(normal, selfTargets...)
 }
 
+// StartNodeAutoUpdateAsync acquires the node lock, initializes live progress state, and runs the auto-update
+// task in a background goroutine so the UI can immediately stream progress and logs via polling.
+func (m *Manager) StartNodeAutoUpdateAsync(nodeID string, targetIDs []string, onlyIfChanged *bool, cleanupOld *bool, onDone func(AutoUpdateReport)) (AutoUpdateLiveState, error) {
+	mu := getNodeAutoUpdateLock(nodeID)
+	if !mu.TryLock() {
+		return m.GetNodeAutoUpdateStatus(nodeID), errors.New("该节点正在执行容器自动更新任务，请稍候重试")
+	}
+
+	prefs := m.store.GetContainerPrefs(nodeID)
+	targets := targetIDs
+	if len(targets) == 0 {
+		targets = prefs.AutoUpdate
+	}
+	tracker := getNodeAutoUpdateTracker(nodeID)
+	strategyLabel := "仅镜像变化时重建"
+	if onlyIfChanged != nil && !*onlyIfChanged {
+		strategyLabel = "强制重建"
+	} else if onlyIfChanged == nil && !prefs.AutoUpdateConfig.OnlyIfChanged {
+		strategyLabel = "强制重建"
+	}
+	tracker.start(len(targets), fmt.Sprintf("开始容器自动更新任务（目标 %d 个，策略：%s）", len(targets), strategyLabel))
+	initialSnapshot := tracker.snapshot()
+
+	go func() {
+		report := m.executeNodeAutoUpdate(context.Background(), mu, tracker, nodeID, targets, onlyIfChanged, cleanupOld)
+		if onDone != nil {
+			onDone(report)
+		}
+	}()
+
+	return initialSnapshot, nil
+}
+
 // RunNodeAutoUpdate pulls images and rebuilds configured containers on a node, persisting last-run telemetry.
 func (m *Manager) RunNodeAutoUpdate(ctx context.Context, nodeID string, targetIDs []string, onlyIfChanged *bool, cleanupOld *bool) (AutoUpdateReport, error) {
 	mu := getNodeAutoUpdateLock(nodeID)
 	if !mu.TryLock() {
 		return AutoUpdateReport{}, errors.New("该节点正在执行容器自动更新任务，请稍候重试")
 	}
+	prefs := m.store.GetContainerPrefs(nodeID)
+	targets := targetIDs
+	if len(targets) == 0 {
+		targets = prefs.AutoUpdate
+	}
+	tracker := getNodeAutoUpdateTracker(nodeID)
+	tracker.start(len(targets), fmt.Sprintf("开始容器自动更新任务（目标 %d 个）", len(targets)))
+	return m.executeNodeAutoUpdate(ctx, mu, tracker, nodeID, targets, onlyIfChanged, cleanupOld), nil
+}
+
+func (m *Manager) executeNodeAutoUpdate(ctx context.Context, mu *sync.Mutex, tracker *autoUpdateLiveTracker, nodeID string, targets []string, onlyIfChanged *bool, cleanupOld *bool) AutoUpdateReport {
 	defer mu.Unlock()
 
 	// Decouple from caller HTTP request cancellation so browser closes or reverse-proxy timeouts
@@ -1237,10 +1523,7 @@ func (m *Manager) RunNodeAutoUpdate(ctx context.Context, nodeID string, targetID
 		useCleanupOld = *cleanupOld
 	}
 
-	targets := targetIDs
-	if len(targets) == 0 {
-		targets = prefs.AutoUpdate
-	}
+	tracker.setTotal(len(targets))
 
 	report := AutoUpdateReport{
 		NodeID:  nodeID,
@@ -1257,14 +1540,18 @@ func (m *Manager) RunNodeAutoUpdate(ctx context.Context, nodeID string, targetID
 		cfg.LastResults = []store.PanelAutoUpdateResult{}
 		_, _ = m.store.SaveContainerAutoUpdateConfig(nodeID, cfg)
 		report.Config = cfg
-		return report, nil
+		tracker.finish("completed", report.Message)
+		return report
 	}
 
 	orderedTargets := m.orderTargetsSelfLast(runCtx, nodeID, targets)
 
-	for _, id := range orderedTargets {
-		r := m.PullAndRebuildContainer(runCtx, nodeID, id, useOnlyIfChanged, useCleanupOld)
+	for idx, id := range orderedTargets {
+		tracker.setCurrent(id)
+		tracker.append(fmt.Sprintf("(%d/%d) 开始处理容器：%s", idx+1, len(orderedTargets), id))
+		r := m.pullAndRebuildContainer(runCtx, nodeID, id, useOnlyIfChanged, useCleanupOld, tracker)
 		report.Results = append(report.Results, r)
+		tracker.recordResult(r)
 		switch r.Status {
 		case "updated":
 			report.Updated++
@@ -1298,5 +1585,11 @@ func (m *Manager) RunNodeAutoUpdate(ctx context.Context, nodeID string, targetID
 	_, _ = m.store.SaveContainerAutoUpdateConfig(nodeID, cfg)
 	report.Config = cfg
 
-	return report, nil
+	finishPhase := "completed"
+	if report.Status == "error" {
+		finishPhase = "error"
+	}
+	tracker.finish(finishPhase, report.Message)
+
+	return report
 }

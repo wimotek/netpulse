@@ -938,6 +938,21 @@ export interface ContainerAutoUpdateConfig {
   lastResults?: ContainerAutoUpdateResult[];
 }
 
+export interface ContainerAutoUpdateLiveState {
+  nodeId: string;
+  running: boolean;
+  phase: 'idle' | 'running' | 'self_restarting' | 'completed' | 'error' | string;
+  startedAt?: string;
+  finishedAt?: string;
+  total: number;
+  completed: number;
+  currentTarget?: string;
+  selfRestart?: boolean;
+  logs: string[];
+  results: ContainerAutoUpdateResult[];
+  message?: string;
+}
+
 export interface ContainerPrefs {
   pinned: string[];
   hidden: string[];
