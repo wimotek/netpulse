@@ -81,6 +81,12 @@ func selfContainerID() string {
 			return m[1]
 		}
 	}
+	if raw, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+		re := regexp.MustCompile(`/containers/([a-f0-9]{64})/`)
+		if m := re.FindStringSubmatch(string(raw)); len(m) == 2 {
+			return m[1]
+		}
+	}
 	if h, err := os.Hostname(); err == nil {
 		if _, err := ValidateContainerID(h); err == nil {
 			return strings.TrimSpace(h)

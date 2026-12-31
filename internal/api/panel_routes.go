@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -393,7 +394,7 @@ func (s *Server) handlePanelCheckContainerUpdates(w http.ResponseWriter, r *http
 		v := false
 		onlyIfChanged = &v
 	}
-	report, err := s.panel.RunNodeAutoUpdate(r.Context(), nodeID, body.ContainerIDs, onlyIfChanged, body.CleanupOld)
+	report, err := s.panel.RunNodeAutoUpdate(context.WithoutCancel(r.Context()), nodeID, body.ContainerIDs, onlyIfChanged, body.CleanupOld)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
@@ -976,7 +977,7 @@ func (s *Server) handlePanelSaveStack(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePanelStackAction(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	action := chi.URLParam(r, "action")
-	out, err := s.panel.ComposeStackAction(r.Context(), id, action)
+	out, err := s.panel.ComposeStackAction(context.WithoutCancel(r.Context()), id, action)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": out})
 		return

@@ -2165,7 +2165,17 @@ export const ContainersView: React.FC<ContainersViewProps> = ({
                             <tr key={`${item.id}-${item.name}`}>
                               <td className="py-2 px-3 font-mono font-medium whitespace-nowrap">{item.name}</td>
                               <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
-                                {item.mode === 'compose' ? 'Compose' : item.mode === 'recreate' ? 'Recreate' : '-'}
+                                {item.mode === 'compose'
+                                  ? 'Compose'
+                                  : item.mode === 'compose-helper'
+                                    ? 'Compose (宿主机)'
+                                    : item.mode === 'compose-self'
+                                      ? 'Compose (自更新)'
+                                      : item.mode === 'recreate'
+                                        ? 'Recreate'
+                                        : item.mode === 'recreate-self'
+                                          ? 'Recreate (自更新)'
+                                          : '-'}
                               </td>
                               <td className={`py-2 px-3 font-medium whitespace-nowrap ${badgeClass}`}>{statusLabel}</td>
                               <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">

@@ -741,6 +741,35 @@ func (m *Manager) SaveComposeStackWithFile(ctx context.Context, id, nodeID, name
 	return saved, output, nil
 }
 
+func (m *Manager) isSelfComposeStack(ctx context.Context, stack store.PanelComposeStack) (bool, string, string) {
+	if !IsLocalNode(stack.NodeID) || !isRunningInContainer() {
+		return false, "", ""
+	}
+	selfID := strings.TrimSpace(selfContainerID())
+	if selfID == "" {
+		return false, "", ""
+	}
+	info, err := m.inspectContainerFull(ctx, "local", selfID)
+	if err != nil {
+		return false, "", ""
+	}
+	selfName := strings.TrimPrefix(strings.TrimSpace(info.Name), "/")
+	if selfName == "" {
+		selfName = info.ID
+	}
+	selfProject := strings.TrimSpace(info.Config.Labels["com.docker.compose.project"])
+	selfWorkDir := strings.TrimSpace(info.Config.Labels["com.docker.compose.project.working_dir"])
+	if cleanSelfDir, err := SanitizePosixPath(selfWorkDir); err == nil {
+		selfWorkDir = cleanSelfDir
+	}
+	cleanStackDir, _ := SanitizePosixPath(stack.WorkDir)
+	if (selfProject != "" && strings.EqualFold(selfProject, strings.TrimSpace(stack.Name))) ||
+		(selfWorkDir != "" && cleanStackDir != "" && selfWorkDir == cleanStackDir) {
+		return true, selfName, info.ID
+	}
+	return false, "", ""
+}
+
 // ComposeStackAction runs up / rebuild / down / restart / pull / ps / logs / unregister / delete on a saved Compose stack.
 func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string) (string, error) {
 	stack, ok := m.store.GetPanelStack(stackID)
@@ -753,19 +782,26 @@ func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string
 	}
 
 	var subArgs []string
+	mutating := false
 	switch action {
 	case "up":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "up", "-d", "--remove-orphans"}
+		mutating = true
 	case "rebuild":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "up", "-d", "--build", "--remove-orphans"}
+		mutating = true
 	case "recreate":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "up", "-d", "--force-recreate", "--remove-orphans"}
+		mutating = true
 	case "down":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "down"}
+		mutating = true
 	case "restart":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "restart"}
+		mutating = true
 	case "pull":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "pull"}
+		mutating = true
 	case "ps":
 		subArgs = []string{"compose", "-p", stack.Name, "-f", composeFile, "ps"}
 	case "logs":
@@ -774,14 +810,81 @@ func (m *Manager) ComposeStackAction(ctx context.Context, stackID, action string
 		_, err := m.store.DeletePanelStack(stackID)
 		return "已从面板移除记录（保留宿主机文件与运行中容器）", err
 	case "delete":
-		_, _ = m.RunNodeBin(ctx, stack.NodeID, "docker", []string{"compose", "-p", stack.Name, "-f", composeFile, "down"}, stack.WorkDir, 60*time.Second)
+		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer delCancel()
+		_, _ = m.RunNodeBin(delCtx, stack.NodeID, "docker", []string{"compose", "-p", stack.Name, "-f", composeFile, "down"}, stack.WorkDir, 60*time.Second)
 		_, err := m.store.DeletePanelStack(stackID)
 		return "Stack 已移除", err
 	default:
 		return "", fmt.Errorf("不支持的 Stack 操作: %s", action)
 	}
 
-	res, err := m.RunNodeBin(ctx, stack.NodeID, "docker", subArgs, stack.WorkDir, 5*time.Minute)
+	runCtx := ctx
+	if mutating {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+	}
+
+	// If rebuilding/restarting NetPulse's own stack inside a container, hand off to a detached helper container
+	// so stopping NetPulse never kills the in-flight `docker compose` process before starting the new container.
+	if action == "up" || action == "rebuild" || action == "recreate" || action == "restart" {
+		if isSelf, selfName, selfID := m.isSelfComposeStack(runCtx, stack); isSelf {
+			helperImg := m.selfContainerImageID(runCtx)
+			bindDirs, okDirs := collectComposeBindDirs(stack.WorkDir, []string{composeFile})
+			if helperImg != "" && okDirs {
+				composeCmd := joinShellArgs("docker", subArgs)
+				var script strings.Builder
+				script.WriteString("sleep 2\n")
+				script.WriteString("if " + composeCmd + "; then\n")
+				script.WriteString("  sleep 2\n")
+				script.WriteString(fmt.Sprintf("  st=\"$(docker inspect -f '{{.State.Running}}' %s 2>/dev/null || true)\"\n", ShellQuote(selfName)))
+				script.WriteString("  if [ \"$st\" != \"true\" ]; then\n")
+				script.WriteString(fmt.Sprintf("    docker start %s >/dev/null 2>&1 || true\n", ShellQuote(selfName)))
+				script.WriteString("  fi\n")
+				script.WriteString("else\n")
+				script.WriteString(fmt.Sprintf("  docker start %s >/dev/null 2>&1 || docker start %s >/dev/null 2>&1 || true\n", ShellQuote(selfName), ShellQuote(selfID)))
+				script.WriteString("  exit 1\n")
+				script.WriteString("fi\n")
+
+				helperName := fmt.Sprintf("netpulse-stack-helper-%d", time.Now().UnixNano())
+				runArgs := []string{
+					"run", "-d", "--rm",
+					"--name", helperName,
+					"--user", "0:0",
+					"--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
+				}
+				roSuffix := ",readonly"
+				if action == "rebuild" {
+					roSuffix = ""
+				}
+				for _, d := range bindDirs {
+					runArgs = append(runArgs, "--mount", fmt.Sprintf("type=bind,source=%s,target=%s%s", d, d, roSuffix))
+				}
+				runArgs = append(runArgs,
+					"-w", stack.WorkDir,
+					"--entrypoint", "/bin/sh",
+					helperImg,
+					"-c", script.String(),
+				)
+				hRes, hErr := m.RunNodeBin(runCtx, "local", "docker", runArgs, "", 30*time.Second)
+				if hErr != nil {
+					return "", hErr
+				}
+				if hRes.ExitCode != 0 {
+					combined := strings.TrimSpace(strings.TrimSpace(hRes.Stdout) + "\n" + strings.TrimSpace(hRes.Stderr))
+					stack.LastStatus = "error"
+					_, _ = m.store.UpsertPanelStack(stack)
+					return combined, errors.New(firstNonEmpty(combined, "启动独立自更新助手容器失败"))
+				}
+				stack.LastStatus = "running"
+				_, _ = m.store.UpsertPanelStack(stack)
+				return "已交由独立助手容器在后台执行自重建，面板将在数秒后自动恢复", nil
+			}
+		}
+	}
+
+	res, err := m.RunNodeBin(runCtx, stack.NodeID, "docker", subArgs, stack.WorkDir, 5*time.Minute)
 	if err != nil {
 		return "", err
 	}

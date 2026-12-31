@@ -91,7 +91,7 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
   const [hosts, setHosts] = useState<CloudHost[]>([]);
 
   // Event center
-  const [eventCatalog, setEventCatalog] = useState<Array<{ id: string; name?: string; label?: string; description?: string; category?: string }>>([]);
+  const [eventCatalog, setEventCatalog] = useState<Array<{ id: string; event?: string; name?: string; label?: string; description?: string; category?: string }>>([]);
   const [eventRules, setEventRules] = useState<SystemEventRule[]>([]);
   const [eventHistory, setEventHistory] = useState<SystemEventRecord[]>([]);
   const [eventStats, setEventStats] = useState<{ total?: number; unacknowledged?: number; failed?: number }>({});
@@ -208,7 +208,12 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
       setChannels(Array.isArray(chRes) ? chRes : chRes?.channels || []);
       setHosts(Array.isArray(hostsRes) ? hostsRes : []);
 
-      setEventCatalog(evMeta?.events || []);
+      setEventCatalog(
+        (evMeta?.events || []).map((ev: any, idx: number) => ({
+          ...ev,
+          id: String(ev?.id || ev?.event || `event-${idx}`),
+        }))
+      );
       setEventRules(evRulesRes?.rules || []);
       setEventHistory(evHistRes?.history || []);
       setEventStats(evHistRes?.stats || {});
@@ -1580,28 +1585,31 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {eventCatalog.map((ev) => (
-                      <tr key={ev.id}>
-                        <td className="py-2 px-3">
-                          <div className="font-medium text-slate-800 dark:text-slate-200">
-                            {ev.label || ev.name || ev.id}
-                          </div>
-                          <div className="font-mono text-[11px] text-slate-400">{ev.id}</div>
-                        </td>
-                        {channels.map((ch) => {
-                          const checked = (ch.events || []).includes(ev.id);
-                          return (
-                            <td key={ch.id} className="py-2 px-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => void handleToggleEventChannelRouting(ev.id, ch.id)}
-                              />
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                    {eventCatalog.map((ev, evIdx) => {
+                      const evKey = ev.id || ev.event || `ev-${evIdx}`;
+                      return (
+                        <tr key={evKey}>
+                          <td className="py-2 px-3">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {ev.label || ev.name || evKey}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400">{evKey}</div>
+                          </td>
+                          {channels.map((ch) => {
+                            const checked = (ch.events || []).includes(evKey);
+                            return (
+                              <td key={`${evKey}-${ch.id}`} className="py-2 px-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => void handleToggleEventChannelRouting(evKey, ch.id)}
+                                />
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1617,8 +1625,8 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
                 自定义冷却与模板规则 ({eventRules.length})
               </h3>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {eventRules.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between py-2">
+                {eventRules.map((r, rIdx) => (
+                  <div key={r.id || `rule-${rIdx}`} className="flex items-center justify-between py-2">
                     <div>
                       <span className="font-semibold text-slate-900 dark:text-white">{r.name}</span>
                       <span className="ml-2 font-mono text-indigo-600 dark:text-indigo-400">{r.event}</span>
@@ -1663,8 +1671,8 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
               <div className="py-8 text-center text-xs text-slate-400">暂无事件记录</div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {eventHistory.map((ev) => (
-                  <div key={ev.id} className="py-2.5 flex items-start justify-between gap-3">
+                {eventHistory.map((ev, evIdx) => (
+                  <div key={ev.id || `hist-${evIdx}`} className="py-2.5 flex items-start justify-between gap-3">
                     <div className="space-y-0.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-slate-900 dark:text-white">{ev.title}</span>
@@ -2285,11 +2293,14 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
               onChange={(e) => setEvRuleForm({ ...evRuleForm, event: e.target.value })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              {eventCatalog.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.label || ev.name || ev.id}
-                </option>
-              ))}
+              {eventCatalog.map((ev, idx) => {
+                const evKey = ev.id || ev.event || `ev-${idx}`;
+                return (
+                  <option key={evKey} value={evKey}>
+                    {ev.label || ev.name || evKey}
+                  </option>
+                );
+              })}
             </select>
             <div>
               <label className="block text-slate-500 mb-1">冷却抑制时间 (秒)</label>
@@ -2333,11 +2344,14 @@ export const OpsView: React.FC<OpsViewProps> = ({ mode = 'ops', onNavigate }) =>
               onChange={(e) => setEmitForm({ ...emitForm, event: e.target.value })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              {eventCatalog.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.label || ev.name || ev.id}
-                </option>
-              ))}
+              {eventCatalog.map((ev, idx) => {
+                const evKey = ev.id || ev.event || `ev-${idx}`;
+                return (
+                  <option key={evKey} value={evKey}>
+                    {ev.label || ev.name || evKey}
+                  </option>
+                );
+              })}
             </select>
             <input
               value={emitForm.title}
