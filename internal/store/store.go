@@ -238,6 +238,7 @@ type AppState struct {
 	CloudHosts       []StoredCloudHost          `json:"cloudHosts"`
 	ManagedIPs            []ManagedIPRecord               `json:"managedIps"`
 	SshProfiles           []StoredSshProfile              `json:"sshProfiles"`
+	SshKeys               []StoredSshKey                  `json:"sshKeys"`
 	PanelStacks           []PanelComposeStack             `json:"panelStacks"`
 	PanelOpenRestyConfigs map[string]PanelOpenRestyConfig `json:"panelOpenRestyConfigs"`
 	PanelWebsites         []PanelWebsite                  `json:"panelWebsites"`
@@ -350,6 +351,7 @@ func OpenWithConfig(dataDir, envAdminUser, envAdminPass string, maxAuditBytes in
 			CloudHosts:      []StoredCloudHost{},
 			ManagedIPs:            []ManagedIPRecord{},
 			SshProfiles:           []StoredSshProfile{},
+			SshKeys:               []StoredSshKey{},
 			PanelStacks:           []PanelComposeStack{},
 			PanelOpenRestyConfigs: make(map[string]PanelOpenRestyConfig),
 			PanelWebsites:         []PanelWebsite{},
@@ -705,6 +707,13 @@ func (s *Store) loadState(maxAuditBytes int64) error {
 		}
 		delete(all, "sshProfiles")
 	}
+	if v, ok := all["sshKeys"]; ok {
+		var list []StoredSshKey
+		if json.Unmarshal(v, &list) == nil {
+			s.state.SshKeys = list
+		}
+		delete(all, "sshKeys")
+	}
 	if v, ok := all["panelStacks"]; ok {
 		var list []PanelComposeStack
 		if json.Unmarshal(v, &list) == nil {
@@ -963,6 +972,7 @@ func (s *Store) buildStateMapLocked() map[string]any {
 	out["cloudHosts"] = nonNilSlice(s.state.CloudHosts)
 	out["managedIps"] = nonNilSlice(s.state.ManagedIPs)
 	out["sshProfiles"] = nonNilSlice(s.state.SshProfiles)
+	out["sshKeys"] = nonNilSlice(s.state.SshKeys)
 	out["panelStacks"] = nonNilSlice(s.state.PanelStacks)
 	if s.state.PanelOpenRestyConfigs == nil {
 		out["panelOpenRestyConfigs"] = map[string]PanelOpenRestyConfig{}

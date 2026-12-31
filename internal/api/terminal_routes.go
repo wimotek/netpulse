@@ -1,6 +1,11 @@
 package api
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/wimotek/netpulse/internal/store"
 	"github.com/wimotek/netpulse/internal/terminal"
+	"golang.org/x/crypto/ssh"
 )
 
 var terminalUpgrader = websocket.Upgrader{
@@ -43,11 +49,218 @@ func (s *Server) registerTerminalRoutes(r chi.Router) {
 	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/profiles/{id}/test", s.handleTestSavedSshProfile)
 	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/test", s.handleTestAdhocSsh)
 
+	r.With(s.requirePerm("terminal", "read")).Get("/api/terminal/keys", s.handleListSshKeys)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/keys", s.handleCreateSshKey)
+	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/keys/generate", s.handleGenerateSshKey)
+	r.With(s.requirePerm("terminal", "write")).Delete("/api/terminal/keys/{id}", s.handleDeleteSshKey)
+
 	r.With(s.requirePerm("terminal", "read")).Get("/api/terminal/sessions", s.handleListTerminalSessions)
 	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/sessions", s.handleCreateTerminalSession)
 	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/sessions/{id}/reconnect", s.handleReconnectTerminalSession)
 	r.With(s.requirePerm("terminal", "write")).Delete("/api/terminal/sessions/{id}", s.handleDeleteTerminalSession)
 	r.With(s.requirePerm("terminal", "write")).Post("/api/terminal/ws-ticket", s.handleCreateTerminalWsTicket)
+}
+
+const maxSshKeyBytes = 64 * 1024
+
+func inspectSshPrivateKey(rawKey, passphrase string) (keyType, fingerprint, publicKey string, err error) {
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" {
+		return "", "", "", fmt.Errorf("SSH 私钥内容不能为空")
+	}
+	if len(trimmed) > maxSshKeyBytes {
+		return "", "", "", fmt.Errorf("SSH 密钥文件过大（上限 64 KB）")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", "", "", fmt.Errorf("无效的私钥文件格式（检测到二进制空字节）")
+	}
+	if !strings.Contains(trimmed, "-----BEGIN ") || !strings.Contains(trimmed, "PRIVATE KEY-----") {
+		return "", "", "", fmt.Errorf("私钥格式无效，请上传或粘贴 PEM / OpenSSH 格式私钥文件（-----BEGIN ... PRIVATE KEY-----）")
+	}
+
+	var signer ssh.Signer
+	if passphrase != "" {
+		signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(trimmed), []byte(passphrase))
+	} else {
+		signer, err = ssh.ParsePrivateKey([]byte(trimmed))
+	}
+	if err != nil {
+		if _, missing := err.(*ssh.PassphraseMissingError); missing {
+			return "", "", "", fmt.Errorf("该私钥受口令保护，请同时填写私钥口令 (Passphrase)")
+		}
+		return "", "", "", fmt.Errorf("私钥解析失败，请检查文件完整性或口令是否正确: %v", err)
+	}
+
+	pub := signer.PublicKey()
+	fingerprint = ssh.FingerprintSHA256(pub)
+	publicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	switch {
+	case strings.Contains(pub.Type(), "ed25519"):
+		keyType = "ED25519"
+	case strings.Contains(pub.Type(), "rsa"):
+		keyType = "RSA"
+	case strings.Contains(pub.Type(), "ecdsa"):
+		keyType = "ECDSA"
+	default:
+		keyType = strings.ToUpper(pub.Type())
+	}
+	return keyType, fingerprint, publicKey, nil
+}
+
+func (s *Server) handleListSshKeys(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keys": s.store.ListSshKeys(),
+	})
+}
+
+func (s *Server) handleCreateSshKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name       string `json:"name"`
+		PrivateKey string `json:"privateKey"`
+		Passphrase string `json:"passphrase"`
+		Remark     string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body, 128*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写密钥/证书名称"})
+		return
+	}
+	keyType, fp, pubKey, err := inspectSshPrivateKey(body.PrivateKey, body.Passphrase)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	created, err := s.store.CreateSshKey(store.StoredSshKey{
+		Name:        name,
+		KeyType:     keyType,
+		Fingerprint: fp,
+		PublicKey:   pubKey,
+		Remark:      strings.TrimSpace(body.Remark),
+	}, store.SshKeySecrets{
+		PrivateKey: body.PrivateKey,
+		Passphrase: body.Passphrase,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "terminal",
+		Severity: "info",
+		Action:   "SSH_KEY_CREATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   name,
+		Details:  fmt.Sprintf("Imported %s SSH key %q (%s)", keyType, name, fp),
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{"key": created.ToPublic(0)})
+}
+
+func (s *Server) handleGenerateSshKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name    string `json:"name"`
+		KeyType string `json:"keyType"` // "ed25519" | "rsa"
+		Remark  string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body, 32*1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_JSON"})
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写新密钥名称"})
+		return
+	}
+	algo := strings.ToLower(strings.TrimSpace(body.KeyType))
+	var (
+		privDER  []byte
+		sshPub   ssh.PublicKey
+		keyLabel string
+		err      error
+	)
+	if algo == "rsa" {
+		keyLabel = "RSA"
+		privKey, gErr := rsa.GenerateKey(rand.Reader, 4096)
+		if gErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成 RSA 密钥对失败"})
+			return
+		}
+		privDER, err = x509.MarshalPKCS8PrivateKey(privKey)
+		if err == nil {
+			sshPub, err = ssh.NewPublicKey(&privKey.PublicKey)
+		}
+	} else {
+		keyLabel = "ED25519"
+		pub, priv, gErr := ed25519.GenerateKey(rand.Reader)
+		if gErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成 ED25519 密钥对失败"})
+			return
+		}
+		privDER, err = x509.MarshalPKCS8PrivateKey(priv)
+		if err == nil {
+			sshPub, err = ssh.NewPublicKey(pub)
+		}
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("序列化密钥失败: %v", err)})
+		return
+	}
+
+	privPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER}))
+	fp := ssh.FingerprintSHA256(sshPub)
+	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+
+	created, err := s.store.CreateSshKey(store.StoredSshKey{
+		Name:        name,
+		KeyType:     keyLabel,
+		Fingerprint: fp,
+		PublicKey:   pubLine,
+		Remark:      strings.TrimSpace(body.Remark),
+	}, store.SshKeySecrets{
+		PrivateKey: privPEM,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "terminal",
+		Severity: "info",
+		Action:   "SSH_KEY_GENERATED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   name,
+		Details:  fmt.Sprintf("Generated %s SSH key pair %q (%s)", keyLabel, name, fp),
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{"key": created.ToPublic(0)})
+}
+
+func (s *Server) handleDeleteSshKey(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	force := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("force")), "true")
+	removed, ok, err := s.store.DeleteSshKey(id, force)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "SSH 密钥不存在"})
+		return
+	}
+	s.store.AppendAudit(store.AuditLogEntry{
+		Category: "terminal",
+		Severity: "warning",
+		Action:   "SSH_KEY_DELETED",
+		Actor:    actorFromRequest(r),
+		IP:       clientIP(r),
+		Target:   removed.Name,
+		Details:  fmt.Sprintf("Deleted SSH key %q (%s)", removed.Name, removed.Fingerprint),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleTerminalWS upgrades authenticated /ws/terminal connections over HTTP (ws://) or HTTPS (wss://).
@@ -140,6 +353,8 @@ func (s *Server) handleCreateSshProfile(w http.ResponseWriter, r *http.Request) 
 		Port                 int    `json:"port"`
 		Username             string `json:"username"`
 		AuthType             string `json:"authType"`
+		SshKeyID             string `json:"sshKeyId"`
+		SaveKeyAsName        string `json:"saveKeyAsName"`
 		Password             string `json:"password"`
 		PrivateKey           string `json:"privateKey"`
 		Passphrase           string `json:"passphrase"`
@@ -181,6 +396,53 @@ func (s *Server) handleCreateSshProfile(w http.ResponseWriter, r *http.Request) 
 		keepalive = 120
 	}
 
+	sshKeyID := strings.TrimSpace(body.SshKeyID)
+	sshKeyName := ""
+	inlinePrivateKey := body.PrivateKey
+	inlinePassphrase := body.Passphrase
+
+	if authType == "privateKey" {
+		if sshKeyID != "" {
+			savedKey, ok := s.store.GetSshKey(sshKeyID)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "所选 SSH 密钥不存在，请刷新后重试"})
+				return
+			}
+			sshKeyName = savedKey.Name
+			inlinePrivateKey = ""
+			inlinePassphrase = ""
+		} else if strings.TrimSpace(inlinePrivateKey) != "" {
+			keyType, fp, pubKey, err := inspectSshPrivateKey(inlinePrivateKey, inlinePassphrase)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			if saveName := strings.TrimSpace(body.SaveKeyAsName); saveName != "" {
+				savedKey, kErr := s.store.CreateSshKey(store.StoredSshKey{
+					Name:        saveName,
+					KeyType:     keyType,
+					Fingerprint: fp,
+					PublicKey:   pubKey,
+					Remark:      fmt.Sprintf("添加主机 %s 时自动保存", name),
+				}, store.SshKeySecrets{
+					PrivateKey: inlinePrivateKey,
+					Passphrase: inlinePassphrase,
+				})
+				if kErr != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"error": kErr.Error()})
+					return
+				}
+				sshKeyID = savedKey.ID
+				sshKeyName = savedKey.Name
+				inlinePrivateKey = ""
+				inlinePassphrase = ""
+			}
+		}
+	} else {
+		sshKeyID = ""
+		sshKeyName = ""
+	}
+
 	created, err := s.store.CreateSshProfile(store.StoredSshProfile{
 		Name:                 name,
 		GroupName:            strings.TrimSpace(body.GroupName),
@@ -188,13 +450,15 @@ func (s *Server) handleCreateSshProfile(w http.ResponseWriter, r *http.Request) 
 		Port:                 port,
 		Username:             username,
 		AuthType:             authType,
+		SshKeyID:             sshKeyID,
+		SshKeyName:           sshKeyName,
 		LinkedHostID:         strings.TrimSpace(body.LinkedHostID),
 		KeepaliveIntervalSec: keepalive,
 		Notes:                strings.TrimSpace(body.Notes),
 	}, store.SshProfileSecrets{
 		Password:   body.Password,
-		PrivateKey: body.PrivateKey,
-		Passphrase: body.Passphrase,
+		PrivateKey: inlinePrivateKey,
+		Passphrase: inlinePassphrase,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -215,7 +479,8 @@ func (s *Server) handleCreateSshProfile(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleUpdateSshProfile(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, ok := s.store.GetSshProfile(id); !ok {
+	existing, ok := s.store.GetSshProfile(id)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "SSH profile not found"})
 		return
 	}
@@ -227,6 +492,8 @@ func (s *Server) handleUpdateSshProfile(w http.ResponseWriter, r *http.Request) 
 		Port                 *int    `json:"port"`
 		Username             *string `json:"username"`
 		AuthType             *string `json:"authType"`
+		SshKeyID             *string `json:"sshKeyId"`
+		SaveKeyAsName        *string `json:"saveKeyAsName"`
 		Password             *string `json:"password"`
 		PrivateKey           *string `json:"privateKey"`
 		Passphrase           *string `json:"passphrase"`
@@ -254,10 +521,74 @@ func (s *Server) handleUpdateSshProfile(w http.ResponseWriter, r *http.Request) 
 	if body.Password != nil && *body.Password != "" {
 		sec.Password = *body.Password
 	}
-	if body.PrivateKey != nil && strings.TrimSpace(*body.PrivateKey) != "" {
-		sec.PrivateKey = *body.PrivateKey
+
+	resolvedKeyID := existing.SshKeyID
+	resolvedKeyName := existing.SshKeyName
+	keySelectionChanged := false
+	clearInlineKey := false
+
+	if body.SshKeyID != nil {
+		trimmedID := strings.TrimSpace(*body.SshKeyID)
+		if trimmedID != "" {
+			savedKey, exists := s.store.GetSshKey(trimmedID)
+			if !exists {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "所选 SSH 密钥不存在"})
+				return
+			}
+			resolvedKeyID = savedKey.ID
+			resolvedKeyName = savedKey.Name
+			keySelectionChanged = true
+			clearInlineKey = true
+		} else {
+			resolvedKeyID = ""
+			resolvedKeyName = ""
+			keySelectionChanged = true
+		}
 	}
-	if body.Passphrase != nil && *body.Passphrase != "" {
+
+	if body.PrivateKey != nil && strings.TrimSpace(*body.PrivateKey) != "" {
+		passVal := ""
+		if body.Passphrase != nil {
+			passVal = *body.Passphrase
+		}
+		keyType, fp, pubKey, err := inspectSshPrivateKey(*body.PrivateKey, passVal)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if body.SaveKeyAsName != nil && strings.TrimSpace(*body.SaveKeyAsName) != "" {
+			profileName := existing.Name
+			if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
+				profileName = strings.TrimSpace(*body.Name)
+			}
+			savedKey, kErr := s.store.CreateSshKey(store.StoredSshKey{
+				Name:        strings.TrimSpace(*body.SaveKeyAsName),
+				KeyType:     keyType,
+				Fingerprint: fp,
+				PublicKey:   pubKey,
+				Remark:      fmt.Sprintf("编辑主机 %s 时自动保存", profileName),
+			}, store.SshKeySecrets{
+				PrivateKey: *body.PrivateKey,
+				Passphrase: passVal,
+			})
+			if kErr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": kErr.Error()})
+				return
+			}
+			resolvedKeyID = savedKey.ID
+			resolvedKeyName = savedKey.Name
+			keySelectionChanged = true
+			clearInlineKey = true
+		} else {
+			sec.PrivateKey = *body.PrivateKey
+			if passVal != "" {
+				sec.Passphrase = passVal
+			}
+			resolvedKeyID = ""
+			resolvedKeyName = ""
+			keySelectionChanged = true
+		}
+	} else if body.Passphrase != nil && *body.Passphrase != "" {
 		sec.Passphrase = *body.Passphrase
 	}
 
@@ -282,6 +613,16 @@ func (s *Server) handleUpdateSshProfile(w http.ResponseWriter, r *http.Request) 
 				p.AuthType = "privateKey"
 			} else {
 				p.AuthType = "password"
+				p.SshKeyID = ""
+				p.SshKeyName = ""
+			}
+		}
+		if keySelectionChanged && p.AuthType == "privateKey" {
+			p.SshKeyID = resolvedKeyID
+			p.SshKeyName = resolvedKeyName
+			if clearInlineKey {
+				p.PrivateKeyEncrypted = ""
+				p.PassphraseEncrypted = ""
 			}
 		}
 		if body.KeepaliveIntervalSec != nil {
@@ -420,10 +761,12 @@ func (s *Server) handleTestSavedSshProfile(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleTestAdhocSsh(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		ProfileID  string `json:"profileId"`
 		Host       string `json:"host"`
 		Port       int    `json:"port"`
 		Username   string `json:"username"`
 		AuthType   string `json:"authType"`
+		SshKeyID   string `json:"sshKeyId"`
 		Password   string `json:"password"`
 		PrivateKey string `json:"privateKey"`
 		Passphrase string `json:"passphrase"`
@@ -446,14 +789,38 @@ func (s *Server) handleTestAdhocSsh(w http.ResponseWriter, r *http.Request) {
 	if body.AuthType == "privateKey" {
 		authType = "privateKey"
 	}
+
+	password := body.Password
+	privateKey := body.PrivateKey
+	passphrase := body.Passphrase
+
+	if authType == "privateKey" {
+		if strings.TrimSpace(privateKey) == "" && strings.TrimSpace(body.SshKeyID) != "" {
+			keySec, ok := s.store.GetSshKeySecrets(strings.TrimSpace(body.SshKeyID))
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "所选 SSH 密钥不存在"})
+				return
+			}
+			privateKey = keySec.PrivateKey
+			passphrase = keySec.Passphrase
+		} else if strings.TrimSpace(privateKey) == "" && strings.TrimSpace(body.ProfileID) != "" {
+			saved := s.store.GetSshProfileSecrets(strings.TrimSpace(body.ProfileID))
+			privateKey = saved.PrivateKey
+			passphrase = saved.Passphrase
+		}
+	} else if password == "" && strings.TrimSpace(body.ProfileID) != "" {
+		saved := s.store.GetSshProfileSecrets(strings.TrimSpace(body.ProfileID))
+		password = saved.Password
+	}
+
 	res := s.terminal.TestSshConnection(r.Context(), terminal.TestSshConfig{
 		Host:       host,
 		Port:       port,
 		Username:   username,
 		AuthType:   authType,
-		Password:   body.Password,
-		PrivateKey: body.PrivateKey,
-		Passphrase: body.Passphrase,
+		Password:   password,
+		PrivateKey: privateKey,
+		Passphrase: passphrase,
 	})
 	writeJSON(w, http.StatusOK, res)
 }

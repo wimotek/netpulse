@@ -25,6 +25,7 @@ import {
   Settings,
   Bell,
   Clock,
+  Plus,
 } from 'lucide-react';
 import { apiRequest, setStoredToken, subscribeAuthExpired } from './lib/api';
 import { canAccessSection, roleLabel } from './lib/permissions';
@@ -34,7 +35,7 @@ import {
   subscribeSystemTheme,
   type ThemePreference,
 } from './lib/theme';
-import type { AuthStatus, DockerExecRequest, NavSection, PanelNode } from './types';
+import type { AuthStatus, DockerExecRequest, NavSection, PanelNode, SshKeyItem } from './types';
 import { LoginView } from './components/LoginView';
 import { OverviewView } from './components/OverviewView';
 import { ContainersView } from './components/ContainersView';
@@ -42,6 +43,7 @@ import { FileManagerView } from './components/FileManagerView';
 import { PanelView } from './components/PanelView';
 import { ServicesView } from './components/ServicesView';
 import { TerminalView } from './components/TerminalView';
+import { SshHostModal } from './components/SshHostModal';
 import { DnsView } from './components/DnsView';
 import { CloudView } from './components/CloudView';
 import { OpsView } from './components/OpsView';
@@ -141,6 +143,8 @@ export const App: React.FC = () => {
   const [floatingFilesDir, setFloatingFilesDir] = useState<string>('/opt/netpulse/data/openresty');
   const [floatingFilesFile, setFloatingFilesFile] = useState<string | undefined>(undefined);
   const [topWindow, setTopWindow] = useState<'terminal' | 'files'>('terminal');
+  const [quickAddSshOpen, setQuickAddSshOpen] = useState(false);
+  const [quickSshKeys, setQuickSshKeys] = useState<SshKeyItem[]>([]);
 
   useEffect(() => {
     applyThemePreference(themePref);
@@ -271,16 +275,28 @@ export const App: React.FC = () => {
     }
   }, [authStatus, section]);
 
+  const refreshNodes = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ nodes?: PanelNode[] }>('/api/panel/nodes');
+      if (res.nodes && res.nodes.length > 0) setNodes(res.nodes);
+    } catch {
+      // fallback to default local node
+    }
+  }, []);
+
+  const refreshQuickSshKeys = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ keys?: SshKeyItem[] }>('/api/terminal/keys');
+      setQuickSshKeys(res.keys || []);
+    } catch {
+      // ignore if user lacks terminal permission
+    }
+  }, []);
+
   useEffect(() => {
     if (!authStatus?.authenticated) return;
-    void apiRequest<{ nodes?: PanelNode[] }>('/api/panel/nodes')
-      .then((res) => {
-        if (res.nodes && res.nodes.length > 0) setNodes(res.nodes);
-      })
-      .catch(() => {
-        // fallback to default local node
-      });
-  }, [authStatus?.authenticated]);
+    void refreshNodes();
+  }, [authStatus?.authenticated, refreshNodes]);
 
   const handleLogout = async () => {
     try {
@@ -540,7 +556,7 @@ export const App: React.FC = () => {
 
           <div className="flex items-center gap-2 shrink-0">
             {/* Global Local-First Node Switcher */}
-            <div className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs">
+            <div className="hidden sm:inline-flex items-center gap-1 h-8 pl-2 pr-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs">
               <Server className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
               <select
                 value={nodeId}
@@ -554,6 +570,20 @@ export const App: React.FC = () => {
                   </option>
                 ))}
               </select>
+              {canUseTerminal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshQuickSshKeys();
+                    setQuickAddSshOpen(true);
+                  }}
+                  title="快速添加 SSH 远程节点"
+                  aria-label="快速添加 SSH 远程节点"
+                  className="h-6 w-6 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {canUseTerminal && (
@@ -684,6 +714,7 @@ export const App: React.FC = () => {
             <TerminalView
               pendingDockerExec={pendingDockerExec}
               onConsumeDockerExec={() => setPendingDockerExec(null)}
+              onProfilesChanged={() => void refreshNodes()}
             />
           )}
           {section === 'dns' && <DnsView />}
@@ -725,8 +756,23 @@ export const App: React.FC = () => {
             compact
             pendingDockerExec={pendingDockerExec}
             onConsumeDockerExec={() => setPendingDockerExec(null)}
+            onProfilesChanged={() => void refreshNodes()}
           />
         </FloatingWindow>
+      )}
+
+      {/* Global Quick Add SSH Node Modal */}
+      {canUseTerminal && (
+        <SshHostModal
+          open={quickAddSshOpen}
+          sshKeys={quickSshKeys}
+          onClose={() => setQuickAddSshOpen(false)}
+          onKeysChanged={refreshQuickSshKeys}
+          onSaved={async (profile) => {
+            await refreshNodes();
+            if (profile?.id) setNodeId(profile.id);
+          }}
+        />
       )}
 
       {/* Global Floating File Browser & Nginx Config Editor Window (Alt+F) */}

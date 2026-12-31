@@ -1287,6 +1287,19 @@ export interface RuntimeExtensionTemplate {
 
 // ==================== Terminal ====================
 
+export interface SshKeyItem {
+  id: string;
+  name: string;
+  keyType: string;
+  fingerprint?: string;
+  publicKey?: string;
+  hasPassphrase?: boolean;
+  linkedProfileCount?: number;
+  remark?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface SshProfile {
   id: string;
   name: string;
@@ -1294,8 +1307,26 @@ export interface SshProfile {
   port: number;
   username: string;
   authType: 'password' | 'privateKey';
+  sshKeyId?: string;
+  sshKeyName?: string;
+  hasPassword?: boolean;
+  hasPrivateKey?: boolean;
+  hasPassphrase?: boolean;
   hasSecret?: boolean;
   groupName?: string;
+  linkedHostId?: string;
+  keepaliveIntervalSec?: number;
+  notes?: string;
+  lastConnectedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SshTestResult {
+  ok: boolean;
+  summary?: string;
+  error?: string;
+  latencyMs?: number;
 }
 
 export interface TerminalSession {
